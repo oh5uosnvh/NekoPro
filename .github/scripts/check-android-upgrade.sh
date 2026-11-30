@@ -39,6 +39,10 @@ else:
     fi
     sleep 1
   done
+  mkdir -p "$RUNNER_TEMP/native-ui-evidence"
+  "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/failure.png" || true
+  ui_dump > "$RUNNER_TEMP/native-ui-evidence/failure.xml" || true
+  "${adb_cmd[@]}" logcat -d -t 500 > "$RUNNER_TEMP/native-ui-evidence/logcat.txt" || true
   echo "Timed out waiting for $attr=$value" >&2
   return 1
 }
