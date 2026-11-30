@@ -23,7 +23,7 @@ class XhttpSettingsActivity : ProfileSettingsActivity<XhttpBean>() {
         for (key in listOf("password", "sess", "auth")) {
             findPreference<EditTextPreference>(key)!!.apply {
                 summaryProvider = PasswordSummaryProvider
-                setOnBindEditTextListener(EditTextPreferenceModifiers.PasswordPlain)
+                setOnBindEditTextListener(EditTextPreferenceModifiers.Monospace)
             }
         }
     }
