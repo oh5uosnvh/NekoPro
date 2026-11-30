@@ -30,6 +30,7 @@ class ConfigSettingActivity :
         type = if (DataStore.profileCacheStore.getBoolean(isOutboundOnlyKey, false)) 1 else 0
         name = DataStore.profileName
         config = DataStore.serverConfig
+        refreshOutboundAddress()
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {

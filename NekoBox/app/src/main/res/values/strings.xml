@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Neko Pro</string>
-    <string name="app_name_long" translatable="false">Neko Pro</string>
+    <string name="app_name" translatable="false">Neko Pro MG</string>
+    <string name="app_name_long" translatable="false">Neko Pro MG</string>
     <string name="app_desc">基于 sing-box 主内核与 mihomo 协议桥接的 Android 代理客户端，支持 VLESS-XHTTP、Snell v1-v6 与 IPv4/IPv6 双栈。</string>
     <string name="project">Project</string>
     <string name="github">Source code</string>
@@ -326,8 +326,8 @@
     <string name="always_show_address">Always Show Address</string>
     <string name="show_node_ip_owner">Show node topology (Entry/Exit &amp; ISP)</string>
     <string name="show_node_ip_owner_sum">Display entry/exit IPs, regions, ASN/ISP owners, and relay/direct mode on node cards and status bar.</string>
-    <string name="hide_node_address">Hide addresses (screenshot friendly)</string>
-    <string name="hide_node_address_sum">Mask node domains and IPs on the card while keeping countries and owners visible.</string>
+    <string name="hide_node_address">Hide addresses and topology (screenshot friendly)</string>
+    <string name="hide_node_address_sum">Mask node domains and IPs, and hide the entire topology panel on node cards and the status bar. Probes keep results cached without changing visibility.</string>
     <string name="node_entry_label">Entry</string>
     <string name="node_exit_label">Exit</string>
     <string name="always_show_address_sum">Always display the server address on the configuration
@@ -670,9 +670,9 @@
     <string name="group_node_dns_required">No node DNS is configured for group %1$s. Refresh the subscription or enter Node Domain DNS manually.</string>
     <string name="group_node_dns_unsupported_outbound">The group resolver cannot be applied to the selected type of node in group %1$s.</string>
     <string name="export_config_private_dns_warning">This exported sing-box configuration includes your group\'s private node DNS endpoint(s), which may contain subscription credentials or tokens. Only share it with people you trust. Continue?</string>
-    <string name="privacy_mask_restore_addresses">Show addresses</string>
-    <string name="privacy_mask_enabled_toast">Screenshot privacy mask enabled</string>
-    <string name="privacy_mask_disabled_toast">Addresses restored</string>
+    <string name="privacy_mask_restore_addresses">Show addresses and topology</string>
+    <string name="privacy_mask_enabled_toast">Node addresses masked; topology hidden</string>
+    <string name="privacy_mask_disabled_toast">Node addresses and cached topology restored</string>
     <string name="stats_direct_tag">Direct</string>
     <string name="dashboard_reload">Reload dashboard</string>
     <string name="dashboard_use_metacubexd">Use Built-in MetaCubeXD Panel (Recommended)</string>

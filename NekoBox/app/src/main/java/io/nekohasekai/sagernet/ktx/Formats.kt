@@ -272,6 +272,10 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
             }.onFailure {
                 Logs.w(it)
             }
+        } else if (lower.startsWith("xhttp://") || lower.startsWith("heysocks://")) {
+            entities.add(moe.matsuri.nb4a.proxy.config.HeysocksImport.parseLink(this))
+        } else if (lower.startsWith("oppa://")) {
+            entities.add(moe.matsuri.nb4a.proxy.config.PrivateOutboundImport.parseOppaNode(this))
         } else if (lower.startsWith("mieru://")) {
             Logs.d("Try parse mieru link")
             runCatching {

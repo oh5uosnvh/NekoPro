@@ -10,7 +10,8 @@ class VMessBean : StandardV2RayBean() {
     override fun initializeDefaultValues() {
         super.initializeDefaultValues()
         if (alterId == null) alterId = 0
-        encryption = if (alterId == -1) {
+        if (alterId == -2 && uuid?.endsWith("#x365", true) != true) uuid = uuid.orEmpty() + "#x365"
+        encryption = if (isVLESS) {
             if (JavaUtil.isNotBlank(encryption)) encryption else ""
         } else {
             if (JavaUtil.isNotBlank(encryption)) encryption else "auto"

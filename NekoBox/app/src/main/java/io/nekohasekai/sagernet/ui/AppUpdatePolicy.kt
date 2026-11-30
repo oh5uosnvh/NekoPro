@@ -63,7 +63,7 @@ data class AppReleaseInfo(
 )
 
 object AppUpdatePolicy {
-    const val REPOSITORY_OWNER = "Siu-Leung"
+    const val REPOSITORY_OWNER = "oh5uosnvh"
     const val REPOSITORY_NAME = "NekoPro"
     const val RELEASES_PAGE_URL = "https://github.com/$REPOSITORY_OWNER/$REPOSITORY_NAME/releases"
     const val LATEST_RELEASE_API_URL =

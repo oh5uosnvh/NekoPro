@@ -626,6 +626,12 @@ object RawUpdater : GroupUpdater() {
                         // Note: YAML numbers parsed as "Long"
                         val proxyType = proxy.optStr("type")?.lowercase()
                         when (proxyType) {
+                            "xhttp" -> proxies.add(
+                                moe.matsuri.nb4a.proxy.config.HeysocksImport.fromClash(proxy)
+                            )
+                            "ninja", "oppa" -> proxies.add(
+                                moe.matsuri.nb4a.proxy.config.PrivateOutboundImport.fromClash(proxy)
+                            )
                             "socks5" -> {
                                 val server = proxy.optStr("server") ?: return@runCatching
                                 val port = proxy.optInt("port") ?: return@runCatching
@@ -692,16 +698,16 @@ object RawUpdater : GroupUpdater() {
                                 })
                             }
 
-                            "vmess", "vless", "trojan" -> {
+                            "vmess", "vless", "trojan", "x365", "fastup" -> {
                                 val proxyType = proxy.optStr("type")?.lowercase() ?: return@runCatching
                                 val bean = when (proxyType) {
                                     "vmess" -> VMessBean()
-                                    "vless" -> VMessBean().apply {
-                                        alterId = -1 // make it VLESS
+                                    "vless", "x365" -> VMessBean().apply {
+                                        alterId = if (proxyType == "x365") -2 else -1
                                         packetEncoding = 2 // clash meta default XUDP
                                     }
 
-                                    "trojan" -> TrojanBean().apply {
+                                    "trojan", "fastup" -> TrojanBean().apply {
                                         security = "tls"
                                     }
 
@@ -717,8 +723,12 @@ object RawUpdater : GroupUpdater() {
                                     val key = rawKey?.toString() ?: continue
                                     when (key) {
                                         "name" -> bean.name = rawVal?.toString()
-                                        "password" -> if (bean is TrojanBean) bean.password =
-                                            rawVal?.toString()
+                                        "password" -> if (bean is TrojanBean) {
+                                            val password = rawVal?.toString().orEmpty()
+                                            bean.password = if (proxyType == "fastup" && !password.endsWith("#fastup", true))
+                                                "$password#fastup" else password
+                                        }
+                                        "mpw" -> if (bean is TrojanBean) bean.mpw = rawVal?.toString()
 
                                         "uuid" -> if (bean is VMessBean) bean.uuid =
                                             rawVal?.toString()
@@ -735,6 +745,10 @@ object RawUpdater : GroupUpdater() {
                                                     bean.encryption = "xtls-rprx-vision"
                                                 }
                                             }
+                                        }
+
+                                        "encryption" -> if (bean is VMessBean && bean.isVLESS) {
+                                            bean.vlessEncryption = rawVal?.toString()
                                         }
 
                                         "packet-encoding" -> if (bean is VMessBean) {
@@ -820,7 +834,7 @@ object RawUpdater : GroupUpdater() {
                                             "host" -> bean.host = xv?.toString()
                                             "mode" -> bean.xhttpMode = xv?.toString()
                                             "extra" -> {
-                                                bean.xhttpExtra = if (xv is Map<*, *>) org.json.JSONObject(xv).toString() else xv?.toString()
+                                                bean.xhttpExtra = if (xv is Map<*, *>) moe.matsuri.nb4a.utils.JavaUtil.gson.toJson(xv) else xv?.toString()
                                             }
                                             "headers" -> (xv as? Map<*, *>)?.forEach { (k, v) ->
                                                 if (k?.toString().equals("host", ignoreCase = true) && bean.host.isNullOrBlank()) {
@@ -1281,6 +1295,7 @@ object RawUpdater : GroupUpdater() {
         }
         if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             try {
+                moe.matsuri.nb4a.proxy.config.RawOutboundJson.parse(trimmed, forSubscription)?.let { return it }
                 val json = JSONTokener(trimmed).nextValue()
                 return parseJSON(json, forSubscription = forSubscription)
             } catch (e: CancellationException) {
@@ -1293,6 +1308,9 @@ object RawUpdater : GroupUpdater() {
         }
         val trimmedLower = trimmed.lowercase()
         val isExplicitPlainText = trimmedLower.startsWith("snell://") ||
+                trimmedLower.startsWith("xhttp://") ||
+                trimmedLower.startsWith("heysocks://") ||
+                trimmedLower.startsWith("oppa://") ||
                 trimmedLower.startsWith("mieru://") ||
                 trimmedLower.startsWith("vmess://") ||
                 trimmedLower.startsWith("vless://") ||
@@ -1399,6 +1417,9 @@ object RawUpdater : GroupUpdater() {
     fun parseJSON(json: Any): List<AbstractBean> = parseJSON(json, forSubscription = false)
 
     internal fun parseJSON(json: Any, forSubscription: Boolean): List<AbstractBean> {
+        if (json is JSONObject || json is JSONArray) {
+            moe.matsuri.nb4a.proxy.config.RawOutboundJson.parse(json.toString(), forSubscription)?.let { return it }
+        }
         val proxies = ArrayList<AbstractBean>()
 
         if (json is JSONObject) {
@@ -1434,6 +1455,16 @@ object RawUpdater : GroupUpdater() {
                     return listOf(json.parseHysteria1Json())
                 }
 
+                // Explicit outbound type wins over heuristic `method` detection (Ninja/SS).
+                json.has("type") && json.has("server") && json.has("server_port") -> {
+                    return listOf(ConfigBean().apply {
+                        type = 1
+                        config = json.toStringPretty()
+                        name = json.getStr("tag")
+                        initializeDefaultValues()
+                    })
+                }
+
                 json.has("method") -> {
                     return listOf(json.parseShadowsocks())
                 }
@@ -1456,18 +1487,20 @@ object RawUpdater : GroupUpdater() {
                             }
                         }.map {
                             ConfigBean().apply {
-                                applyDefaultValues()
                                 type = 1
                                 config = it.toStringPretty()
                                 name = it.getStr("tag")
+                                initializeDefaultValues()
                             }
                         }
                 }
 
                 json.has("server") && json.has("server_port") -> {
-                    return listOf(ConfigBean().applyDefaultValues().apply {
+                    return listOf(ConfigBean().apply {
                         type = 1
                         config = json.toStringPretty()
+                        name = json.getStr("tag")
+                        initializeDefaultValues()
                     })
                 }
             }
@@ -1484,6 +1517,9 @@ object RawUpdater : GroupUpdater() {
             error("Unsupported JSON subscription root type")
         }
 
+        if (forSubscription && json is JSONObject) {
+            error("Unsupported JSON subscription entry")
+        }
         proxies.forEach { it.initializeDefaultValues() }
         return proxies
     }

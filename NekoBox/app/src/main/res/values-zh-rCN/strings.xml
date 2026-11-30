@@ -285,8 +285,8 @@
     <string name="always_show_address">始终显示地址</string>
     <string name="show_node_ip_owner">显示节点拓扑（出入口 / 服务商）</string>
     <string name="show_node_ip_owner_sum">在节点卡片与顶部状态栏展示入口与出口 IP、地区、ASN 服务商及中转/直连形态。</string>
-    <string name="hide_node_address">隐藏地址（方便截图）</string>
-    <string name="hide_node_address_sum">遮蔽卡片上的节点域名与 IP，但保留地区与服务商信息。</string>
+    <string name="hide_node_address">隐藏地址与拓扑（方便截图）</string>
+    <string name="hide_node_address_sum">遮蔽节点域名与 IP，并整块隐藏节点卡片和顶部状态栏的拓扑信息。检测结果仍会缓存，不会自动恢复显示。</string>
     <string name="node_entry_label">入口</string>
     <string name="node_exit_label">出口</string>
     <string name="always_show_address_sum">始终在配置卡片上显示服务器地址</string>
@@ -586,9 +586,9 @@
     <string name="group_node_dns_required">分组 %1$s 尚未取得节点 DNS。请刷新订阅或手填「节点域名 DNS」。</string>
     <string name="group_node_dns_unsupported_outbound">分组 %1$s 的此类节点无法使用组解析器。</string>
     <string name="export_config_private_dns_warning">导出的 sing-box 配置包含本组私有节点 DNS 地址（可能含有订阅凭据或令牌），请仅分享给信任的对象。是否继续？</string>
-    <string name="privacy_mask_restore_addresses">恢复显示地址</string>
-    <string name="privacy_mask_enabled_toast">已开启截图隐私隐藏（节点与拓扑地址已脱敏）</string>
-    <string name="privacy_mask_disabled_toast">已恢复显示节点与拓扑地址</string>
+    <string name="privacy_mask_restore_addresses">恢复显示地址与拓扑</string>
+    <string name="privacy_mask_enabled_toast">节点地址已脱敏，拓扑信息已整块隐藏</string>
+    <string name="privacy_mask_disabled_toast">已恢复显示节点地址与已缓存拓扑</string>
     <string name="stats_direct_tag">直连</string>
     <string name="dashboard_reload">刷新面板</string>
     <string name="dashboard_use_metacubexd">使用内置 MetaCubeXD 面板（推荐）</string>

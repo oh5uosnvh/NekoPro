@@ -41,7 +41,7 @@ require (
 	github.com/sagernet/fswatch v0.1.2
 	github.com/sagernet/gliderssh v0.3.4-0.20261023092853-e0cad6d28647
 	github.com/sagernet/gomobile v0.1.12
-	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+	github.com/sagernet/gvisor v0.0.0-20250325023245-7a9c0f5725fb
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b
 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.15
@@ -148,7 +148,6 @@ require (
 	github.com/metacubex/ascon v0.1.0 // indirect
 	github.com/metacubex/bart v0.29.0 // indirect
 	github.com/metacubex/bbolt v0.0.0-20260706163408-d4ec34ad7c48 // indirect
-	github.com/metacubex/blake3 v0.1.0 // indirect
 	github.com/metacubex/chacha v0.1.5 // indirect
 	github.com/metacubex/connect-ip-go v0.0.0-20260727083417-67ccdb0cf771 // indirect
 	github.com/metacubex/cpu v0.1.2 // indirect
@@ -158,7 +157,6 @@ require (
 	github.com/metacubex/gvisor v0.0.0-20260922041103-e2cbcd6e7400 // indirect
 	github.com/metacubex/hkdf v0.1.0 // indirect
 	github.com/metacubex/hpke v0.1.0 // indirect
-	github.com/metacubex/http v0.1.8 // indirect
 	github.com/metacubex/jls-quic-go v0.0.0-20260727080412-732f2fc9a34d // indirect
 	github.com/metacubex/jls-tls v0.0.0-20260723084315-67adc0e2f796 // indirect
 	github.com/metacubex/jsonv2 v0.0.0-20260721082349-16b4998c8f89 // indirect
@@ -274,3 +272,21 @@ require (
 )
 
 replace github.com/metacubex/mihomo => ../mihomo
+
+require (
+	github.com/metacubex/blake3 v0.1.0
+	github.com/metacubex/http v0.1.8
+	github.com/oh5uosnvh/fastup-mod v0.0.0
+	github.com/oh5uosnvh/oppa-mod v0.0.0
+)
+
+replace github.com/anytls/sing-anytls => ../Nekobox-MG/Neko-shanlian
+
+replace github.com/sagernet/sing-shadowsocks2 => ../Nekobox-MG/Neko-viewTurbo
+
+replace github.com/oh5uosnvh/fastup-mod => ../Nekobox-MG/Neko-fastup
+
+replace github.com/oh5uosnvh/oppa-mod => ../Nekobox-MG/Neko-oppa
+
+// Pin the target kernel API: private modules use a longer, lexically higher pseudo-version.
+replace github.com/sagernet/gvisor => github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1

@@ -143,8 +143,10 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
 
     if (this is TrojanBean) {
         password = url.username
+        mpw = url.queryParameter("mpw").orEmpty()
     } else {
         uuid = url.username
+        if (isVLESS) vlessEncryption = url.queryParameter("encryption").orEmpty()
     }
 
     // not ducksoft fmt path
@@ -462,8 +464,10 @@ fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean): String {
         .port(serverPort!!)
         .addQueryParameter("type", normalizedType)
 
+    if (this is TrojanBean && !mpw.isNullOrBlank()) builder.addQueryParameter("mpw", mpw)
+
     if (isVLESS) {
-        builder.addQueryParameter("encryption", "none")
+        builder.addQueryParameter("encryption", vlessEncryption?.takeIf { it.isNotBlank() } ?: "none")
         if (encryption != "auto") builder.addQueryParameter("flow", encryption)
     }
 
@@ -613,6 +617,30 @@ fun buildSingBoxOutboundStreamSettings(bean: StandardV2RayBean): V2RayTransportO
             }
         }
 
+        "xhttp", "splithttp" -> {
+            return V2RayTransportOptions().apply {
+                type = "xhttp"
+                _hack_config_map["mode"] = bean.xhttpMode?.takeIf { it.isNotBlank() } ?: "auto"
+                _hack_config_map["path"] = bean.path?.takeIf { it.isNotBlank() } ?: "/"
+                bean.host?.takeIf { it.isNotBlank() }?.let { _hack_config_map["host"] = it }
+                if (!bean.xhttpExtra.isNullOrBlank()) {
+                    val extra = com.google.gson.JsonParser.parseString(bean.xhttpExtra).asJsonObject
+                    val allowed = setOf(
+                        "download", "xmux", "headers", "x_padding_bytes", "no_grpc_header", "no_sse_header",
+                        "sc_max_each_post_bytes", "sc_min_posts_interval_ms", "sc_max_buffered_posts",
+                        "sc_stream_up_server_secs", "server_max_header_bytes", "x_padding_obfs_mode",
+                        "x_padding_key", "x_padding_header", "x_padding_placement", "x_padding_method",
+                        "uplink_http_method", "session_placement", "session_key", "session_id_table",
+                        "session_id_length", "congestion_controller", "cwnd", "seq_placement", "seq_key",
+                        "uplink_data_placement", "uplink_data_key", "uplink_chunk_size",
+                    )
+                    for ((key, value) in extra.entrySet()) if (key in allowed) {
+                        _hack_config_map[key] = Gson().fromJson(value, Any::class.java)
+                    }
+                }
+            }
+        }
+
         "httpupgrade" -> {
             return V2RayTransportOptions_HTTPUpgradeOptions().apply {
                 type = "httpupgrade"
@@ -625,11 +653,14 @@ fun buildSingBoxOutboundStreamSettings(bean: StandardV2RayBean): V2RayTransportO
     return null
 }
 
-fun buildSingBoxOutboundTLS(bean: StandardV2RayBean): OutboundTLSOptions? {
+fun buildSingBoxOutboundTLS(bean: StandardV2RayBean): OutboundTLSOptions? =
+    buildSingBoxOutboundTLS(bean, if (bean.security == "tls" && bean.allowInsecure != true) DataStore.globalAllowInsecure else false)
+
+private fun buildSingBoxOutboundTLS(bean: StandardV2RayBean, globalAllowInsecure: Boolean): OutboundTLSOptions? {
     if (bean.security != "tls") return null
     return OutboundTLSOptions().apply {
         enabled = true
-        insecure = bean.allowInsecure!! || DataStore.globalAllowInsecure
+        insecure = bean.allowInsecure!! || globalAllowInsecure
         if (bean.sni!!.isNotBlank()) server_name = bean.sni!!
         if (bean.alpn!!.isNotBlank()) alpn = bean.alpn!!.listByLineOrComma()
         if (bean.certificates!!.isNotBlank()) certificate = bean.certificates!!
@@ -659,7 +690,13 @@ fun buildSingBoxOutboundTLS(bean: StandardV2RayBean): OutboundTLSOptions? {
     }
 }
 
-fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
+fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound =
+    buildSingBoxOutboundStandardV2RayBean(bean,
+        if (bean.security == "tls" && bean.allowInsecure != true) DataStore.globalAllowInsecure else false)
+
+internal fun buildSingBoxOutboundStandardV2RayBean(
+    bean: StandardV2RayBean, globalAllowInsecure: Boolean,
+): Outbound {
     when (bean) {
         is HttpBean -> {
             return Outbound_HTTPOptions().apply {
@@ -668,13 +705,13 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                 server_port = bean.serverPort
                 username = bean.username
                 password = bean.password
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
             }
         }
 
         is VMessBean -> {
             if (bean.isVLESS) {
-                if (bean.type == "xhttp" || bean.type == "splithttp") {
+                if (!bean.isX365 && (bean.type == "xhttp" || bean.type == "splithttp")) {
                     return Outbound_VLESSXHTTPOptions().apply {
                         type = "vless_xhttp"
                         server = bean.serverAddress
@@ -719,7 +756,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                                 ech_config = bean.echConfig
                             }
                         }
-                        skip_cert_verify = bean.allowInsecure == true || DataStore.globalAllowInsecure
+                        skip_cert_verify = bean.allowInsecure == true || globalAllowInsecure
                         xhttp_path = bean.path
                         xhttp_host = bean.host
                         if (!bean.xhttpMode.isNullOrBlank()) {
@@ -732,7 +769,10 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                     }
                 }
                 return Outbound_VLESSOptions().apply {
-                    type = "vless"
+                    type = if (bean.isX365) "x365" else "vless"
+                    if (!bean.vlessEncryption.isNullOrBlank() && bean.vlessEncryption != "none") {
+                        _hack_config_map["encryption"] = bean.vlessEncryption
+                    }
                     server = bean.serverAddress
                     server_port = bean.serverPort
                     uuid = bean.uuid
@@ -744,7 +784,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                         1 -> packet_encoding = "packetaddr"
                         2 -> packet_encoding = "xudp"
                     }
-                    tls = buildSingBoxOutboundTLS(bean)
+                    tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                     transport = buildSingBoxOutboundStreamSettings(bean)
                 }
             }
@@ -760,18 +800,23 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                     1 -> packet_encoding = "packetaddr"
                     2 -> packet_encoding = "xudp"
                 }
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                 transport = buildSingBoxOutboundStreamSettings(bean)
             }
         }
 
         is TrojanBean -> {
             return Outbound_TrojanOptions().apply {
-                type = "trojan"
+                if (!bean.mpw.isNullOrBlank() && bean.password?.endsWith("#fastup", true) == true) {
+                    type = "fastup"
+                    _hack_config_map["mpw"] = bean.mpw
+                } else {
+                    type = "trojan"
+                }
                 server = bean.serverAddress
                 server_port = bean.serverPort
                 password = bean.password
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                 transport = buildSingBoxOutboundStreamSettings(bean)
             }
         }

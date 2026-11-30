@@ -2,6 +2,11 @@ package include
 
 import (
 	"context"
+	"github.com/oh5uosnvh/oppa-mod/oppa"
+	"github.com/sagernet/sing-box/protocol/fastup"
+	"github.com/sagernet/sing-box/protocol/ninja"
+	"github.com/sagernet/sing-box/protocol/x365"
+	"github.com/sagernet/sing-box/protocol/xhttp"
 
 	"github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
@@ -96,13 +101,18 @@ func OutboundRegistry() *outbound.Registry {
 	shadowsocks.RegisterOutbound(registry)
 	snell.RegisterOutbound(registry)
 	vmess.RegisterOutbound(registry)
-	trojan.RegisterOutbound(registry)
+	fastup.RegisterTrojanOutbound(registry)
 	registerNaiveOutbound(registry)
 	tor.RegisterOutbound(registry)
 	ssh.RegisterOutbound(registry)
 	shadowtls.RegisterOutbound(registry)
-	vless.RegisterOutbound(registry)
+	x365.RegisterVLESSOutbound(registry)
 	vless_xhttp.RegisterOutbound(registry)
+	fastup.RegisterOutbound(registry)
+	oppa.RegisterOutbound(registry)
+	x365.RegisterOutbound(registry)
+	xhttp.RegisterOutbound(registry)
+	ninja.RegisterOutbound(registry)
 	anytls.RegisterOutbound(registry)
 	masque.RegisterOutbound(registry)
 	mieru.RegisterOutbound(registry)

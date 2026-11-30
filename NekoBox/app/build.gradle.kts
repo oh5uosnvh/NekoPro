@@ -9,6 +9,13 @@ plugins {
 
 setupApp()
 
+// Pass the production-config export directory into the test worker explicitly.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    System.getenv("NEKOPRO_FIXTURE_DIR")?.let {
+        systemProperty("NEKOPRO_FIXTURE_DIR", it)
+    }
+}
+
 android {
     compileOptions {
         isCoreLibraryDesugaringEnabled = true

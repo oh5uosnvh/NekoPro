@@ -61,6 +61,7 @@ import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
 import io.nekohasekai.sagernet.ipinfo.IpInfoStore
+import io.nekohasekai.sagernet.ipinfo.TopologyDisplayPolicy
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
 import io.nekohasekai.sagernet.ktx.alert
@@ -209,6 +210,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var surgeActiveProfile: TextView? = null
     private var surgeActiveIpSummary: TextView? = null
     private var surgeRouteModeChip: TextView? = null
+    private var surgeHeaderRefreshGeneration = 0L
 
     val alwaysShowAddress by lazy { DataStore.alwaysShowAddress }
 
@@ -415,7 +417,13 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         val selectedId = DataStore.selectedProxy
         val hideAddress = DataStore.hideNodeAddress
+        // Clear synchronously: an asynchronous database read must not leave the old topology visible.
+        if (hideAddress) {
+            ipSummaryView.text = ""
+            ipSummaryView.isGone = true
+        }
         val isProbingSelected = selectedId > 0L && probingProxyId == selectedId
+        val refreshGeneration = ++surgeHeaderRefreshGeneration
         runOnDefaultDispatcher {
             val entity = if (selectedId > 0L) SagerDatabase.proxyDao.getById(selectedId) else null
             val displayTitle = if (entity != null) {
@@ -441,14 +449,20 @@ class ConfigurationFragment @JvmOverloads constructor(
                     else -> ctx.getString(R.string.surge_status_idle_hint)
                 }
             }
-            val headerIpText: CharSequence? = when {
-                entity == null || !supportsCardIpProbe(entity) -> null
-                isProbingSelected -> ctx.getString(R.string.card_ip_probe_started)
-                else -> formatIpInfoSpannable(ctx, entity, hideAddress)
-                    ?: ctx.getString(R.string.surge_ip_tap_to_probe)
+            val headerIpText = TopologyDisplayPolicy.visibleText(hideAddress) {
+                when {
+                    entity == null || !supportsCardIpProbe(entity) -> null
+                    isProbingSelected -> ctx.getString(R.string.card_ip_probe_started)
+                    else -> formatIpInfoSpannable(ctx, entity, hideAddress)
+                        ?: ctx.getString(R.string.surge_ip_tap_to_probe)
+                }
             }
             onMainDispatcher {
-                if (isAdded && surgeActiveProfile === titleView) {
+                // A pre-toggle refresh must not restore addresses or topology after the eye closes.
+                if (isAdded && surgeActiveProfile === titleView &&
+                    refreshGeneration == surgeHeaderRefreshGeneration &&
+                    selectedId == DataStore.selectedProxy && hideAddress == DataStore.hideNodeAddress
+                ) {
                     titleView.text = displayTitle
                     ipSummaryView.text = headerIpText ?: ""
                     ipSummaryView.isVisible = !headerIpText.isNullOrBlank()
@@ -1062,19 +1076,20 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     /**
      * Builds a Surge-styled two-line `CharSequence` rendering both Entry IP + ISP (`入口`)
-     * and verified Exit IP + ISP (`出口`) with semantic badge colors and screenshot redaction.
+     * and verified Exit IP + ISP (`出口`) with semantic badge colors.
+     * Screenshot privacy suppresses the entire panel, including country/ASN and mode labels.
      *
      * @param ctx Android context used to resolve Surge theme colors and localized badge strings.
      * @param entity Proxy profile entity whose persisted/literal Entry and Exit metadata is read.
-     * @param hide When `true`, masks IP octets/hextets and scrubs raw server hostnames.
+     * @param hide When `true`, returns no topology text; cached probe results remain intact.
      * @return Formatted `CharSequence` when at least one Entry or Exit IP is available, or `null`.
      */
     internal fun formatIpInfoSpannable(
         ctx: android.content.Context,
         entity: ProxyEntity,
         hide: Boolean,
-    ): CharSequence? {
-        if (!supportsCardIpProbe(entity)) return null
+    ): CharSequence? = TopologyDisplayPolicy.visibleText(hide) {
+        if (!supportsCardIpProbe(entity)) return@visibleText null
         val canReadEntry = supportsCardEntry(entity)
         val rawHost = if (canReadEntry) entity.requireBean().serverAddress.orEmpty() else ""
         val literalEntry = if (canReadEntry) {
@@ -1092,7 +1107,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         val exitIp = entity.exitIp.takeIf(IpInfoStore::isIpLiteral)
         val exitProviderRaw = entity.exitProvider
-        if (entryIp == null && exitIp == null) return null
+        if (entryIp == null && exitIp == null) return@visibleText null
 
         val entryBadgeColor = ctx.getColorAttr(R.attr.primaryOrTextPrimary)
         val exitBadgeColor = ctx.getColour(R.color.surge_green)
@@ -1122,13 +1137,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             )
             builder.append("  ")
 
-            val maskedIp = AddressRedactor.maskIp(rawIp, hide)
             val ipStart = builder.length
-            builder.append(maskedIp)
+            builder.append(rawIp)
             builder.setSpan(ForegroundColorSpan(ipTextColor), ipStart, builder.length, SPAN_EXCLUSIVE_EXCLUSIVE)
 
-            val scrubbedProvider = (if (hide) AddressRedactor.scrub(rawProvider, rawHost) else rawProvider).trim()
-            val detail = scrubbedProvider.ifBlank { fallbackHint.orEmpty() }
+            val detail = rawProvider.trim().ifBlank { fallbackHint.orEmpty() }
             if (detail.isNotBlank()) {
                 val metaStart = builder.length
                 builder.append(" · ").append(detail)
@@ -1182,7 +1195,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 topologyModeColor = modeColor,
             )
         }
-        return builder.takeIf { it.isNotEmpty() }
+        builder.takeIf { it.isNotEmpty() }
     }
 
     private fun sameProbeProfile(a: ProxyEntity, b: ProxyEntity): Boolean =
@@ -1192,7 +1205,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         a.id == b.id && a.frontProxy == b.frontProxy && a.landingProxy == b.landingProxy &&
             a.effectiveNodeDnsList() == b.effectiveNodeDnsList()
 
-    private fun ensureTopologyDisplayEnabled() = Unit
+    // Probe completion only updates caches and rebinds; it never changes the eye/privacy setting.
 
     private fun applyTopologyOutcomeOnMain(id: Long, outcome: IpCardProbeOutcome?) {
         if (!::adapter.isInitialized) return
@@ -1478,7 +1491,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun confirmGroupIpInfo() {
         if (!isAdded) return
-        ensureTopologyDisplayEnabled()
         if (DataStore.ipProbeConsentGranted) {
             probeGroupIpInfo(force = false)
             return
@@ -1501,7 +1513,6 @@ class ConfigurationFragment @JvmOverloads constructor(
      */
     fun probeGroupIpInfo(force: Boolean = false) {
         if (!isAdded) return
-        ensureTopologyDisplayEnabled()
         val testToken = acquireOrPromptTestToken(force) {
             probeGroupIpInfo(force = true)
         }

@@ -25,7 +25,6 @@ require (
 	github.com/ajg/form v1.7.1 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
-	github.com/anytls/sing-anytls v0.0.13 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6 // indirect
 	github.com/caddyserver/zerossl v0.1.5 // indirect
@@ -134,13 +133,12 @@ require (
 	github.com/sagernet/bbolt v0.0.0-20261124060517-2ab7bd6d2bff // indirect
 	github.com/sagernet/cors v1.2.1 // indirect
 	github.com/sagernet/fswatch v0.1.2 // indirect
-	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 // indirect
+	github.com/sagernet/gvisor v0.0.0-20250325023245-7a9c0f5725fb // indirect
 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077 // indirect
 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
 	github.com/sagernet/sing-mux v0.3.10-0.20261125130604-6c5b46f55eeb // indirect
 	github.com/sagernet/sing-quic v0.7.2-0.20261126024618-6fa4bb84d0bd // indirect
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20260929204512-65740e0f0e3e // indirect
-	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261110092058-52ade8ab7e95 // indirect
 	github.com/sagernet/sing-shadowtls v0.2.2-0.20261125124310-5028b2558ebf // indirect
 	github.com/sagernet/sing-snell v0.0.0-20261125120456-6dfe590430a8 // indirect
 	github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca // indirect
@@ -171,7 +169,6 @@ require (
 	go.uber.org/zap/exp v0.3.0 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
-	golang.org/x/crypto v0.55.0 // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0 // indirect
@@ -192,3 +189,22 @@ replace github.com/matsuridayo/libneko => ../../libneko
 replace github.com/sagernet/sing-box => ../../sing-box
 
 replace github.com/metacubex/mihomo => ../../mihomo
+
+require (
+	github.com/anytls/sing-anytls v0.0.13
+	github.com/oh5uosnvh/fastup-mod v0.0.0
+	github.com/oh5uosnvh/oppa-mod v0.0.0
+	github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261110092058-52ade8ab7e95
+	golang.org/x/crypto v0.55.0
+)
+
+replace github.com/anytls/sing-anytls => ../../Nekobox-MG/Neko-shanlian
+
+replace github.com/sagernet/sing-shadowsocks2 => ../../Nekobox-MG/Neko-viewTurbo
+
+replace github.com/oh5uosnvh/fastup-mod => ../../Nekobox-MG/Neko-fastup
+
+replace github.com/oh5uosnvh/oppa-mod => ../../Nekobox-MG/Neko-oppa
+
+// Pin the target kernel API: private modules use a longer, lexically higher pseudo-version.
+replace github.com/sagernet/gvisor => github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1

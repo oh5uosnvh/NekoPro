@@ -5,10 +5,12 @@ set -euo pipefail
 serial=emulator-5554
 adb_cmd=(adb -s "$serial")
 [[ $("${adb_cmd[@]}" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
-old_apk=${1:?previous signed APK required}
 expected_version=${3:-$(grep -E '^VERSION_NAME=' NekoBox/nb4a.properties | head -n1 | cut -d= -f2- | tr -d '\r\n ')}
 new_apk=${2:-NekoBox/app/build/outputs/apk/oss/release/NekoBox-${expected_version}-x86_64.apk}
-pkg=moe.nb4a.siu
+# A fresh fork has no old APK signed with its key. Verify reinstall data retention;
+# later CI runs may pass a previous MG release as the first argument.
+old_apk=${1:-$new_apk}
+pkg=$(grep -E '^PACKAGE_NAME=' NekoBox/nb4a.properties | cut -d= -f2- | tr -d '\r\n ')
 activity=$pkg/io.nekohasekai.sagernet.ui.MainActivity
 marker=NekoPro-Upgrade-Smoke
 
@@ -42,7 +44,7 @@ else:
 }
 
 "${adb_cmd[@]}" install -g "$old_apk"
-"${adb_cmd[@]}" shell am start -W -n "$activity" -a android.intent.action.VIEW -d "socks://127.0.0.1:1080#$marker"
+"${adb_cmd[@]}" shell am start -W -n "$activity" -a android.intent.action.VIEW -d "socks://192.0.2.1:1080#$marker"
 wait_for_view text 'Import profile' >/dev/null
 read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
@@ -58,4 +60,23 @@ if ! grep -Fq "versionName=${expected_version}" <<< "$package_info"; then
 fi
 "${adb_cmd[@]}" shell am start -W -n "$activity"
 wait_for_view text "$marker" >/dev/null
-printf 'Signed v1.2.2 -> %s in-place upgrade preserved the imported test profile.\n' "$expected_version"
+printf 'Signed MG install/reinstall to %s preserved the imported test profile.\n' "$expected_version"
+
+# A literal SOCKS entry renders topology without a network probe. Verify actual
+# Android view removal, not just redacted text, and restore it with the same eye.
+wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
+read -r x y <<< "$(wait_for_view content-desc 'Hide addresses and topology (screenshot friendly)')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view content-desc 'Show addresses and topology' >/dev/null
+xml=$(ui_dump)
+python3 -c '
+import sys, xml.etree.ElementTree as ET
+hidden = {"profile_ip_info", "surge_active_ip_summary"}
+for node in ET.fromstring(sys.stdin.read()).iter("node"):
+    assert node.get("resource-id", "").split("/")[-1] not in hidden, "Hidden topology is still in the Android view tree"
+' <<< "$xml"
+read -r x y <<< "$(wait_for_view content-desc 'Show addresses and topology')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view content-desc 'Hide addresses and topology (screenshot friendly)' >/dev/null
+wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
+printf 'Android eye toggle removed topology views and restored the cached entry.\n'

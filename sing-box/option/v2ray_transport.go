@@ -12,7 +12,8 @@ import (
 )
 
 type _V2RayTransportOptions struct {
-	Type               string                  `json:"type" enum:"http,ws,quic,grpc,httpupgrade"`
+	XHTTPOptions       V2RayXHTTPOptions       `json:"-"`
+	Type               string                  `json:"type" enum:"http,ws,quic,grpc,httpupgrade,xhttp"`
 	HTTPOptions        V2RayHTTPOptions        `json:"-"`
 	WebsocketOptions   V2RayWebsocketOptions   `json:"-"`
 	QUICOptions        V2RayQUICOptions        `json:"-"`
@@ -25,6 +26,8 @@ type V2RayTransportOptions _V2RayTransportOptions
 func (o V2RayTransportOptions) MarshalJSON() ([]byte, error) {
 	var v any
 	switch o.Type {
+	case "xhttp":
+		v = o.XHTTPOptions
 	case C.V2RayTransportTypeHTTP:
 		v = o.HTTPOptions
 	case C.V2RayTransportTypeWebsocket:
@@ -50,6 +53,8 @@ func (o *V2RayTransportOptions) UnmarshalJSON(bytes []byte) error {
 	}
 	var v any
 	switch o.Type {
+	case "xhttp":
+		v = &o.XHTTPOptions
 	case C.V2RayTransportTypeHTTP:
 		v = &o.HTTPOptions
 	case C.V2RayTransportTypeWebsocket:
@@ -73,6 +78,7 @@ func (o *V2RayTransportOptions) UnmarshalJSON(bytes []byte) error {
 func (o V2RayTransportOptions) DescribeSchema(builder schema.Builder) (*schema.Node, error) {
 	return builder.Define("V2RayTransport", func() (*schema.Node, error) {
 		return schema.DiscriminatedUnion(builder, "type", true, []schema.UnionVariant{
+			{Value: "xhttp", StructType: reflect.TypeFor[V2RayXHTTPOptions]()},
 			{Value: C.V2RayTransportTypeHTTP, StructType: reflect.TypeFor[V2RayHTTPOptions]()},
 			{Value: C.V2RayTransportTypeWebsocket, StructType: reflect.TypeFor[V2RayWebsocketOptions]()},
 			{Value: C.V2RayTransportTypeQUIC, StructType: reflect.TypeFor[V2RayQUICOptions]()},
@@ -112,4 +118,18 @@ type V2RayHTTPUpgradeOptions struct {
 	Host    string               `json:"host,omitempty"`
 	Path    string               `json:"path,omitempty"`
 	Headers badoption.HTTPHeader `json:"headers,omitempty"`
+}
+
+// V2RayXHTTPOptions describes HTTP SplitHTTP, not the private type:xhttp outbound.
+type V2RayXHTTPOptions struct {
+	Host         string            `json:"host,omitempty"`
+	Path         string            `json:"path,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	NoGRPCHeader bool              `json:"no_grpc_header,omitempty"`
+	// Server-only XHTTP option accepted for round-tripping subscription metadata.
+	NoSSEHeader          bool   `json:"no_sse_header,omitempty"`
+	XPaddingBytes        string `json:"x_padding_bytes,omitempty"`
+	ScMaxEachPostBytes   string `json:"sc_max_each_post_bytes,omitempty"`
+	ScMinPostsIntervalMs string `json:"sc_min_posts_interval_ms,omitempty"`
 }

@@ -1,0 +1,317 @@
+package io.nekohasekai.sagernet.fmt
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import io.nekohasekai.sagernet.IPv6Mode
+import io.nekohasekai.sagernet.Key
+import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.RuleEntity
+import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
+import io.nekohasekai.sagernet.fmt.v2ray.toUriVMessVLESSTrojan
+import io.nekohasekai.sagernet.group.RawUpdater
+import kotlinx.coroutines.runBlocking
+import moe.matsuri.nb4a.proxy.config.ConfigBean
+import moe.matsuri.nb4a.proxy.config.PrivateOutboundImport
+import org.junit.Assert.*
+import org.junit.Test
+
+/** No Android/Room mocks, no alternate builder: inject platform inputs into buildConfig itself. */
+class PrivateProtocolsConfigRegressionTest {
+    private class Environment : ConfigBuildEnvironment {
+        override fun group(id: Long): ProxyGroup? = null
+        override fun profiles(ids: List<Long>): List<ProxyEntity> = emptyList()
+        override fun profile(id: Long): ProxyEntity? = null
+        override fun groupProfiles(id: Long): List<ProxyEntity> = emptyList()
+        override fun rules(): List<RuleEntity> = emptyList()
+        override fun domainStrategy(tag: String) = ""
+        override val routeMode = 1
+        override val serviceMode = Key.MODE_VPN
+        override val allowAccess = false
+        override val remoteDns = "https://resolver.example/dns-query"
+        override val directDns = "192.0.2.53"
+        override val enableDnsRouting = false
+        override val enableFakeDns = false
+        override val trafficSniffing = 0
+        override val ipv6Mode = IPv6Mode.ENABLE
+        override val enableClashAPI = false
+        override val enableCacheFile = true
+        override val dashboardPanel = "metacubexd"
+        override val logLevel = 1
+        override val tunImplementation = 0
+        override val mtu = 1500
+        override val mixedPort = 1080
+        override val resolveDestination = false
+        override val bypassLanInCore = false
+        override val globalCustomConfig = ""
+        override val globalAllowInsecure = false
+    }
+
+    private fun finalJson(bean: AbstractBean, testing: Boolean, exporting: Boolean = false): JsonObject {
+        val entity = ProxyEntity(id = 77, groupId = 9).putBean(bean)
+        val result = buildConfig(entity, forTest = testing, forExport = exporting, environment = Environment())
+        assertTrue(result.externalIndex.all { it.chain.isEmpty() })
+        val root = JsonParser.parseString(result.config).asJsonObject
+        val directory = System.getProperty("NEKOPRO_FIXTURE_DIR") ?: System.getenv("NEKOPRO_FIXTURE_DIR")
+        if (!directory.isNullOrBlank() && (bean.name?.startsWith("fixture-") != true || bean.name == "fixture-1")) {
+            val out = outbound(root)
+            val suffix = listOf(out["network"], out["tls"]?.takeIf { it.isJsonPrimitive }, out["pass"])
+                .filterNotNull().joinToString("-") { it.asString }
+            val mode = if (testing) "test" else if (exporting) "export" else "connection"
+            val name = "${bean.name}-${out["type"].asString}-$suffix-$mode".replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val target = java.io.File(directory).apply { mkdirs() }
+            check(target.isDirectory) { "Cannot create fixture directory" }
+            java.io.File(target, "$name.json").writeText(result.config)
+        }
+        return root.apply {
+            assertTrue(has("dns"))
+            assertTrue(has("route"))
+            assertTrue(has("inbounds"))
+            assertTrue(has("outbounds"))
+            assertEquals("proxy", getAsJsonObject("route").get("final").asString)
+            if (!testing) assertTrue(getAsJsonArray("inbounds").any { it.asJsonObject["type"].asString == "tun" })
+            if (!testing && !exporting) assertTrue(getAsJsonObject("experimental").has("cache_file"))
+        }
+    }
+
+    private fun outbound(root: JsonObject): JsonObject = root.getAsJsonArray("outbounds")
+        .map { it.asJsonObject }.single { it["tag"]?.asString == "proxy" }
+
+    private fun ninja(index: Int, network: String = "tcp", tls: Boolean = true, pass: Boolean = true): String = """
+        - name: fixture-$index
+          type: ninja
+          server: ninja-$index.example
+          port: 443
+          method: aes-128-gcm
+          password: fixture-password-$index
+          node_password: fixture-node-$index
+          tls: $tls
+          servername: tls.example
+          skip-cert-verify: false
+          client-fingerprint: chrome
+          network: $network
+          ws-opts: {path: /fixture%2Fpath?ed=0, headers: {Host: edge.example, X-Fixture: preserved}}
+          pass: $pass
+          pass-opts: {method: aes-128-gcm, password: fixture-pass, padding_mode: random, padding_min: 0, padding_random_max: 64}
+          udp: true
+    """.trimIndent().prependIndent("  ")
+
+    @Test
+    fun actual32NodePresetShapeReachesBothProductionAndTestFinalJson() = runBlocking<Unit> {
+        // Attachment contains 32 nodes, not 33. Never load private attachments from tests/CI.
+        val text = "proxies:\n" + (1..32).joinToString("\n") { ninja(it) }
+        val nodes = RawUpdater.parseSubscription(text)!!
+        assertEquals(32, nodes.size)
+        for ((index, node) in nodes.withIndex()) {
+            val bean = node as ConfigBean
+            assertEquals("Ninja", bean.displayType())
+            assertEquals("ninja-${index + 1}.example:443", bean.displayAddress())
+            assertTrue(bean.canTCPing())
+            assertTrue(bean.canICMPing())
+            assertFalse(bean.canMapping())
+            val imported = JsonParser.parseString(bean.config).asJsonObject
+            // udp is a Clash capability hint, not a Ninja core option: no unsupported UDP promise.
+            assertFalse(imported.has("udp"))
+            for (testing in listOf(false, true)) {
+                val out = outbound(finalJson(bean, testing))
+                for ((key, value) in imported.entrySet()) assertEquals("lost $key", value, out[key])
+                assertEquals("ninja", out["type"].asString)
+                assertEquals(0, out.getAsJsonObject("pass_options")["padding_min"].asInt)
+                assertFalse(out["skip_cert_verify"].asBoolean)
+            }
+        }
+    }
+
+    @Test
+    fun wsTlsPassFalseAndNestedFieldsSurviveEditCloneShareExportAndCustomMerge() = runBlocking<Unit> {
+        for (tls in listOf(false, true)) for (pass in listOf(false, true)) {
+            val bean = RawUpdater.parseSubscription("proxies:\n" + ninja(1, "ws", tls, pass))!!.single() as ConfigBean
+            val edited = JsonParser.parseString(bean.config).asJsonObject.apply {
+                addProperty("server", "edited.example")
+                addProperty("server_port", 8443)
+            }
+            bean.config = edited.toString()
+            bean.refreshOutboundAddress()
+            assertEquals("edited.example:8443", bean.displayAddress())
+            val restored = parseUniversal(bean.toUniversalLink()) as ConfigBean
+            assertEquals(edited, JsonParser.parseString(restored.config))
+            assertEquals("edited.example", restored.serverAddress)
+            restored.customOutboundJson = """{"ws_options":{"headers":{"X-Merged":"yes"}}}"""
+            restored.customConfigJson = """{"log":{"level":"debug"}}"""
+            for ((testing, exporting) in listOf(false to false, true to false, false to true)) {
+                val root = finalJson(restored, testing, exporting)
+                assertEquals("debug", root.getAsJsonObject("log")["level"].asString)
+                val out = outbound(root)
+                assertEquals(tls, out["tls"].asBoolean)
+                assertEquals(pass, out["pass"].asBoolean)
+                assertEquals("ws", out["network"].asString)
+                val ws = out.getAsJsonObject("ws_options")
+                assertEquals("/fixture%2Fpath?ed=0", ws["path"].asString)
+                assertEquals("edge.example", ws.getAsJsonObject("headers")["Host"].asString)
+                assertEquals("yes", ws.getAsJsonObject("headers")["X-Merged"].asString)
+                assertEquals("fixture-pass", out.getAsJsonObject("pass_options")["password"].asString)
+            }
+        }
+    }
+
+    @Test
+    fun mgMarkersAreNotLostAndPlainProtocolsRemainPlain() = runBlocking<Unit> {
+        val yaml = """
+            proxies:
+              - {name: shanlian, type: anytls, server: any.example, port: 443, password: '00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff#SL', sni: tls.example}
+              - {name: viewTurbo, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: 'fixture-token#viewTurbo'}
+              - {name: fastup, type: trojan, server: fast.example, port: 443, password: 'fixture-user#fastup', mpw: fixture-magic}
+              - {name: explicit-fastup, type: fastup, server: fast.example, port: 443, password: fixture-user, mpw: fixture-magic}
+              - {name: marker-x365, type: vless, server: x.example, port: 443, uuid: '00112233-4455-6677-8899-aabbccddeeff#x365', tls: true}
+              - {name: explicit-x365, type: x365, server: x.example, port: 443, uuid: 00112233-4455-6677-8899-aabbccddeeff, tls: true}
+              - {name: plain-trojan, type: trojan, server: plain.example, port: 443, password: plain}
+              - {name: plain-vless, type: vless, server: plain.example, port: 443, uuid: 00112233-4455-6677-8899-aabbccddeeff, tls: true}
+              - {name: oppa, type: oppa, server: oppa.example, port: 443, password: fixture-oppa, pre-connect: 4, sni: tls.example, skip-cert-verify: false, pin_sha256: 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff}
+        """.trimIndent()
+        val nodes = RawUpdater.parseSubscription(yaml)!!
+        assertEquals(9, nodes.size)
+        val types = listOf("anytls", "shadowsocks", "fastup", "fastup", "x365", "x365", "trojan", "vless", "oppa")
+        for (testing in listOf(false, true)) {
+            val out = nodes.map { outbound(finalJson(it.clone(), testing)) }
+            assertEquals(types, out.map { it["type"].asString })
+            assertEquals("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff#SL", out[0]["password"].asString)
+            assertEquals("fixture-token#viewTurbo", out[1]["password"].asString)
+            for (i in 2..3) {
+                assertEquals("fixture-user#fastup", out[i]["password"].asString)
+                assertEquals("fixture-magic", out[i]["mpw"].asString)
+            }
+            for (i in 4..5) assertTrue(out[i]["uuid"].asString.endsWith("#x365"))
+            assertFalse(out[6].has("mpw"))
+            assertEquals(4, out[8]["pre_connect"].asInt)
+            assertEquals("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", out[8]["pin_cert_sha256"].asString)
+            assertTrue(out[8].getAsJsonObject("tls")["enabled"].asBoolean)
+        }
+        assertEquals("fixture-magic", (nodes[2].clone() as TrojanBean).mpw)
+    }
+
+    @Test
+    fun unknownClashTypeFailsSnapshotInsteadOfSilentlyDroppingNode() = runBlocking<Unit> {
+        val error = runCatching {
+            RawUpdater.parseSubscription("proxies:\n${ninja(1)}\n  - {type: future-unknown, server: invalid.example, port: 443}")
+        }.exceptionOrNull()
+        assertNotNull(error)
+        assertFalse(error!!.message.orEmpty().contains("fixture-password"))
+    }
+
+    @Test
+    fun fastupShareAndVlessEncryptionRoundTripWithoutConfusingFlow() = runBlocking<Unit> {
+        val fastup = io.nekohasekai.sagernet.fmt.trojan.parseTrojan(
+            "trojan://fixture%23fastup@fast.example:443?mpw=fixture-magic&security=tls#fastup-uri"
+        ).apply { initializeDefaultValues() }
+        val shared = io.nekohasekai.sagernet.fmt.trojan.parseTrojan(fastup.toUriVMessVLESSTrojan(true))
+            .apply { initializeDefaultValues() }
+        assertEquals("fixture-magic", shared.mpw)
+        assertEquals("fixture#fastup", shared.password)
+        assertEquals("fastup", outbound(finalJson(shared, true))["type"].asString)
+        val plain = fastup.clone().apply { mpw = "" }
+        assertEquals("trojan", outbound(finalJson(plain, true))["type"].asString)
+        val encrypted = RawUpdater.parseSubscription("""
+            proxies:
+              - {name: encryption-shape, type: x365, server: x.example, port: 443, uuid: 00112233-4455-6677-8899-aabbccddeeff, encryption: fixture-encryption, flow: xtls-rprx-vision, tls: true}
+        """.trimIndent())!!.single() as io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+        val out = io.nekohasekai.sagernet.fmt.v2ray.buildSingBoxOutboundStandardV2RayBean(encrypted.clone(), false).asMap()
+        assertEquals("fixture-encryption", out["encryption"])
+        assertEquals("xtls-rprx-vision", out["flow"])
+        assertTrue(encrypted.toUriVMessVLESSTrojan(false).contains("encryption=fixture-encryption"))
+    }
+
+    @Test
+    fun x365KeepsXhttpTransportWhileOrdinaryVlessKeepsExistingAdapter() = runBlocking<Unit> {
+        val yaml = """
+            proxies:
+              - name: x365-xhttp
+                type: x365
+                server: x.example
+                port: 443
+                uuid: 00112233-4455-6677-8899-aabbccddeeff
+                tls: true
+                network: xhttp
+                xhttp-opts:
+                  host: edge.example
+                  path: /x365-path
+                  mode: packet-up
+                  extra: {headers: {X-Fixture: preserved}, no_sse_header: true, x_padding_bytes: 32-64}
+        """.trimIndent()
+        val bean = RawUpdater.parseSubscription(yaml)!!.single()
+        for (testing in listOf(false, true)) {
+            val out = outbound(finalJson(bean.clone(), testing))
+            assertEquals("x365", out["type"].asString)
+            val transport = out.getAsJsonObject("transport")
+            assertEquals("xhttp", transport["type"].asString)
+            assertEquals("edge.example", transport["host"].asString)
+            assertEquals("/x365-path", transport["path"].asString)
+            assertEquals("packet-up", transport["mode"].asString)
+            assertTrue(transport["no_sse_header"].asBoolean)
+            assertEquals("32-64", transport["x_padding_bytes"].asString)
+            assertEquals("preserved", transport.getAsJsonObject("headers")["X-Fixture"].asString)
+        }
+        val plain = RawUpdater.parseSubscription(yaml.replace("type: x365", "type: vless"))!!.single()
+        assertEquals("vless_xhttp", outbound(finalJson(plain, true))["type"].asString)
+    }
+
+    @Test
+    fun heysocksUsesGatewayAndStripsOnlyLengthPrefixedAuth() = runBlocking<Unit> {
+        val token = "ab".repeat(49)
+        val yaml = """
+            proxies:
+              - {name: heysocks, type: xhttp, server: landing.example, port: 8443, gateway: 'gateway.example:9443', password: 'fixture-key:31$token', fake-net: {tcp: '${"cd".repeat(68)}'}}
+        """.trimIndent()
+        val bean = RawUpdater.parseSubscription(yaml)!!.single() as ConfigBean
+        assertEquals("gateway.example:9443", bean.displayAddress())
+        for (testing in listOf(false, true)) {
+            val out = outbound(finalJson(bean, testing))
+            assertEquals("xhttp", out["type"].asString)
+            assertEquals("gateway.example", out["server"].asString)
+            assertEquals(9443, out["server_port"].asInt)
+            assertEquals(token, out["auth"].asString)
+            assertEquals("cd".repeat(68), out["sess"].asString)
+            assertFalse(out.has("tls"))
+        }
+        for (scheme in listOf("xhttp", "heysocks")) {
+            val linked = moe.matsuri.nb4a.proxy.config.HeysocksImport.parseLink(
+                "$scheme://gateway.example:9443?password=fixture-key&fake_net_tcp=${"cd".repeat(68)}&token=$token#heysocks-link"
+            )
+            assertEquals(token, outbound(finalJson(linked, true))["auth"].asString)
+        }
+        val split = moe.matsuri.nb4a.proxy.config.HeysocksImport.fromClash(mapOf(
+            "gateway-server" to "split.example", "gateway-port" to 7443,
+            "server" to "landing.example", "port" to 443,
+            "password" to "key:31$token", "auth" to "ee".repeat(49),
+        ))
+        assertEquals("split.example:7443", split.displayAddress())
+        assertEquals("ee".repeat(49), JsonParser.parseString(split.config).asJsonObject["auth"].asString)
+    }
+
+    @Test
+    fun jsonMethodDoesNotMisclassifyNinjaAndFullGraphManualImportRetainsReferences() = runBlocking<Unit> {
+        val original = RawUpdater.parseSubscription("proxies:\n" + ninja(1))!!.single() as ConfigBean
+        val raw = RawUpdater.parseSubscription(original.config!!)!!.single() as ConfigBean
+        assertEquals("Ninja", raw.displayType())
+        val complete = finalJson(raw, false)
+        val imported = RawUpdater.parseRaw(complete.toString())!!.single() as ConfigBean
+        assertEquals(0, imported.type)
+        assertEquals(complete, JsonParser.parseString(buildConfig(ProxyEntity().putBean(imported)).config))
+        val subscription = RawUpdater.parseSubscription(complete.toString())!!
+        assertEquals(1, subscription.size)
+        assertEquals(1, (subscription.single() as ConfigBean).type)
+        val future = original.config!!.replace("\"ninja\"", "\"future-protocol\"")
+        assertEquals("future-protocol", JsonParser.parseString((RawUpdater.parseSubscription(future)!!.single() as ConfigBean).config).asJsonObject["type"].asString)
+    }
+
+    @Test
+    fun oppaNodeLinksUseRawOutboundAndKeepPercentEncodedPassword() {
+        val bean = PrivateOutboundImport.parseOppaNode(
+            "oppa://fixture%2Bpassword%23suffix@oppa.example:443?preconnect=3&sni=tls.example&insecure=1&pin_sha256=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff#Oppa"
+        )
+        val out = outbound(finalJson(bean, true))
+        assertEquals("fixture+password#suffix", out["password"].asString)
+        assertEquals(3, out["pre_connect"].asInt)
+        assertEquals("Oppa", bean.displayType())
+        assertEquals("oppa.example:443", bean.displayAddress())
+    }
+}

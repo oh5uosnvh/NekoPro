@@ -9,7 +9,7 @@
     <string name="card_entry_dns">入口 DNS 应答</string>
     <string name="card_exit_sample">实测出口</string>
     <string name="card_ip_probe">检测节点链路拓扑</string>
-    <string name="card_ip_probe_disclosure">首次测拓扑说明：节点入口域名优先通过本组 DNS 或直连 DNS 解析，并通过该节点加密通道实测入口与出口 IP、归属地区/ASN 服务商及直连/中转形态。确认后后续点击将直接一键测拓扑；开启“隐藏地址”时仅脱敏显示 IP，保留地区与服务商。</string>
+    <string name="card_ip_probe_disclosure">首次测拓扑说明：节点入口域名优先通过本组 DNS 或直连 DNS 解析，并通过该节点加密通道实测入口与出口 IP、归属地区/ASN 服务商及直连/中转形态。确认后后续点击将直接一键测拓扑；关闭顶部眼睛时，节点地址脱敏并整块隐藏拓扑信息，检测结果仍保留在缓存中，再次睁眼即可恢复显示。</string>
     <string name="card_ip_probe_failed">拓扑检测失败，请检查节点连通性或网络。</string>
     <string name="card_ip_probe_entry_only">已识别入口拓扑，该节点出口暂不可达。</string>
     <string name="card_ip_probe_complete">节点拓扑已更新。</string>

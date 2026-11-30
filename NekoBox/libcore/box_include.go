@@ -2,6 +2,11 @@ package libcore
 
 import (
 	"context"
+	"github.com/oh5uosnvh/oppa-mod/oppa"
+	"github.com/sagernet/sing-box/protocol/fastup"
+	"github.com/sagernet/sing-box/protocol/ninja"
+	"github.com/sagernet/sing-box/protocol/x365"
+	"github.com/sagernet/sing-box/protocol/xhttp"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
@@ -34,10 +39,8 @@ import (
 	"github.com/sagernet/sing-box/protocol/socks"
 	"github.com/sagernet/sing-box/protocol/ssh"
 	"github.com/sagernet/sing-box/protocol/tor"
-	"github.com/sagernet/sing-box/protocol/trojan"
 	"github.com/sagernet/sing-box/protocol/tuic"
 	"github.com/sagernet/sing-box/protocol/tun"
-	"github.com/sagernet/sing-box/protocol/vless"
 	"github.com/sagernet/sing-box/protocol/vless_xhttp"
 	"github.com/sagernet/sing-box/protocol/vmess"
 	"github.com/sagernet/sing-box/protocol/wireguard"
@@ -77,12 +80,17 @@ func nekoboxAndroidOutboundRegistry() *outbound.Registry {
 	http.RegisterOutbound(registry)
 	shadowsocks.RegisterOutbound(registry)
 	vmess.RegisterOutbound(registry)
-	trojan.RegisterOutbound(registry)
+	fastup.RegisterTrojanOutbound(registry)
 	tor.RegisterOutbound(registry)
 	ssh.RegisterOutbound(registry)
 	shadowtls.RegisterOutbound(registry)
-	vless.RegisterOutbound(registry)
+	x365.RegisterVLESSOutbound(registry)
 	vless_xhttp.RegisterOutbound(registry)
+	fastup.RegisterOutbound(registry)
+	oppa.RegisterOutbound(registry)
+	x365.RegisterOutbound(registry)
+	xhttp.RegisterOutbound(registry)
+	ninja.RegisterOutbound(registry)
 	anytls.RegisterOutbound(registry)
 	snell.RegisterOutbound(registry)
 	masque.RegisterOutbound(registry)

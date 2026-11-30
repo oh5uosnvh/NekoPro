@@ -40,14 +40,14 @@ class AppUpdatePolicyTest {
             {
               "tag_name": "v1.2.10",
               "name": "Neko Pro v1.2.10",
-              "html_url": "https://github.com/Siu-Leung/NekoPro/releases/tag/v1.2.10",
+              "html_url": "https://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.10",
               "draft": false
             }
             """.trimIndent()
         )
         assertEquals("v1.2.10", valid.tagName)
         assertEquals("Neko Pro v1.2.10", valid.displayName)
-        assertEquals("https://github.com/Siu-Leung/NekoPro/releases/tag/v1.2.10", valid.releaseUrl)
+        assertEquals("https://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.10", valid.releaseUrl)
         assertEquals(SemVer(1, 2, 10), valid.version)
 
         val untrustedUrl = AppUpdatePolicy.parseLatestRelease(
@@ -76,12 +76,13 @@ class AppUpdatePolicyTest {
 
     @Test
     fun allowedReleaseUrlRejectsSchemesAndForeignRepos() {
-        assertTrue(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/Siu-Leung/NekoPro/releases/tag/v1.2.2"))
-        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("http://github.com/Siu-Leung/NekoPro/releases/tag/v1.2.2"))
-        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://evil.example/Siu-Leung/NekoPro/releases/tag/v1.2.2"))
-        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("intent://github.com/Siu-Leung/NekoPro/releases/tag/v1.2.2"))
-        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/Siu-Leung/NekoPro/releases/../../../attacker/evil/releases/tag/v1"))
-        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/Siu-Leung/NekoPro/releases/%2e%2e/%2e%2e/attacker/evil"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/Siu-Leung/NekoPro/releases/tag/v1.5.0"))
+        assertTrue(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.2"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("http://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.2"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://evil.example/oh5uosnvh/NekoPro/releases/tag/v1.2.2"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("intent://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.2"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/oh5uosnvh/NekoPro/releases/../../../attacker/evil/releases/tag/v1"))
+        assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/oh5uosnvh/NekoPro/releases/%2e%2e/%2e%2e/attacker/evil"))
     }
 
     @Test

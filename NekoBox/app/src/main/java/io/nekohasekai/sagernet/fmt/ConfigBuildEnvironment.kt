@@ -1,0 +1,40 @@
+package io.nekohasekai.sagernet.fmt
+
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.RuleEntity
+import io.nekohasekai.sagernet.database.SagerDatabase
+import moe.matsuri.nb4a.SingBoxOptionsUtil
+
+/** Platform inputs only. Tests still execute the complete production ConfigBuilder and merges. */
+interface ConfigBuildEnvironment {
+    fun group(id: Long): ProxyGroup? = SagerDatabase.groupDao.getById(id)
+    fun profiles(ids: List<Long>): List<ProxyEntity> = SagerDatabase.proxyDao.getEntities(ids)
+    fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
+    fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)
+    fun rules(): List<RuleEntity> = SagerDatabase.rulesDao.enabledRules()
+    fun domainStrategy(tag: String): String = SingBoxOptionsUtil.domainStrategy(tag)
+    val routeMode get() = DataStore.routeMode
+    val serviceMode get() = DataStore.serviceMode
+    val allowAccess get() = DataStore.allowAccess
+    val remoteDns get() = DataStore.remoteDns
+    val directDns get() = DataStore.directDns
+    val enableDnsRouting get() = DataStore.enableDnsRouting
+    val enableFakeDns get() = DataStore.enableFakeDns
+    val trafficSniffing get() = DataStore.trafficSniffing
+    val ipv6Mode get() = DataStore.ipv6Mode
+    val enableClashAPI get() = DataStore.enableClashAPI
+    val enableCacheFile get() = DataStore.enableCacheFile
+    val dashboardPanel get() = DataStore.dashboardPanel
+    val logLevel get() = DataStore.logLevel
+    val tunImplementation get() = DataStore.tunImplementation
+    val mtu get() = DataStore.mtu
+    val mixedPort get() = DataStore.mixedPort
+    val resolveDestination get() = DataStore.resolveDestination
+    val bypassLanInCore get() = DataStore.bypassLanInCore
+    val globalCustomConfig get() = DataStore.globalCustomConfig
+    val globalAllowInsecure get() = DataStore.globalAllowInsecure
+}
+
+internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment

@@ -9,7 +9,7 @@
     <string name="card_entry_dns">Entry DNS answer</string>
     <string name="card_exit_sample">Tested exit</string>
     <string name="card_ip_probe">Test Node Topology</string>
-    <string name="card_ip_probe_disclosure">First-time notice: Node entry domains are resolved via configured group DNS or direct DNS, and entry/exit IPs, ASN/ISP owners, and relay/direct topology are verified through the node’s encrypted tunnel. Subsequent taps run immediately. Hiding addresses masks IPs while keeping region &amp; ISP.</string>
+    <string name="card_ip_probe_disclosure">First-time notice: Node entry domains are resolved via configured group DNS or direct DNS, and entry/exit IPs, ASN/ISP owners, and relay/direct topology are verified through the node’s encrypted tunnel. Subsequent taps run immediately. Closing the eye masks node addresses and hides the entire topology panel. Test results remain cached and are restored when the eye is reopened.</string>
     <string name="card_ip_probe_failed">Topology test failed. Check node connectivity.</string>
     <string name="card_ip_probe_entry_only">Entry topology updated; node exit could not be reached.</string>
     <string name="card_ip_probe_complete">Node topology updated.</string>

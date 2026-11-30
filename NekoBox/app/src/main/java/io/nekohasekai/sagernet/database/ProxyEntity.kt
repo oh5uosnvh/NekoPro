@@ -273,8 +273,13 @@ data class ProxyEntity(
         TYPE_SOCKS -> socksBean!!.protocolName()
         TYPE_HTTP -> if (httpBean!!.isTLS()) "HTTPS" else "HTTP"
         TYPE_SS -> "Shadowsocks"
-        TYPE_VMESS -> if (vmessBean!!.isVLESS) "VLESS" else "VMess"
-        TYPE_TROJAN -> "Trojan"
+        TYPE_VMESS -> when {
+            vmessBean!!.isX365 -> "x365"
+            vmessBean!!.isVLESS -> "VLESS"
+            else -> "VMess"
+        }
+        TYPE_TROJAN -> if (!trojanBean!!.mpw.isNullOrBlank() &&
+            trojanBean!!.password?.endsWith("#fastup", true) == true) "FastUP" else "Trojan"
         TYPE_TROJAN_GO -> "Trojan-Go"
         TYPE_MIERU -> "Mieru"
         TYPE_NAIVE -> "Naïve"
