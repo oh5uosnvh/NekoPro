@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import io.nekohasekai.sagernet.R
 
@@ -18,7 +19,7 @@ internal object SelectedMenuBackground {
     private fun themeColor(context: Context, attr: Int, fallback: Int): Int {
         val value = TypedValue()
         return if (context.theme.resolveAttribute(attr, value, true)) {
-            if (value.resourceId != 0) context.getColor(value.resourceId) else value.data
+            if (value.resourceId != 0) ContextCompat.getColor(context, value.resourceId) else value.data
         } else fallback
     }
 

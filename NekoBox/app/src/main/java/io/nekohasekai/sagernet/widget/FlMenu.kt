@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -24,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import io.nekohasekai.sagernet.R
@@ -82,7 +84,7 @@ internal class FlMenuPopup(
             cornerRadius = dp(16).toFloat()
             // One complete perimeter belongs to the surface, never to each page.
             setStroke(resources.getDimensionPixelSize(R.dimen.card_stroke_width),
-                resources.getColor(R.color.card_stroke, context.theme))
+                ContextCompat.getColor(context, R.color.card_stroke))
         }
         clipToOutline = true
         outlineProvider = ViewOutlineProvider.BACKGROUND
@@ -127,8 +129,10 @@ internal class FlMenuPopup(
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         elevation = dp(8).toFloat()
         animationStyle = 0
-        enterTransition = null
-        exitTransition = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            enterTransition = null
+            exitTransition = null
+        }
         setOnDismissListener {
             // Only our animated exit owns a pending selection. A window can also
             // be dismissed by PopupWindow itself (outside touch, anchor detach,
@@ -151,7 +155,7 @@ internal class FlMenuPopup(
     private fun themeColor(attr: Int, fallback: Int = titleColor): Int {
         val value = TypedValue()
         return if (anchor.context.theme.resolveAttribute(attr, value, true)) {
-            if (value.resourceId != 0) anchor.context.getColor(value.resourceId) else value.data
+            if (value.resourceId != 0) ContextCompat.getColor(anchor.context, value.resourceId) else value.data
         } else fallback
     }
 

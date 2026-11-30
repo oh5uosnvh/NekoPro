@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.widget
 
+import android.os.Build
 import android.view.View
 import android.widget.PopupWindow
 
@@ -36,8 +37,10 @@ open class AnimatedPopupWindow(
         // PopupEntrance is the sole motion owner. Platform transitions would
         // otherwise run a second fade/scale after (or before) this one.
         animationStyle = 0
-        enterTransition = null
-        exitTransition = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            enterTransition = null
+            exitTransition = null
+        }
         animationAnchor = anchor
         content.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit

@@ -620,7 +620,10 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (hidden) topBar.collapseSearch() else resumeActiveLatencyTest()
+        if (hidden) {
+            topBar.collapseSearch()
+            topBar.dismissGroupPicker(immediate = true)
+        } else resumeActiveLatencyTest()
     }
 
     /**

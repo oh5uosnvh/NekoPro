@@ -14,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import io.nekohasekai.sagernet.R
 import kotlin.math.ceil
 import kotlin.math.max
@@ -133,7 +134,7 @@ class LatencyTestStrip @JvmOverloads constructor(
         runningSnapshot = true
         stopSlide()
         visibility = VISIBLE
-        accessibilityPaneTitle = "延迟测试进行中"
+        ViewCompat.setAccessibilityPaneTitle(this, "延迟测试进行中")
         contentDescription = "延迟测试：${this.done}/${this.total}，失败 ${this.failed}，可取消"
         textPaint.textSize = sizePx; textPaint.typeface = typeface
         counterWidth = textPaint.measureText("${this.done}/${this.total}")
@@ -193,7 +194,7 @@ class LatencyTestStrip @JvmOverloads constructor(
         targetWidth = (if (sessionWidth > 0f) sessionWidth else intrinsicWidth().toFloat()).coerceAtMost(maxWidth.toFloat())
         animatedWidth = targetWidth
         contentWidth = targetWidth
-        accessibilityPaneTitle = if (interrupted) "测试中断" else "测试完成"
+        ViewCompat.setAccessibilityPaneTitle(this, if (interrupted) "测试中断" else "测试完成")
         contentDescription = "${if (interrupted) "测试中断" else "测试完成"}，可用:${this.available}，超时:${this.failed}"
         val token = generation
         slideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -229,7 +230,7 @@ class LatencyTestStrip @JvmOverloads constructor(
         targetWidth = sessionWidth
         animatedWidth = targetWidth
         contentWidth = targetWidth
-        accessibilityPaneTitle = message
+        ViewCompat.setAccessibilityPaneTitle(this, message)
         contentDescription = message
         if (wasHidden) animateStripOffset(-targetWidth, 0f)
         val token = generation
