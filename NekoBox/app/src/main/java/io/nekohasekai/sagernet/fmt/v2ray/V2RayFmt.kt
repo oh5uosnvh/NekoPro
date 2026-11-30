@@ -46,20 +46,20 @@ fun parseV2Ray(link: String): StandardV2RayBean {
             (this as VMessBean).alterId = -1
         }
     }
-    // Try parse stupid formats first
-
-    if (!link.contains("?")) {
-        try {
-            return parseV2RayN(link)
-        } catch (e: Exception) {
-            Logs.i("try v2rayN: " + e.readableMessage)
+    // Base64 VMess legacy formats do not apply to standard VLESS credentials.
+    if (link.startsWith("vmess://", true)) {
+        if (!link.contains("?")) {
+            try {
+                return parseV2RayN(link)
+            } catch (e: Exception) {
+                Logs.i("try v2rayN: " + e.readableMessage)
+            }
         }
-    }
-
-    try {
-        return tryResolveVmess4Kitsunebi(link)
-    } catch (e: Exception) {
-        Logs.i("try Kitsunebi: " + e.readableMessage)
+        try {
+            return tryResolveVmess4Kitsunebi(link)
+        } catch (e: Exception) {
+            Logs.i("try Kitsunebi: " + e.readableMessage)
+        }
     }
 
     // "std" format
