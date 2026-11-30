@@ -125,7 +125,8 @@ for parent in 'TCPing' 'URL Test'; do
   wait_for_view text 'Test all' >/dev/null
   wait_for_view text 'Retest failed' >/dev/null
   wait_for_view text 'Test untested' >/dev/null
-  "${adb_cmd[@]}" shell input keyevent 4
+  read -r x y <<< "$(wait_for_view content-desc "$parent")"
+  "${adb_cmd[@]}" shell input tap "$x" "$y"
   wait_for_view text 'Speed and topology' >/dev/null
   "${adb_cmd[@]}" shell input keyevent 4
   wait_for_view text "$marker" >/dev/null
@@ -135,8 +136,9 @@ read -r x y <<< "$(wait_for_view text 'Speed and topology')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Test speed' >/dev/null
 wait_for_view text 'Test topology' >/dev/null
-"${adb_cmd[@]}" shell input keyevent 4
-wait_for_view text 'Speed and topology' >/dev/null
+read -r x y <<< "$(wait_for_view content-desc 'Speed and topology')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'TCPing' >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
 wait_for_view text "$marker" >/dev/null
 printf 'TCP, URL and combined speed/topology submenus expose the expected actions.\n'
