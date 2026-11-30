@@ -90,7 +90,7 @@ class PrivateProtocolsConfigRegressionTest {
           skip-cert-verify: false
           client-fingerprint: chrome
           network: $network
-          ws-opts: {path: /fixture%2Fpath?ed=0, headers: {Host: edge.example, X-Fixture: preserved}}
+          ws-opts: {path: '/fixture%2Fpath?ed=0', headers: {Host: edge.example, X-Fixture: preserved}}
           pass: $pass
           pass-opts: {method: aes-128-gcm, password: fixture-pass, padding_mode: random, padding_min: 0, padding_random_max: 64}
           udp: true

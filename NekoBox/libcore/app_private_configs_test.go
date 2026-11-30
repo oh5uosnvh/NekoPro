@@ -2,8 +2,10 @@ package libcore
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	box "github.com/sagernet/sing-box"
@@ -37,8 +39,28 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 			if err = opts.UnmarshalJSONContext(ctx, raw); err != nil {
 				t.Fatalf("full App config decode: %v", err)
 			}
-			if len(opts.Outbounds) == 0 || len(opts.Inbounds) == 0 {
-				t.Fatal("fixture is not a complete App config")
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &document); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"inbounds", "outbounds", "dns", "route"} {
+				if _, present := document[key]; !present {
+					t.Fatalf("complete App configuration is missing %s", key)
+				}
+			}
+			if len(opts.Outbounds) == 0 {
+				t.Fatal("fixture has no outbounds")
+			}
+			// URL/speed tests dial an outbound directly and intentionally have no listener.
+			// Connection/export fixtures must retain the actual Android TUN schema.
+			if !strings.HasSuffix(entry.Name(), "-test.json") {
+				hasTUN := false
+				for _, inbound := range opts.Inbounds {
+					hasTUN = hasTUN || inbound.Type == "tun"
+				}
+				if !hasTUN {
+					t.Fatal("connection/export fixture has no TUN inbound")
+				}
 			}
 		})
 	}
