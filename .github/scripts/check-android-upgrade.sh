@@ -158,7 +158,16 @@ wait_for_view text 'Manual Settings' >/dev/null
 wait_for_view text "$marker" >/dev/null
 read -r x y <<< "$(wait_for_view resource-id "$pkg:id/native_topbar_search")"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view class android.widget.EditText >/dev/null
+wait_for_view resource-id "$pkg:id/search_src_text" >/dev/null
+"${adb_cmd[@]}" shell input text Legacy-XHTTP-Smoke
+wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
+xml=$(ui_dump)
+python3 -c '
+import sys, xml.etree.ElementTree as ET
+nodes = list(ET.fromstring(sys.stdin.read()).iter("node"))
+assert any(n.get("resource-id", "").endswith("/profile_name") and n.get("text") == "Legacy-XHTTP-Smoke" for n in nodes), "Search result missing"
+assert not any(n.get("resource-id", "").endswith("/profile_name") and n.get("text") == "NekoPro-Upgrade-Smoke" for n in nodes), "Search did not filter unrelated profile"
+' <<< "$xml"
 "${adb_cmd[@]}" shell input keyevent 4
 
 mkdir -p "$RUNNER_TEMP/native-ui-evidence"
