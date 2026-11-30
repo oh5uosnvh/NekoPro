@@ -703,7 +703,7 @@ object RawUpdater : GroupUpdater() {
                                 val bean = when (proxyType) {
                                     "vmess" -> VMessBean()
                                     "vless", "x365" -> VMessBean().apply {
-                                        alterId = if (proxyType == "x365") -2 else -1
+                                        alterId = -1
                                         packetEncoding = 2 // clash meta default XUDP
                                     }
 
@@ -812,6 +812,10 @@ object RawUpdater : GroupUpdater() {
                                             }
                                         }
                                     }
+                                }
+
+                                if (proxyType == "x365" && bean.uuid?.endsWith("#x365", true) != true) {
+                                    bean.uuid = bean.uuid.orEmpty() + "#x365"
                                 }
 
                                 // Pass 2: parse transport & reality sub-maps after core scalar fields
@@ -1313,6 +1317,8 @@ object RawUpdater : GroupUpdater() {
                 trimmedLower.startsWith("oppa://") ||
                 trimmedLower.startsWith("mieru://") ||
                 trimmedLower.startsWith("vmess://") ||
+                trimmedLower.startsWith("x365://") ||
+                trimmedLower.startsWith("fastup://") ||
                 trimmedLower.startsWith("vless://") ||
                 trimmedLower.startsWith("ss://") ||
                 trimmedLower.startsWith("ssr://") ||

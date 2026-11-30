@@ -188,14 +188,14 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (lower.startsWith("vless://")) {
+        } else if (lower.startsWith("vless://") || lower.startsWith("x365://")) {
             Logs.d("Try parse vless link")
             runCatching {
                 entities.add(parseV2Ray(this))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (lower.startsWith("trojan://")) {
+        } else if (lower.startsWith("trojan://") || lower.startsWith("fastup://")) {
             Logs.d("Try parse trojan link")
             runCatching {
                 entities.add(parseTrojan(this))

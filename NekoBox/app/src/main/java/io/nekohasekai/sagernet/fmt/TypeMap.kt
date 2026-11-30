@@ -22,6 +22,7 @@ object TypeMap : HashMap<String, Int>() {
         this["juicity"] = ProxyEntity.TYPE_JUICITY
         this["masque"] = ProxyEntity.TYPE_MASQUE
         this["neko"] = ProxyEntity.TYPE_NEKO
+        this["xhttp"] = ProxyEntity.TYPE_XHTTP
         this["config"] = ProxyEntity.TYPE_CONFIG
     }
 

@@ -41,6 +41,8 @@ import moe.matsuri.nb4a.SingBoxOptions.*
 import moe.matsuri.nb4a.plugin.Plugins
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import moe.matsuri.nb4a.proxy.anytls.buildSingBoxOutboundAnyTLSBean
+import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
+import moe.matsuri.nb4a.proxy.xhttp.buildSingBoxOutboundXhttpBean
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSBean
 import moe.matsuri.nb4a.proxy.shadowtls.buildSingBoxOutboundShadowTLSBean
@@ -74,11 +76,12 @@ fun buildConfig(
     environment: ConfigBuildEnvironment = AndroidConfigBuildEnvironment,
 ): ConfigBuildResult {
 
+    proxy.normalizeLegacyProtocol()
     if (proxy.type == TYPE_CONFIG) {
         val bean = proxy.requireBean() as ConfigBean
         if (bean.type == 0) {
             return ConfigBuildResult(
-                bean.config!!, // Compatibility is applied only when libcore decodes this config.
+                moe.matsuri.nb4a.proxy.config.ProtocolAliases.normalizeJson(bean.config!!),
                 listOf(),
                 proxy.id, //
                 mapOf(TAG_PROXY to listOf(proxy)), //
@@ -446,6 +449,7 @@ fun buildConfig(
                     // internal outbound
 
                     currentOutbound = when (bean) {
+                        is XhttpBean -> buildSingBoxOutboundXhttpBean(bean)
                         is ConfigBean -> CustomSingBoxOption(bean.config)
 
                         is ShadowTLSBean -> // before StandardV2RayBean
@@ -1044,7 +1048,7 @@ fun buildConfig(
         Util.mergeJSON(configMap, proxy.requireBean().customConfigJson!!)
         migrateLegacyWireGuardOutbounds(configMap)
         ConfigBuildResult(
-            gson.toJson(configMap),
+            moe.matsuri.nb4a.proxy.config.ProtocolAliases.normalizeJson(gson.toJson(configMap)),
             externalIndexMap,
             proxy.id,
             trafficMap,

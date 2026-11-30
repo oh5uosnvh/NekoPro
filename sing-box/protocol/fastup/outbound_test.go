@@ -18,6 +18,18 @@ import (
 )
 
 func TestTrojanFastupMarkerWire(t *testing.T) {
+	for _, mpw := range []string{"fixture-magic", ""} {
+		t.Run("mpw="+mpw, func(t *testing.T) { testTrojanWire(t, "fixture-user#FASTUP", mpw, true) })
+	}
+}
+
+func TestOrdinaryTrojanIgnoresMpwWithoutMarker(t *testing.T) {
+	for _, mpw := range []string{"fixture-magic", ""} {
+		t.Run("mpw="+mpw, func(t *testing.T) { testTrojanWire(t, "fixture-user", mpw, false) })
+	}
+}
+
+func testTrojanWire(t *testing.T, password, mpw string, modified bool) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +37,7 @@ func TestTrojanFastupMarkerWire(t *testing.T) {
 	defer ln.Close()
 	_, p, _ := net.SplitHostPort(ln.Addr().String())
 	port, _ := strconv.Atoi(p)
-	opts := mg.FastupOutboundOptions{TrojanOutboundOptions: option.TrojanOutboundOptions{ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: uint16(port)}, Password: "fixture-user#FASTUP"}, Mpw: "fixture-magic"}
+	opts := option.TrojanOutboundOptions{ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: uint16(port)}, Password: password, Mpw: mpw}
 	ob, err := newOutbound(context.Background(), nil, log.NewNOPFactory().Logger(), "fixture", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -59,10 +71,17 @@ func TestTrojanFastupMarkerWire(t *testing.T) {
 		defer close(dialDone)
 		c, err := ob.DialContext(ctx, "tcp", M.ParseSocksaddr("fixture.invalid:80"))
 		if err == nil {
+			if !modified {
+				c.Write([]byte("fixture"))
+			}
 			c.Close()
 		}
 	}()
-	sum := sha256.Sum224([]byte(mg.DerivePassword("fixture-user", opts.Mpw)))
+	effective := password
+	if modified {
+		effective = mg.DerivePassword("fixture-user", opts.Mpw)
+	}
+	sum := sha256.Sum224([]byte(effective))
 	expected := hex.EncodeToString(sum[:]) + "\r\n"
 	if string(<-got) != expected {
 		t.Fatal("FastUP marker or password derivation mismatch")

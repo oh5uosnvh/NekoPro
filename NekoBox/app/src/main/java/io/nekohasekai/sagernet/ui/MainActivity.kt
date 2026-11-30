@@ -358,15 +358,14 @@ class MainActivity : ThemedActivity(),
     }
 
     /**
-     * Switches between Rule (`0`) and Global (`1`) routing modes, synchronizes drawer and
-     * Surge header UI, and reloads the active VPN service when connected.
+     * Switches between Rule (`0`) and Global (`1`) routing modes, synchronizes the drawer,
+     * and reloads the active VPN service when connected.
      *
      * @param targetMode Target route mode (`0` = rule, `1` = global).
      */
     fun switchRouteMode(targetMode: Int) {
         DataStore.routeMode = targetMode
         refreshNavMenu(DataStore.enableClashAPI)
-        notifyConfigurationSurgeHeader()
         val labelRes = if (targetMode == 1) R.string.route_mode_global else R.string.route_mode_rule
         snackbar(getString(R.string.route_mode_switched, getString(labelRes))).show()
         if (DataStore.serviceState.connected) {
@@ -385,10 +384,6 @@ class MainActivity : ThemedActivity(),
         val config = retainedConfigurationFragment()
         if (config != null && !config.isHidden) return config
         return supportFragmentManager.findFragmentById(R.id.fragment_holder) as? ToolbarFragment
-    }
-
-    private fun notifyConfigurationSurgeHeader() {
-        retainedConfigurationFragment()?.refreshSurgeStatusHeader()
     }
 
 
@@ -429,7 +424,6 @@ class MainActivity : ThemedActivity(),
                 tx.add(R.id.fragment_holder, fragment, TAG_CONFIGURATION_FRAGMENT)
             }
             tx.commitAllowingStateLoss()
-            existingConfig?.refreshSurgeStatusHeader()
         } else {
             updateBottomBarVisibility(fragment)
             if (existingConfig != null && !existingConfig.isHidden) {
@@ -474,7 +468,6 @@ class MainActivity : ThemedActivity(),
 
         binding.fab.changeState(state, previousState, animate)
         binding.stats.changeState(state)
-        notifyConfigurationSurgeHeader()
         (activeToolbarFragment() as? WebviewFragment)
             ?.onProxyServiceStateChanged(state)
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
@@ -537,7 +530,6 @@ class MainActivity : ThemedActivity(),
         DataStore.selectedProxy = id
         DataStore.currentProfile = id
         runOnUiThread {
-            notifyConfigurationSurgeHeader()
             if (DataStore.serviceState.connected) {
                 retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
             }

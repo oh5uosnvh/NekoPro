@@ -3,6 +3,7 @@ package option
 import (
 	"context"
 	"reflect"
+	"strings"
 
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/schema"
@@ -36,6 +37,14 @@ func (h *Outbound) UnmarshalJSONContext(ctx context.Context, content []byte) err
 	if err != nil {
 		return err
 	}
+	// Legacy names are input aliases, never production registry types or output types.
+	legacyType := h.Type
+	switch legacyType {
+	case "x365":
+		h.Type = "vless"
+	case "fastup":
+		h.Type = "trojan"
+	}
 	registry := service.FromContext[OutboundOptionsRegistry](ctx)
 	if registry == nil {
 		return E.New("missing outbound options registry in context")
@@ -56,6 +65,16 @@ func (h *Outbound) UnmarshalJSONContext(ctx context.Context, content []byte) err
 		//nolint:staticcheck
 		if listenWrapper.TakeListenOptions().InboundOptions != (InboundOptions{}) {
 			return E.New("legacy inbound fields are deprecated in sing-box 1.11.0 and removed in sing-box 1.13.0, use rule actions instead")
+		}
+	}
+	switch o := options.(type) {
+	case *VLESSOutboundOptions:
+		if legacyType == "x365" && !strings.HasSuffix(strings.ToLower(o.UUID), "#x365") {
+			o.UUID += "#x365"
+		}
+	case *TrojanOutboundOptions:
+		if legacyType == "fastup" && !strings.HasSuffix(strings.ToLower(o.Password), "#fastup") {
+			o.Password += "#fastup"
 		}
 	}
 	h.Options = options

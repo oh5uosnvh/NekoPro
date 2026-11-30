@@ -11,6 +11,7 @@ class VMessBean : StandardV2RayBean() {
         super.initializeDefaultValues()
         if (alterId == null) alterId = 0
         if (alterId == -2 && uuid?.endsWith("#x365", true) != true) uuid = uuid.orEmpty() + "#x365"
+        if (alterId == -2 || uuid?.endsWith("#x365", true) == true) alterId = -1
         encryption = if (isVLESS) {
             if (JavaUtil.isNotBlank(encryption)) encryption else ""
         } else {

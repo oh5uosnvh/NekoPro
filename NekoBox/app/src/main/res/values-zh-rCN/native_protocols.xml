@@ -1,0 +1,11 @@
+<resources>
+    <string name="native_xhttp_title">黑石 XHTTP</string>
+    <string name="native_xhttp_gateway">网关地址 (Gateway)</string>
+    <string name="native_xhttp_gateway_port">网关端口</string>
+    <string name="native_xhttp_password">密码 (key1:key2)</string>
+    <string name="native_xhttp_sess">会话前缀 Sess (hex；留空自动随机 68 字节)</string>
+    <string name="native_xhttp_auth">鉴权令牌 Auth (hex；留空使用 key2)</string>
+    <string name="native_xhttp_padding">Padding 长度（仅元数据）</string>
+    <string name="native_xhttp_landing">落地地址（仅展示，不参与拨号）</string>
+    <string name="native_fastup_mpw">mpw (FastUP)</string>
+</resources>

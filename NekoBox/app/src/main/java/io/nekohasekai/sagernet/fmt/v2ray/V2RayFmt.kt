@@ -40,6 +40,12 @@ fun StandardV2RayBean.setTLS(boolean: Boolean) {
 }
 
 fun parseV2Ray(link: String): StandardV2RayBean {
+    if (link.startsWith("x365://", true)) {
+        return parseV2Ray("vless://" + link.substringAfter("://")).apply {
+            if (uuid?.endsWith("#x365", true) != true) uuid = uuid.orEmpty() + "#x365"
+            (this as VMessBean).alterId = -1
+        }
+    }
     // Try parse stupid formats first
 
     if (!link.contains("?")) {
@@ -769,7 +775,7 @@ internal fun buildSingBoxOutboundStandardV2RayBean(
                     }
                 }
                 return Outbound_VLESSOptions().apply {
-                    type = if (bean.isX365) "x365" else "vless"
+                    type = "vless"
                     if (!bean.vlessEncryption.isNullOrBlank() && bean.vlessEncryption != "none") {
                         _hack_config_map["encryption"] = bean.vlessEncryption
                     }
@@ -807,11 +813,9 @@ internal fun buildSingBoxOutboundStandardV2RayBean(
 
         is TrojanBean -> {
             return Outbound_TrojanOptions().apply {
-                if (!bean.mpw.isNullOrBlank() && bean.password?.endsWith("#fastup", true) == true) {
-                    type = "fastup"
+                type = "trojan"
+                if (!bean.mpw.isNullOrBlank()) {
                     _hack_config_map["mpw"] = bean.mpw
-                } else {
-                    type = "trojan"
                 }
                 server = bean.serverAddress
                 server_port = bean.serverPort

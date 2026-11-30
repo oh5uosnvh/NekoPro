@@ -1,12 +1,12 @@
 package moe.matsuri.nb4a.proxy.config
 
-import moe.matsuri.nb4a.utils.JavaUtil.gson
+import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
 import java.net.URI
 import java.net.URLDecoder
 
 /** Heysocks' private encrypted TCP protocol, NOT the VLESS HTTP transport. */
 object HeysocksImport {
-    fun fromClash(proxy: Map<*, *>): ConfigBean {
+    fun fromClash(proxy: Map<*, *>): XhttpBean {
         fun str(key: String) = proxy[key]?.toString().orEmpty()
         var server = ""
         var port = 443
@@ -26,26 +26,22 @@ object HeysocksImport {
             port = str("port").toIntOrNull() ?: 443
         }
         require(server.isNotBlank() && port in 1..65535) { "Invalid XHTTP server" }
-        val password = str("password")
-        val sess = str("sess").ifBlank { (proxy["fake-net"] as? Map<*, *>)?.get("tcp")?.toString().orEmpty() }
-        val auth = str("auth").ifEmpty {
-            val key2 = password.substringAfter(':', "")
-            if (key2.length == 100 && key2.startsWith("31")) key2.substring(2) else key2
-        }
-        val outbound = linkedMapOf<String, Any>("type" to "xhttp", "server" to server, "server_port" to port)
-        for ((key, value) in mapOf("password" to password, "sess" to sess, "auth" to auth, "uuid" to str("uuid"))) {
-            if (value.isNotBlank()) outbound[key] = value
-        }
-        // As in pre26, fake TLS, landing address, padding-len and xhttp-opts are NOT core options.
-        return ConfigBean().apply {
-            type = 1
+        return XhttpBean().apply {
+            serverAddress = server
+            serverPort = port
             name = str("name")
-            config = gson.toJson(outbound)
+            this.password = str("password")
+            sess = str("sess").ifBlank { (proxy["fake-net"] as? Map<*, *>)?.get("tcp")?.toString().orEmpty() }
+            auth = str("auth")
+            uuid = str("uuid")
+            paddingLen = str("padding-len").ifBlank { "8-64" }
+            landingServer = str("server")
+            landingPort = str("port").toIntOrNull() ?: 0
             initializeDefaultValues()
         }
     }
 
-    fun parseLink(link: String): ConfigBean {
+    fun parseLink(link: String): XhttpBean {
         val uri = try { URI(link) } catch (_: Exception) { error("Invalid XHTTP node link") }
         require(uri.scheme.lowercase() in setOf("xhttp", "heysocks") && !uri.host.isNullOrBlank()) {
             "Invalid XHTTP node link"
@@ -60,6 +56,14 @@ object HeysocksImport {
             "name" to decode(uri.rawFragment.orEmpty()), "password" to query["password"].orEmpty(),
             "sess" to (query["sess"] ?: query["fake_net_tcp"]).orEmpty(),
             "auth" to (query["auth"] ?: query["token"]).orEmpty(),
-        ))
+        )).apply {
+            uuid = query["uuid"].orEmpty()
+            paddingLen = query["padding_len"] ?: "8-64"
+            landingServer = query["landing_server"].orEmpty()
+            landingPort = query["landing_port"]?.toIntOrNull() ?: 0
+            outboundExtraJson = query["outbound_extra"].orEmpty()
+            customOutboundJson = query["custom_outbound"].orEmpty()
+            customConfigJson = query["custom_config"].orEmpty()
+        }
     }
 }

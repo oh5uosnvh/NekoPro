@@ -126,6 +126,10 @@
                 <data android:scheme="socks4a" />
                 <data android:scheme="socks5" />
                 <data android:scheme="vmess" />
+                <data android:scheme="xhttp" />
+                <data android:scheme="heysocks" />
+                <data android:scheme="x365" />
+                <data android:scheme="fastup" />
                 <data android:scheme="vless" />
                 <data android:scheme="trojan" />
                 <data android:scheme="trojan-go" />
@@ -207,6 +211,9 @@
             android:configChanges="uiMode" />
         <activity
             android:name="moe.matsuri.nb4a.proxy.snell.SnellSettingsActivity"
+            android:configChanges="uiMode" />
+        <activity
+            android:name="moe.matsuri.nb4a.proxy.xhttp.XhttpSettingsActivity"
             android:configChanges="uiMode" />
         <activity
             android:name="moe.matsuri.nb4a.proxy.config.ConfigSettingActivity"

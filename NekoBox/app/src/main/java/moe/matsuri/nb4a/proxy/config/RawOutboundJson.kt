@@ -1,11 +1,13 @@
 package moe.matsuri.nb4a.proxy.config
 
 import com.google.gson.JsonObject
+import io.nekohasekai.sagernet.fmt.AbstractBean
+import moe.matsuri.nb4a.proxy.xhttp.toNativeXhttpOrNull
 import com.google.gson.JsonParser
 
 /** Recognize typed sing-box JSON before loose legacy format heuristics such as `method`. */
 object RawOutboundJson {
-    fun parse(text: String, forSubscription: Boolean): List<ConfigBean>? {
+    fun parse(text: String, forSubscription: Boolean): List<AbstractBean>? {
         val root = JsonParser.parseString(text)
         if (root.isJsonArray) {
             val parsed = root.asJsonArray.map { parse(it.toString(), forSubscription) }
@@ -19,7 +21,7 @@ object RawOutboundJson {
             config = value.toString()
             name = value.get("tag")?.takeIf { it.isJsonPrimitive }?.asString
             initializeDefaultValues()
-        }
+        }.let { it.toNativeXhttpOrNull() ?: it }
         val outbounds = json.get("outbounds")?.takeIf { it.isJsonArray }?.asJsonArray
         if (outbounds != null) {
             // Manual reimport of a complete exported graph must not split away DNS/detour targets.

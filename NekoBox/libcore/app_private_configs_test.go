@@ -39,6 +39,25 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 			if err = opts.UnmarshalJSONContext(ctx, raw); err != nil {
 				t.Fatalf("full App config decode: %v", err)
 			}
+			for _, out := range opts.Outbounds {
+				if out.Type == "fastup" || out.Type == "x365" {
+					t.Fatal("legacy protocol name leaked into decoded App output")
+				}
+			}
+			// Assert raw App output too: decoder compatibility must not hide an App regression.
+			var rawGraph struct {
+				Outbounds []struct {
+					Type string `json:"type"`
+				} `json:"outbounds"`
+			}
+			if err := json.Unmarshal(raw, &rawGraph); err != nil {
+				t.Fatal(err)
+			}
+			for _, out := range rawGraph.Outbounds {
+				if out.Type == "fastup" || out.Type == "x365" {
+					t.Fatal("App must emit standard marker types")
+				}
+			}
 			var document map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &document); err != nil {
 				t.Fatal(err)

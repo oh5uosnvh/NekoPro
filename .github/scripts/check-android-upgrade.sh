@@ -50,6 +50,14 @@ read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text "$marker" >/dev/null
 
+# Import with the old APK, where Heysocks is still stored as a JSON ConfigBean.
+legacy_xhttp=$(python3 -c 'from urllib.parse import urlencode; print("xhttp://192.0.2.2:443?" + urlencode({"password":"upgrade-fixture", "sess":"ab"*68, "auth":"cd"*49}) + "#Legacy-XHTTP-Smoke")')
+"${adb_cmd[@]}" shell "am start -W -n '$activity' -a android.intent.action.VIEW -d '$legacy_xhttp'"
+wait_for_view text 'Import profile' >/dev/null
+read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
+
 # Keep the same application data directory: never uninstall or use pm clear.
 "${adb_cmd[@]}" shell am force-stop "$pkg"
 "${adb_cmd[@]}" install -r -g "$new_apk"
@@ -62,21 +70,92 @@ fi
 wait_for_view text "$marker" >/dev/null
 printf 'Signed MG install/reinstall to %s preserved the imported test profile.\n' "$expected_version"
 
-# A literal SOCKS entry renders topology without a network probe. Verify actual
-# Android view removal, not just redacted text, and restore it with the same eye.
-wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
-read -r x y <<< "$(wait_for_view content-desc 'Hide addresses and topology (screenshot friendly)')"
-"${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view content-desc 'Show addresses and topology' >/dev/null
+open_overflow() {
+  read -r x y <<< "$(wait_for_view content-desc 'More options')"
+  "${adb_cmd[@]}" shell input tap "$x" "$y"
+}
+
+wait_for_view text 'Neko' >/dev/null
 xml=$(ui_dump)
 python3 -c '
 import sys, xml.etree.ElementTree as ET
-hidden = {"profile_ip_info", "surge_active_ip_summary"}
+removed = {"surge_status_card", "surge_active_ip_summary", "surge_active_profile", "surge_route_mode_chip"}
 for node in ET.fromstring(sys.stdin.read()).iter("node"):
-    assert node.get("resource-id", "").split("/")[-1] not in hidden, "Hidden topology is still in the Android view tree"
+    assert node.get("resource-id", "").split("/")[-1] not in removed, "Removed connection header remains visible"
 ' <<< "$xml"
-read -r x y <<< "$(wait_for_view content-desc 'Show addresses and topology')"
-"${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view content-desc 'Hide addresses and topology (screenshot friendly)' >/dev/null
+
+# Privacy is an overflow action now, not a top-level toolbar button.
 wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
-printf 'Android eye toggle removed topology views and restored the cached entry.\n'
+open_overflow
+read -r x y <<< "$(wait_for_view text 'Hide addresses and topology (screenshot friendly)')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text "$marker" >/dev/null
+xml=$(ui_dump)
+python3 -c '
+import sys, xml.etree.ElementTree as ET
+for node in ET.fromstring(sys.stdin.read()).iter("node"):
+    assert node.get("resource-id", "").split("/")[-1] != "profile_ip_info", "Hidden topology remains in the Android view tree"
+' <<< "$xml"
+open_overflow
+read -r x y <<< "$(wait_for_view text 'Show addresses and topology')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
+printf 'Android overflow privacy action hides and restores topology; old header is absent.\n'
+
+wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
+read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py Legacy-XHTTP-Smoke edit)"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Gateway address' >/dev/null
+wait_for_view text 'Gateway port' >/dev/null
+wait_for_view text '192.0.2.2' >/dev/null
+xml=$(ui_dump)
+python3 -c '
+import sys, xml.etree.ElementTree as ET
+texts = {n.get("text", "") for n in ET.fromstring(sys.stdin.read()).iter("node")}
+assert "Custom config" not in texts, "Legacy XHTTP still opens the JSON editor"
+' <<< "$xml"
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
+printf 'Previous-release JSON XHTTP profile opens its native form after upgrade.\n'
+
+for parent in 'TCPing' 'URL Test'; do
+  open_overflow
+  read -r x y <<< "$(wait_for_view text "$parent")"
+  "${adb_cmd[@]}" shell input tap "$x" "$y"
+  wait_for_view text 'Test all' >/dev/null
+  wait_for_view text 'Retest failed' >/dev/null
+  wait_for_view text 'Test untested' >/dev/null
+  "${adb_cmd[@]}" shell input keyevent 4
+  wait_for_view text 'Speed and topology' >/dev/null
+  "${adb_cmd[@]}" shell input keyevent 4
+  wait_for_view text "$marker" >/dev/null
+done
+open_overflow
+read -r x y <<< "$(wait_for_view text 'Speed and topology')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Test speed' >/dev/null
+wait_for_view text 'Test topology' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text 'Speed and topology' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
+printf 'TCP, URL and combined speed/topology submenus expose the expected actions.\n'
+
+read -r x y <<< "$(wait_for_view resource-id "$pkg:id/native_topbar_add")"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Scan QR code' >/dev/null
+wait_for_view text 'Import from Clipboard' >/dev/null
+wait_for_view text 'Import from file' >/dev/null
+wait_for_view text 'New group' >/dev/null
+wait_for_view text 'Manual Settings' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
+read -r x y <<< "$(wait_for_view resource-id "$pkg:id/native_topbar_search")"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view class android.widget.EditText >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+
+mkdir -p "$RUNNER_TEMP/native-ui-evidence"
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/configuration.png"
+ui_dump > "$RUNNER_TEMP/native-ui-evidence/configuration.xml"
+printf 'Native import menu and toolbar search opened successfully.\n'

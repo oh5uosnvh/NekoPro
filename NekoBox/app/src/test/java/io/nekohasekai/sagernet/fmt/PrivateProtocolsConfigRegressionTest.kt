@@ -170,7 +170,7 @@ class PrivateProtocolsConfigRegressionTest {
         """.trimIndent()
         val nodes = RawUpdater.parseSubscription(yaml)!!
         assertEquals(9, nodes.size)
-        val types = listOf("anytls", "shadowsocks", "fastup", "fastup", "x365", "x365", "trojan", "vless", "oppa")
+        val types = listOf("anytls", "shadowsocks", "trojan", "trojan", "vless", "vless", "trojan", "vless", "oppa")
         for (testing in listOf(false, true)) {
             val out = nodes.map { outbound(finalJson(it.clone(), testing)) }
             assertEquals(types, out.map { it["type"].asString })
@@ -207,7 +207,7 @@ class PrivateProtocolsConfigRegressionTest {
             .apply { initializeDefaultValues() }
         assertEquals("fixture-magic", shared.mpw)
         assertEquals("fixture#fastup", shared.password)
-        assertEquals("fastup", outbound(finalJson(shared, true))["type"].asString)
+        assertEquals("trojan", outbound(finalJson(shared, true))["type"].asString)
         val plain = fastup.clone().apply { mpw = "" }
         assertEquals("trojan", outbound(finalJson(plain, true))["type"].asString)
         val encrypted = RawUpdater.parseSubscription("""
@@ -240,7 +240,7 @@ class PrivateProtocolsConfigRegressionTest {
         val bean = RawUpdater.parseSubscription(yaml)!!.single()
         for (testing in listOf(false, true)) {
             val out = outbound(finalJson(bean.clone(), testing))
-            assertEquals("x365", out["type"].asString)
+            assertEquals("vless", out["type"].asString)
             val transport = out.getAsJsonObject("transport")
             assertEquals("xhttp", transport["type"].asString)
             assertEquals("edge.example", transport["host"].asString)
@@ -261,7 +261,7 @@ class PrivateProtocolsConfigRegressionTest {
             proxies:
               - {name: heysocks, type: xhttp, server: landing.example, port: 8443, gateway: 'gateway.example:9443', password: 'fixture-key:31$token', fake-net: {tcp: '${"cd".repeat(68)}'}}
         """.trimIndent()
-        val bean = RawUpdater.parseSubscription(yaml)!!.single() as ConfigBean
+        val bean = RawUpdater.parseSubscription(yaml)!!.single() as moe.matsuri.nb4a.proxy.xhttp.XhttpBean
         assertEquals("gateway.example:9443", bean.displayAddress())
         for (testing in listOf(false, true)) {
             val out = outbound(finalJson(bean, testing))
@@ -284,7 +284,7 @@ class PrivateProtocolsConfigRegressionTest {
             "password" to "key:31$token", "auth" to "ee".repeat(49),
         ))
         assertEquals("split.example:7443", split.displayAddress())
-        assertEquals("ee".repeat(49), JsonParser.parseString(split.config).asJsonObject["auth"].asString)
+        assertEquals("ee".repeat(49), split.effectiveAuth())
     }
 
     @Test
@@ -314,4 +314,46 @@ class PrivateProtocolsConfigRegressionTest {
         assertEquals("Oppa", bean.displayType())
         assertEquals("oppa.example:443", bean.displayAddress())
     }
+    @Test
+    fun legacyRawXhttpMigratesWithoutLosingMergeOrIdentity() {
+        val raw = ConfigBean().apply {
+            type = 1; name = "native-migration"
+            config = """{"type":"xhttp","server":"gateway.example","server_port":9443,"password":"fixture-key:310102","sess":"${"cd".repeat(68)}","auth":"01020304","uuid":"decoy","connect_timeout":"9s"}"""
+            customOutboundJson = """{"connect_timeout":"10s","auth":"05060708"}"""
+            customConfigJson = """{"log":{"level":"debug"}}"""
+            initializeDefaultValues()
+        }
+        val oldLink = raw.toUniversalLink()
+        assertTrue(oldLink.startsWith("sn://config?"))
+        val bean = parseUniversal(oldLink) as moe.matsuri.nb4a.proxy.xhttp.XhttpBean
+        val entity = ProxyEntity(id = 321, groupId = 456, userOrder = 12, tx = 99).putBean(raw)
+        assertSame(entity, entity.normalizeLegacyProtocol())
+        assertEquals(321L, entity.id); assertEquals(456L, entity.groupId)
+        assertEquals(12L, entity.userOrder); assertEquals(99L, entity.tx)
+        assertEquals(ProxyEntity.TYPE_XHTTP, entity.type)
+        assertNull(entity.configBean)
+        assertEquals("fixture-key:310102", bean.password)
+        assertEquals("cd".repeat(68), bean.sess)
+        assertEquals("01020304", bean.auth)
+        assertEquals(raw.customOutboundJson, bean.customOutboundJson)
+        assertEquals(raw.customConfigJson, bean.customConfigJson)
+        for ((testing, exporting) in listOf(false to false, true to false, false to true)) {
+            val root = finalJson(bean.clone(), testing, exporting)
+            val out = outbound(root)
+            assertEquals("xhttp", out["type"].asString)
+            assertEquals("gateway.example", out["server"].asString)
+            assertEquals(9443, out["server_port"].asInt)
+            assertEquals("10s", out["connect_timeout"].asString)
+            assertEquals("05060708", out["auth"].asString)
+            assertEquals("fixture-key:310102", out["password"].asString)
+            assertEquals("cd".repeat(68), out["sess"].asString)
+            assertEquals("debug", root.getAsJsonObject("log")["level"].asString)
+            assertFalse(out.has("paddingLen")); assertFalse(out.has("landingServer"))
+        }
+        // Editing native fields is authoritative over old raw data, not a stale JSON overlay.
+        bean.serverAddress = "edited.example"; bean.password = "edited-key"
+        assertEquals("edited.example", outbound(finalJson(bean, true))["server"].asString)
+        assertEquals("edited-key", outbound(finalJson(bean, true))["password"].asString)
+    }
+
 }

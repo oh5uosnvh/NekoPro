@@ -18,29 +18,20 @@ class TopologyUiWiringTest {
         source.substringAfter(start).substringBefore(end)
 
     @Test
-    fun bothCardAndHeaderUseTheTestedGate() {
+    fun cardUsesTheTestedGate() {
         val formatter = section("internal fun formatIpInfoSpannable(", "private fun sameProbeProfile")
         assertTrue(formatter.contains("= TopologyDisplayPolicy.visibleText(hide) {"))
-        val header = section("fun refreshSurgeStatusHeader()", "override fun onPreferenceDataStoreChanged")
-        assertTrue(header.contains("val headerIpText = TopologyDisplayPolicy.visibleText(hideAddress) {"))
-        assertTrue(header.contains("ipSummaryView.text = headerIpText ?: \"\""))
-        assertTrue(header.contains("ipSummaryView.isVisible = !headerIpText.isNullOrBlank()"))
         assertTrue(source.contains("profileIpInfo.text = ipInfoText ?: \"\""))
         assertTrue(source.contains("profileIpInfo.isVisible = !ipInfoText.isNullOrBlank()"))
         assertTrue(source.contains("pf.formatIpInfoSpannable(view.context, proxyEntity, hideAddress)"))
     }
 
     @Test
-    fun headerClearsBeforeAsyncWorkAndRejectsStalePrivacySnapshots() {
-        val header = section("fun refreshSurgeStatusHeader()", "override fun onPreferenceDataStoreChanged")
-        val immediate = header.substringBefore("runOnDefaultDispatcher {")
-        assertTrue(immediate.contains("if (hideAddress) {"))
-        assertTrue(immediate.contains("ipSummaryView.text = \"\""))
-        assertTrue(immediate.contains("ipSummaryView.isGone = true"))
-        val apply = header.substringAfter("onMainDispatcher {").substringBefore("titleView.text =")
-        assertTrue(apply.contains("refreshGeneration == surgeHeaderRefreshGeneration"))
-        assertTrue(apply.contains("hideAddress == DataStore.hideNodeAddress"))
-        assertTrue(apply.contains("selectedId == DataStore.selectedProxy"))
+    fun obsoleteHeaderIsAbsentFromLayoutAndCallbacks() {
+        val layout = File(appDir, "src/main/res/layout/layout_group_list.xml").readText()
+        assertFalse(layout.contains("surge_status_card"))
+        assertFalse(source.contains("refreshSurgeStatusHeader"))
+        assertFalse(source.contains("surgeActiveIpSummary"))
     }
 
     @Test
@@ -48,10 +39,10 @@ class TopologyUiWiringTest {
         val writes = Regex("DataStore\\.(?:hideNodeAddress|showNodeIpOwner)\\s*=(?!=)")
             .findAll(source).map { it.value }.toList()
         assertEquals(listOf("DataStore.hideNodeAddress ="), writes)
-        val toggle = section("private fun toggleScreenshotPrivacyMask()", "private fun toggleInlineNodeSearch()")
+        val toggle = section("private fun toggleScreenshotPrivacyMask()", "private fun onSearchQueryChanged(")
         assertTrue(toggle.contains("DataStore.hideNodeAddress = nextHidden"))
         assertTrue(toggle.contains("notifyDataSetChanged()"))
-        assertTrue(toggle.contains("refreshSurgeStatusHeader()"))
+        assertTrue(toggle.contains("onSearchQueryChanged(searchQueryText)"))
         assertFalse(source.contains("ensureTopologyDisplayEnabled"))
         assertTrue(section("private fun requestNodeIpInfo(", "private data class IpCardProbeOutcome")
             .contains("applyTopologyOutcomeOnMain(id, outcome)"))
@@ -76,8 +67,7 @@ class TopologyUiWiringTest {
     fun freshInstallKeepsExistingVisibleDefaultAndPanelsStartGone() {
         val store = File(appDir, "src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
         assertTrue(store.contains("var hideNodeAddress by configurationStore.boolean(Key.HIDE_NODE_ADDRESS) { false }"))
-        for ((layout, id) in listOf("layout_profile.xml" to "profile_ip_info",
-            "layout_group_list.xml" to "surge_active_ip_summary")) {
+        for ((layout, id) in listOf("layout_profile.xml" to "profile_ip_info")) {
             val xml = File(appDir, "src/main/res/layout/$layout").readText()
             val panel = xml.substringAfter("android:id=\"@+id/$id\"").substringBefore("/>")
             assertTrue(panel.contains("android:visibility=\"gone\""))

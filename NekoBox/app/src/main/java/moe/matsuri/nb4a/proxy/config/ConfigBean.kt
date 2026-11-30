@@ -17,6 +17,7 @@ class ConfigBean : InternalBean() {
         super.initializeDefaultValues()
         if (type == null) type = 0
         if (config == null) config = ""
+        config = ProtocolAliases.normalizeJson(config.orEmpty())
         refreshOutboundAddress()
     }
 
@@ -31,6 +32,7 @@ class ConfigBean : InternalBean() {
     }
 
     override fun displayAddress(): String {
+        config = ProtocolAliases.normalizeJson(config.orEmpty())
         refreshOutboundAddress()
         if (type != 1 || serverAddress.isNullOrBlank() || (serverPort ?: 0) !in 1..65535) return ""
         val host = serverAddress!!.let { if (it.contains(':') && !it.startsWith('[')) "[$it]" else it }
@@ -61,6 +63,8 @@ class ConfigBean : InternalBean() {
                     return when (val protocol = json.get("type").asString) {
                         "ninja" -> "Ninja"
                         "oppa" -> "Oppa"
+                        "vless" -> "VLESS"
+                        "trojan" -> "Trojan"
                         "xhttp" -> "XHTTP (Heysocks)"
                         else -> "$protocol (sing-box)"
                     }

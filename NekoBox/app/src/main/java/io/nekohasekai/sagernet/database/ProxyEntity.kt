@@ -40,6 +40,7 @@ import moe.matsuri.nb4a.SingBoxOptions.MultiplexOptions
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSSettingsActivity
 import moe.matsuri.nb4a.proxy.anytls.toUri
+import moe.matsuri.nb4a.proxy.xhttp.*
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.neko.*
@@ -79,6 +80,7 @@ data class ProxyEntity(
     var chainBean: ChainBean? = null,
     var nekoBean: NekoBean? = null,
     var configBean: ConfigBean? = null,
+    var xhttpBean: XhttpBean? = null,
     @ColumnInfo(defaultValue = "''") var speedTestMode: String = "",
     @ColumnInfo(defaultValue = "0") var speedTestDownloadBitsPerSecond: Long = 0L,
     @ColumnInfo(defaultValue = "0") var speedTestUploadBitsPerSecond: Long = 0L,
@@ -110,6 +112,7 @@ data class ProxyEntity(
         const val TYPE_SNELL = 23
         const val TYPE_JUICITY = 24
         const val TYPE_MASQUE = 25
+        const val TYPE_XHTTP = 26
 
         const val TYPE_CONFIG = 998
         const val TYPE_NEKO = 999
@@ -139,6 +142,7 @@ data class ProxyEntity(
     }
 
     override fun serializeToBuffer(output: ByteBufferOutput) {
+        normalizeLegacyProtocol()
         output.writeInt(2)
 
         output.writeLong(id)
@@ -264,44 +268,54 @@ data class ProxyEntity(
             TYPE_MASQUE -> masqueBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(MASQUEBean())
             TYPE_CHAIN -> chainBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(ChainBean())
             TYPE_NEKO -> nekoBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(NekoBean())
+            TYPE_XHTTP -> xhttpBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(XhttpBean())
             TYPE_CONFIG -> configBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(ConfigBean())
             else -> throw IllegalArgumentException("Unknown proxy entity type: $type")
         }
     }
 
-    fun displayType(): String = when (type) {
-        TYPE_SOCKS -> socksBean!!.protocolName()
-        TYPE_HTTP -> if (httpBean!!.isTLS()) "HTTPS" else "HTTP"
-        TYPE_SS -> "Shadowsocks"
-        TYPE_VMESS -> when {
-            vmessBean!!.isX365 -> "x365"
-            vmessBean!!.isVLESS -> "VLESS"
-            else -> "VMess"
+    /** Lazy fallback covers old universal links/backups as well as upgraded Room rows. */
+    fun normalizeLegacyProtocol(): ProxyEntity {
+        if (type == TYPE_CONFIG) configBean?.toNativeXhttpOrNull()?.let { putBean(it) }
+        vmessBean?.let { bean ->
+            if (bean.alterId == -2 || (bean.isX365 && bean.alterId != -1)) bean.initializeDefaultValues()
         }
-        TYPE_TROJAN -> if (!trojanBean!!.mpw.isNullOrBlank() &&
-            trojanBean!!.password?.endsWith("#fastup", true) == true) "FastUP" else "Trojan"
-        TYPE_TROJAN_GO -> "Trojan-Go"
-        TYPE_MIERU -> "Mieru"
-        TYPE_NAIVE -> "Naïve"
-        TYPE_HYSTERIA -> "Hysteria" + hysteriaBean!!.protocolVersion
-        TYPE_SSH -> "SSH"
-        TYPE_WG -> "WireGuard"
-        TYPE_TUIC -> "TUIC"
-        TYPE_SHADOWTLS -> "ShadowTLS"
-        TYPE_ANYTLS -> "AnyTLS"
-        TYPE_SNELL -> "Snell"
-        TYPE_JUICITY -> "Juicity"
-        TYPE_MASQUE -> "MASQUE"
-        TYPE_CHAIN -> chainName
-        TYPE_NEKO -> nekoBean!!.displayType()
-        TYPE_CONFIG -> configBean!!.displayType()
-        else -> "Undefined type $type"
+        return this
+    }
+
+    fun displayType(): String {
+        normalizeLegacyProtocol()
+        return when (type) {
+            TYPE_SOCKS -> socksBean!!.protocolName()
+            TYPE_HTTP -> if (httpBean!!.isTLS()) "HTTPS" else "HTTP"
+            TYPE_SS -> "Shadowsocks"
+            TYPE_VMESS -> if (vmessBean!!.isVLESS) "VLESS" else "VMess"
+            TYPE_TROJAN -> "Trojan"
+            TYPE_TROJAN_GO -> "Trojan-Go"
+            TYPE_MIERU -> "Mieru"
+            TYPE_NAIVE -> "Naïve"
+            TYPE_HYSTERIA -> "Hysteria" + hysteriaBean!!.protocolVersion
+            TYPE_SSH -> "SSH"
+            TYPE_WG -> "WireGuard"
+            TYPE_TUIC -> "TUIC"
+            TYPE_SHADOWTLS -> "ShadowTLS"
+            TYPE_ANYTLS -> "AnyTLS"
+            TYPE_SNELL -> "Snell"
+            TYPE_JUICITY -> "Juicity"
+            TYPE_MASQUE -> "MASQUE"
+            TYPE_CHAIN -> chainName
+            TYPE_NEKO -> nekoBean!!.displayType()
+            TYPE_XHTTP -> "XHTTP (Heysocks)"
+            TYPE_CONFIG -> configBean!!.displayType()
+            else -> "Undefined type $type"
+        }
     }
 
     fun displayName() = requireBean().displayName()
     fun displayAddress() = requireBean().displayAddress()
 
     fun requireBean(): AbstractBean {
+        normalizeLegacyProtocol()
         return when (type) {
             TYPE_SOCKS -> socksBean
             TYPE_HTTP -> httpBean
@@ -322,6 +336,7 @@ data class ProxyEntity(
             TYPE_MASQUE -> masqueBean
             TYPE_CHAIN -> chainBean
             TYPE_NEKO -> nekoBean
+            TYPE_XHTTP -> xhttpBean
             TYPE_CONFIG -> configBean
             else -> error("Undefined type $type")
         } ?: error("Null ${displayType()} profile")
@@ -363,6 +378,7 @@ data class ProxyEntity(
             is AnyTLSBean -> toUri()
             is JuicityBean -> toUri()
             is MASQUEBean -> toUri()
+            is XhttpBean -> toUri()
             is moe.matsuri.nb4a.proxy.snell.SnellBean -> toUri()
             is MieruBean -> toUri()
             is NekoBean -> ""
@@ -474,6 +490,7 @@ data class ProxyEntity(
         snellBean = null
         juicityBean = null
         masqueBean = null
+        xhttpBean = null
         chainBean = null
         configBean = null
         nekoBean = null
@@ -564,6 +581,11 @@ data class ProxyEntity(
                 masqueBean = bean
             }
 
+            is XhttpBean -> {
+                type = TYPE_XHTTP
+                xhttpBean = bean
+            }
+
             is ChainBean -> {
                 type = TYPE_CHAIN
                 chainBean = bean
@@ -585,6 +607,7 @@ data class ProxyEntity(
     }
 
     fun settingIntent(ctx: Context, isSubscription: Boolean): Intent {
+        normalizeLegacyProtocol()
         return Intent(
             ctx, when (type) {
                 TYPE_SOCKS -> SocksSettingsActivity::class.java
@@ -605,6 +628,7 @@ data class ProxyEntity(
                 TYPE_JUICITY -> JuicitySettingsActivity::class.java
                 TYPE_MASQUE -> io.nekohasekai.sagernet.ui.profile.MASQUESettingsActivity::class.java
                 TYPE_CHAIN -> ChainSettingsActivity::class.java
+                TYPE_XHTTP -> XhttpSettingsActivity::class.java
                 TYPE_CONFIG -> ConfigSettingActivity::class.java
                 else -> throw IllegalArgumentException()
             }

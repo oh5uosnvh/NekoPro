@@ -31,6 +31,9 @@ import java.io.ByteArrayOutputStream
 
 object KryoConverters {
 
+    @TypeConverter @JvmStatic fun xhttpDeserialize(bytes: ByteArray?): moe.matsuri.nb4a.proxy.xhttp.XhttpBean? =
+        if (JavaUtil.isEmpty(bytes)) null else deserialize(moe.matsuri.nb4a.proxy.xhttp.XhttpBean(), bytes)
+
     private val NULL = byteArrayOf()
 
     @TypeConverter

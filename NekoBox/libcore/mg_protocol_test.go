@@ -19,7 +19,7 @@ func TestMGProductionRegistryDecodeConstructLifecycle(t *testing.T) {
 		`{"type":"trojan","password":"fixture-token#fastup","mpw":"fixture-magic"}`,
 		`{"type":"oppa","password":"fixture-token","tls":{"enabled":true,"server_name":"fixture.invalid"}}`,
 		`{"type":"vless","uuid":"00112233-4455-6677-8899-aabbccddeeff#x365"}`,
-		`{"type":"x365","uuid":"00112233-4455-6677-8899-aabbccddeeff","transport":{"type":"xhttp","path":"/fixture","mode":"packet-up","no_sse_header":true,"x_padding_bytes":"32-64","headers":{"X-Fixture":"preserved"}}}`,
+		`{"type":"vless","uuid":"00112233-4455-6677-8899-aabbccddeeff#x365","transport":{"type":"xhttp","path":"/fixture","mode":"packet-up","no_sse_header":true,"x_padding_bytes":"32-64","headers":{"X-Fixture":"preserved"}}}`,
 		`{"type":"xhttp","password":"fixture-key","sess":"` + strings.Repeat("aa", 68) + `","auth":"01020304"}`,
 		`{"type":"ninja","method":"aes-128-gcm","password":"fixture-user","node_password":"fixture-node","network":"tcp","pass":true,"pass_options":{"password":"fixture-pass"}}`,
 		`{"type":"anytls","password":"ordinary","tls":{"enabled":true,"server_name":"fixture.invalid"}}`,

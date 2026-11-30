@@ -11,12 +11,13 @@ import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.gson.GsonConverters
+import moe.matsuri.nb4a.proxy.xhttp.toNativeXhttpOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 
 @Database(
     entities = [ProxyGroup::class, ProxyEntity::class, RuleEntity::class],
-    version = 11,
+    version = 12,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -49,15 +50,44 @@ abstract class SagerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE `proxy_entities` ADD COLUMN `xhttpBean` BLOB")
+                // Update only the bean/type columns in-place: IDs, groups, counters and order survive.
+                database.query("SELECT id, configBean FROM proxy_entities WHERE type = 998").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val raw = runCatching {
+                            KryoConverters.deserializeStrict(moe.matsuri.nb4a.proxy.config.ConfigBean(), cursor.getBlob(1))
+                        }.getOrNull() ?: continue
+                        val native = raw.toNativeXhttpOrNull() ?: continue
+                        database.execSQL(
+                            "UPDATE proxy_entities SET type = 26, xhttpBean = ?, configBean = NULL WHERE id = ?",
+                            arrayOf(KryoConverters.serialize(native), cursor.getLong(0))
+                        )
+                    }
+                }
+                database.query("SELECT id, vmessBean FROM proxy_entities WHERE type = 4").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val bean = runCatching {
+                            KryoConverters.deserializeStrict(io.nekohasekai.sagernet.fmt.v2ray.VMessBean(), cursor.getBlob(1))
+                        }.getOrNull() ?: continue
+                        if (!bean.isX365) continue
+                        database.execSQL("UPDATE proxy_entities SET vmessBean = ? WHERE id = ?",
+                            arrayOf(KryoConverters.serialize(bean), cursor.getLong(0)))
+                    }
+                }
+            }
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()
-                .fallbackToDestructiveMigrationOnDowngrade()
+                // Downgrades fail closed rather than deleting profiles.
                 .setQueryExecutor(ioExecutor)
                 .setTransactionExecutor(ioExecutor)
                 .build()

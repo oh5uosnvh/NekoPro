@@ -74,7 +74,9 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, E.Cause(err, "xhttp: init cipher")
 	}
 	sess := decodeHex(options.Sess)
-	if len(sess) != 68 {
+	// Empty follows pre26: ClientConn fills its 68-byte prefix with crypto/rand.
+	// Non-empty credentials must remain exactly the server-issued 68-byte value.
+	if options.Sess != "" && len(sess) != 68 {
 		return nil, E.New("xhttp: sess must be 68 bytes encoded as hex")
 	}
 	token := decodeHex(options.Auth)
