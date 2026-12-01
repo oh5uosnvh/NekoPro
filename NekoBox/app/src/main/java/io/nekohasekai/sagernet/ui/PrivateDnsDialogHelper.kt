@@ -5,7 +5,9 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.text.InputType
 import android.view.Gravity
-import android.view.WindowManager
+import androidx.fragment.app.Fragment
+import io.nekohasekai.sagernet.group.GroupHostMapping
+import io.nekohasekai.sagernet.group.GroupHosts
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -44,6 +46,116 @@ import moe.matsuri.nb4a.SingBoxDnsServerParser
  * the Main Screen `⋮` menu and `SubscriptionConfigActivity`.
  */
 object PrivateDnsDialogHelper {
+
+    /** Stable toolbar entry; empty basic/subscription groups can create their first setting. */
+    fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false, onSaved: (() -> Unit)? = null) {
+        val activity = fragment.activity as? AppCompatActivity ?: return
+        val selectedId = DataStore.selectedGroup
+        activity.lifecycleScope.launch {
+            val groups = withContext(Dispatchers.IO) { SagerDatabase.groupDao.allGroups() }
+            if (!fragment.isAdded || activity.isFinishing || activity.isDestroyed) return@launch
+            fun open(group: ProxyGroup) {
+                if (hosts) showHostsManagerForGroup(activity, group.id, onSaved)
+                else showManagerForGroup(activity, group.id, onSaved = onSaved)
+            }
+            GroupDnsTargetPolicy.current(groups, selectedId)?.let { open(it); return@launch }
+            val candidates = GroupDnsTargetPolicy.candidates(groups)
+            if (candidates.isEmpty()) {
+                Toast.makeText(activity, R.string.group_hosts_no_groups, Toast.LENGTH_SHORT).show()
+            } else {
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle(R.string.doh_manager_pick_target)
+                    .setItems(candidates.map { it.displayName() }.toTypedArray()) { _, index -> open(candidates[index]) }
+                    .setNegativeButton(android.R.string.cancel, null).show()
+            }
+        }
+    }
+
+    fun showHostsManagerForGroup(activity: AppCompatActivity, groupId: Long, onSaved: (() -> Unit)? = null) {
+        activity.lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val group = SagerDatabase.groupDao.getById(groupId) ?: return@withContext null
+                val inherited = if (group.type == GroupType.SUBSCRIPTION) runCatching {
+                    val all = GroupHosts.fromSubscription(SubscriptionConfigStore.read(groupId)?.content.orEmpty())
+                    val nodeDomains = SagerDatabase.proxyDao.getByGroup(groupId).mapNotNull { it.requireBean().serverAddress }
+                    GroupHosts.nodeRelevantHosts(all, nodeDomains)
+                }.getOrDefault(emptyMap()) else emptyMap()
+                group to inherited
+            } ?: return@launch
+            if (activity.isFinishing || activity.isDestroyed) return@launch
+            val (group, inherited) = loaded
+            val pad = dp2px(DIALOG_PADDING_DP)
+            val root = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad / 2, pad, pad / 2)
+            }
+            root.addView(TextView(activity).apply { setText(R.string.group_hosts_help) })
+            val inherit = CheckBox(activity).apply {
+                setText(R.string.group_hosts_inherit)
+                isChecked = group.hostsOverride == null
+            }
+            if (group.type == GroupType.SUBSCRIPTION) root.addView(inherit)
+            else inherit.isChecked = false
+            val input = EditText(activity).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                setSingleLine(false)
+                minLines = 5
+                maxLines = 12
+                gravity = Gravity.TOP or Gravity.START
+                setText(group.hostsOverride ?: if (inherited.isEmpty()) "" else GroupHosts.dump(inherited))
+                isEnabled = !inherit.isChecked
+                hint = "node.example: [192.0.2.1, 2001:db8::1]\nalias.example: node.example"
+            }
+            root.addView(input)
+            inherit.setOnCheckedChangeListener { _, checked -> input.isEnabled = !checked }
+            val apply = SwitchCompat(activity).apply {
+                setText(R.string.group_hosts_apply)
+                isChecked = group.applyHosts
+            }
+            root.addView(apply)
+            root.addView(TextView(activity).apply { setText(R.string.group_hosts_restore_help) })
+            val dialog = MaterialAlertDialogBuilder(activity)
+                .setTitle(activity.getString(R.string.group_hosts_title, group.displayName()))
+                .setView(ScrollView(activity).apply { addView(root) })
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.group_hosts_clear, null)
+                .setPositiveButton(R.string.save, null).create()
+            dialog.show()
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                inherit.isChecked = false
+                input.setText("")
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val text = input.text.toString().trim()
+                if (!inherit.isChecked && runCatching { GroupHosts.parseHosts(text) }.isFailure) {
+                    input.error = activity.getString(R.string.group_hosts_invalid)
+                    return@setOnClickListener
+                }
+                val override = if (inherit.isChecked) null else text
+                val mapped = apply.isChecked
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                activity.lifecycleScope.launch saveHosts@ {
+                    val saved = runCatching {
+                        withContext(Dispatchers.IO) {
+                            val latest = SagerDatabase.groupDao.getById(groupId) ?: error("Group removed")
+                            latest.hostsOverride = override
+                            latest.applyHosts = mapped
+                            GroupManager.updateGroup(latest)
+                        }
+                    }.isSuccess
+                    if (activity.isFinishing || activity.isDestroyed) return@saveHosts
+                    if (saved) {
+                        if (DataStore.serviceState.connected) SagerNet.reloadService()
+                        dialog.dismiss()
+                        onSaved?.invoke()
+                    } else {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                        Toast.makeText(activity, R.string.group_hosts_save_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
 
     private const val DIALOG_PADDING_DP = 20
     private const val INPUT_MIN_LINES = 3
@@ -170,7 +282,6 @@ object PrivateDnsDialogHelper {
             }
         }
 
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
             if (chosen.isNotEmpty()) {
@@ -210,6 +321,11 @@ object PrivateDnsDialogHelper {
             setPadding(0, 0, 0, dp2px(6))
         }
         root.addView(statusSummary)
+        root.addView(MaterialButton(activity, null, R.attr.materialButtonOutlinedStyle).apply {
+            setText(R.string.group_hosts_entry)
+            isAllCaps = false
+            setOnClickListener { showHostsManagerForGroup(activity, group.id, onSaved) }
+        })
 
         val cachedScanBanner = TextView(activity).apply {
             textSize = 12f
@@ -350,14 +466,13 @@ object PrivateDnsDialogHelper {
         }
 
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(activity.getString(R.string.private_dns_manager_title, group.displayName()))
+            .setTitle(activity.getString(R.string.group_dns_hosts_manager_title, group.displayName()))
             .setView(ScrollView(activity).apply { addView(root) })
             .setNegativeButton(android.R.string.cancel, null)
             .setNeutralButton(R.string.private_dns_clear_manual, null)
             .setPositiveButton(R.string.save, null)
             .create()
 
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
 
         // When invoked from the main toolbar "DoH Manager" shortcut on a subscription group,

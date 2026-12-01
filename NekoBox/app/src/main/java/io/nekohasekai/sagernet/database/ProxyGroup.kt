@@ -24,6 +24,9 @@ data class ProxyGroup(
     var landingProxy: Long = -1L,
     // 本组所有内置节点共用的手填入口 DNS。旧订阅将手填值存于 SubscriptionBean；读取时兼容。
     var outboundDns: String? = null,
+    // null inherits subscription hosts; blank explicitly clears them. Private backup only.
+    var hostsOverride: String? = null,
+    @ColumnInfo(defaultValue = "1") var applyHosts: Boolean = true,
 ) : Serializable() {
 
     @Transient
@@ -70,7 +73,7 @@ data class ProxyGroup(
             output.writeInt(type)
             subscriptionDescriptor.serializeForShare(output)
         } else {
-            output.writeInt(2)
+            output.writeInt(3)
             output.writeLong(id)
             output.writeLong(userOrder)
             output.writeBoolean(ungrouped)
@@ -87,11 +90,15 @@ data class ProxyGroup(
             output.writeLong(frontProxy)
             output.writeLong(landingProxy)
             output.writeString(outboundDns)
+            output.writeString(hostsOverride)
+            output.writeBoolean(applyHosts)
         }
     }
 
     override fun deserializeFromBuffer(input: ByteBufferInput) {
         outboundDns = null
+        hostsOverride = null
+        applyHosts = true
         if (export) {
             val version = input.readInt()
             require(version == 0) { "Unsupported exported ProxyGroup version: $version" }
@@ -104,7 +111,7 @@ data class ProxyGroup(
             subscription.deserializeFromShare(input)
         } else {
             val version = input.readInt()
-            require(version in 0..2) { "Unsupported ProxyGroup serialization version: $version" }
+            require(version in 0..3) { "Unsupported ProxyGroup serialization version: $version" }
 
             id = input.readLong()
             userOrder = input.readLong()
@@ -131,6 +138,10 @@ data class ProxyGroup(
             }
             // 按版本读取，而非用当前缓冲区剩余长度判断，避免跨块时读错后续记录。
             if (version >= 2) outboundDns = input.readString()
+            if (version >= 3) {
+                hostsOverride = input.readString()
+                applyHosts = input.readBoolean()
+            }
         }
     }
 

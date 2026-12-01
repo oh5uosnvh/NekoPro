@@ -290,8 +290,9 @@ internal class TopBarController(
         // ☰ 抽屉
         drawerView = iconView(R.drawable.ic_topbar_drawer, R.string.topbar_drawer_desc)
             .apply {
+                id = R.id.compact_navigation_anchor
                 setOnClickListener { anchor ->
-                    (host.activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
+                    (host.activity as? MainActivity)?.showNavigationPopup(anchor)
                 }
             }
 

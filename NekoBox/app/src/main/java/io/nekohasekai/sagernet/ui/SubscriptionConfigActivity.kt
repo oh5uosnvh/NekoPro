@@ -7,7 +7,6 @@ import android.text.format.Formatter
 import android.view.Menu
 import android.view.MenuItem
 import android.view.ViewGroup.MarginLayoutParams
-import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -80,9 +79,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
     @SuppressLint("InlinedApi")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // Protect credential-bearing subscription URLs, tokens, and private DoH paths.
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         groupId = intent.getLongExtra(EXTRA_GROUP_ID, 0L)
         focusDnsOnLoad = intent.getBooleanExtra(EXTRA_FOCUS_DNS, false)
@@ -253,7 +249,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .create()
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
     }
 

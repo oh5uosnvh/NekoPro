@@ -23,7 +23,8 @@ class TopologyUiWiringTest {
         assertTrue(formatter.contains("= TopologyDisplayPolicy.visibleText(hide) {"))
         assertTrue(source.contains("profileIpInfo.text = ipInfoText ?: \"\""))
         assertTrue(source.contains("profileIpInfo.isVisible = !ipInfoText.isNullOrBlank()"))
-        assertTrue(source.contains("pf.formatIpInfoSpannable(view.context, proxyEntity, hideAddress)"))
+        assertTrue(source.contains("TopologyDisplayPolicy.showInline(DataStore.hideTopologyInformation, isDualColumn)"))
+        assertTrue(source.contains("pf.formatIpInfoSpannable(view.context, proxyEntity, hide = !inlineTopology)"))
     }
 
     @Test
@@ -35,14 +36,13 @@ class TopologyUiWiringTest {
     }
 
     @Test
-    fun onlyTheEyeToggleWritesPrivacyAndProbePathsCannotEnableDisplay() {
-        val writes = Regex("DataStore\\.(?:hideNodeAddress|showNodeIpOwner)\\s*=(?!=)")
+    fun onlyDisplayToggleWritesTopologyPreferenceAndProbesCannotEnableDisplay() {
+        val writes = Regex("DataStore\\.(?:hideNodeAddress|showNodeIpOwner|hideTopologyInformation)\\s*=(?!=)")
             .findAll(source).map { it.value }.toList()
-        assertEquals(listOf("DataStore.hideNodeAddress ="), writes)
-        val toggle = section("private fun toggleScreenshotPrivacyMask()", "private fun onSearchQueryChanged(")
-        assertTrue(toggle.contains("DataStore.hideNodeAddress = nextHidden"))
-        assertTrue(toggle.contains("notifyDataSetChanged()"))
-        assertTrue(toggle.contains("onSearchQueryChanged(searchQueryText)"))
+        assertEquals(listOf("DataStore.hideTopologyInformation ="), writes)
+        assertTrue(source.contains("DataStore.hideTopologyInformation = !DataStore.hideTopologyInformation"))
+        assertTrue(section("private fun refreshCardDisplay()", "private fun onSearchQueryChanged(")
+            .contains("notifyDataSetChanged()"))
         assertFalse(source.contains("ensureTopologyDisplayEnabled"))
         assertTrue(section("private fun requestNodeIpInfo(", "private data class IpCardProbeOutcome")
             .contains("applyTopologyOutcomeOnMain(id, outcome)"))
@@ -59,8 +59,50 @@ class TopologyUiWiringTest {
         assertTrue(update.contains("profile.ipInfoUpdatedAt = updatedAt"))
         assertTrue(update.contains("holder.bind(profile)"))
         assertTrue(update.contains("notifyItemChanged(index)"))
-        assertTrue(source.contains("hideAddress -> AddressRedactor.redactAddress(rawAddress)"))
-        assertTrue(source.contains("profileName.text = AddressRedactor.cardTitle("))
+        assertFalse(source.contains("AddressRedactor.cardTitle("))
+        assertFalse(source.contains("AddressRedactor.redactAddress(rawAddress)"))
+        assertTrue(source.contains("profileName.text = proxyEntity.displayName()"))
+        assertTrue(source.contains("profileAddress.setEndpoint(address)"))
+    }
+
+    @Test
+    fun cacheDialogReadsLocallyAndOnlyExplicitRetestStartsNetwork() {
+        val click = section("private fun confirmNodeIpInfo(id:", "private fun confirmNodeIpProbe(id:")
+        assertTrue(click.contains("SagerDatabase.proxyDao.getById(id)"))
+        assertTrue(click.contains("hasTestedTopologyCache(cached)"))
+        assertTrue(click.contains("hide = false"))
+        assertTrue(click.contains(".setNeutralButton(R.string.compact_topology_retest)"))
+        assertFalse(click.contains("requestNodeIpInfo("))
+        assertTrue(source.contains("TopologyDisplayPolicy.testedButton(pf.hasTestedTopologyCache(proxyEntity), isProbingThis)"))
+        assertTrue(source.contains("R.string.compact_topology_tested"))
+        assertTrue(source.contains("profileSpeedTest.isVisible = !select && !isDualColumn"))
+        assertTrue(source.contains("if (!select && !isDualColumn) speedTestResultText(proxyEntity) else null"))
+        assertFalse(source.contains("alwaysShowAddress by lazy"))
+    }
+
+    @Test
+    fun migrationIsOnceOnlyAndDoesNotOverwriteAnExplicitNewPreference() {
+        val store = File(appDir, "src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
+        assertTrue(store.contains("if (topologyAddressSplitMigratedV1) return"))
+        assertTrue(store.contains("configurationStore.getBoolean(Key.HIDE_TOPOLOGY_INFORMATION), hideNodeAddress"))
+        assertTrue(store.contains("hideNodeAddress = false"))
+        assertTrue(store.contains("topologyAddressSplitMigratedV1 = true"))
+        assertTrue(source.contains("DataStore.migrateTopologyAddressSplit()"))
+    }
+
+    @Test
+    fun actionRowOwnsSpeedResultsAndDnsEntryExposesBothManagers() {
+        val xml = File(appDir, "src/main/res/layout/layout_profile.xml").readText()
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File(appDir, "src/main/res/layout/layout_profile.xml"))
+        val elements = doc.getElementsByTagName("TextView")
+        val result = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+            .first { it.getAttribute("android:id") == "@+id/profile_speed_result" }
+        assertEquals("@+id/profile_action_row", (result.parentNode as org.w3c.dom.Element).getAttribute("android:id"))
+        assertTrue(xml.contains("io.nekohasekai.sagernet.widget.ServerPortTextView"))
+        assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, hosts = which == 1)"))
+        assertTrue(source.contains("getString(R.string.compact_doh), getString(R.string.compact_hosts)"))
+        assertTrue(source.contains("if (proxyEntity.speedTestMode == \"both\") \"download_upload\""))
     }
 
     @Test

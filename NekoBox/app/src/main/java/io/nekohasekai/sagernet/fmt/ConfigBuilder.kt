@@ -100,6 +100,7 @@ fun buildConfig(
     val globalOutbounds = HashMap<Long, String>()
     val groupDirectOutbounds = LinkedHashMap<Long, String>()
     val groupNodeDnsPlan = GroupNodeDnsPlan(Logs::w)
+    val groupHostsCache = HashMap<Long, Map<String, List<String>>>()
     val selectorNames = ArrayList<String>()
     val group = environment.group(proxy.groupId)
 
@@ -356,7 +357,16 @@ fun buildConfig(
             val nonDialerCustomTypes = setOf("selector", "urltest", "block", "direct", "dns")
 
             profileList.forEachIndexed { index, proxyEntity ->
-                val bean = proxyEntity.requireBean()
+                val entityGroup = environment.group(proxyEntity.groupId)
+                // Public JSON export must not silently carry a user's private hosts or mapped IPs.
+                val groupHosts = if (forExport || entityGroup == null) emptyMap() else
+                    groupHostsCache.getOrPut(entityGroup.id) { environment.groupHosts(entityGroup) }
+                val originalBean = proxyEntity.requireBean()
+                // External plugins retain the original bean; their core-owned resolver applies hosts.
+                val bean = if (proxyEntity.needExternal()) originalBean else
+                    io.nekohasekai.sagernet.group.GroupHostMapping.forBuild(
+                        originalBean, groupHosts, entityGroup?.applyHosts != false,
+                    )
                 if (bean is ConfigBean) bean.refreshOutboundAddress()
 
                 // tagOut: v2ray outbound tag for a profile
@@ -368,18 +378,18 @@ fun buildConfig(
                 // needGlobal: can only contain one?
                 var needGlobal = false
 
-                val entityGroup = environment.group(proxyEntity.groupId)
                 val groupNodeDnsList = entityGroup?.effectiveNodeDnsList().orEmpty()
+                val hasGroupResolver = groupNodeDnsList.isNotEmpty() || groupHosts.isNotEmpty()
                 // A custom outbound owns its `server` (or WireGuard `peers[].address`) setting.
                 val entryHosts = if (bean is ConfigBean) {
                     extractConfigBeanEntryHosts(bean.config)
                 } else {
-                    listOfNotNull(bean.serverAddress?.trim()?.takeIf { it.isNotEmpty() })
+                    listOfNotNull(originalBean.serverAddress?.trim()?.takeIf { it.isNotEmpty() })
                 }
                 val entryHost = entryHosts.firstOrNull().orEmpty()
                 val entryDomainHosts = entryHosts.filter { !SingBoxDnsServerParser.isIpLiteral(it) }
                 val entryIsDomain = entryDomainHosts.isNotEmpty()
-                if (entryIsDomain && groupNodeDnsList.isEmpty()) {
+                if (entryIsDomain && !hasGroupResolver) {
                     entryDomainHosts.forEach(groupNodeDnsPlan::registerDefaultDomain)
                     if (entityGroup?.requiresNodeDnsAdoption() == true) {
                         // 逻辑修正（2026-11-21）：不再硬性中止构建。自动采纳开启但订阅源从不提供
@@ -393,7 +403,7 @@ fun buildConfig(
                 if (index == profileList.lastIndex) {
                     needGlobal = true
                     tagOut = "g-" + proxyEntity.id
-                    if (groupNodeDnsList.isEmpty()) {
+                    if (!hasGroupResolver) {
                         bypassDNSBeans += proxyEntity.requireBean()
                     }
                 }
@@ -524,7 +534,7 @@ fun buildConfig(
 
                     // Use the same group resolver for native, bridged, and test dialers.
                     // A pinned export address no longer needs the resolver or its private URL.
-                    if (groupNodeDnsList.isNotEmpty() && !proxyEntity.needExternal() &&
+                    if (hasGroupResolver && !proxyEntity.needExternal() &&
                         !isNonDialerCustom && !hasExplicitCustomDomainResolver && (!forExport || entryIsDomain)
                     ) {
                         val boundTag = try {
@@ -533,6 +543,7 @@ fun buildConfig(
                                 groupNodeDnsList,
                                 entryDomainHosts.firstOrNull() ?: entryHost,
                                 forExport = forExport,
+                                hosts = groupHosts,
                             )
                             entryDomainHosts.drop(1).forEach { extraHost ->
                                 groupNodeDnsPlan.bind(
@@ -540,6 +551,7 @@ fun buildConfig(
                                     groupNodeDnsList,
                                     extraHost,
                                     forExport = forExport,
+                                    hosts = groupHosts,
                                 )
                             }
                             primaryTag
@@ -558,7 +570,7 @@ fun buildConfig(
                 // For external proxy software, their traffic must goes to v2ray-core to use protected fd.
                 bean.finalAddress = bean.serverAddress
                 bean.finalPort = bean.serverPort!!
-                val externalGroupResolverTag = if (proxyEntity.needExternal() && groupNodeDnsList.isNotEmpty() && (!forExport || entryIsDomain)) {
+                val externalGroupResolverTag = if (proxyEntity.needExternal() && hasGroupResolver && (!forExport || entryIsDomain)) {
                     try {
                         // Bind external plugin's entry domain into the group DNS plan so both
                         // mapped direct outbounds and unmapped TUN lookups use the group resolver.
@@ -567,6 +579,7 @@ fun buildConfig(
                             groupNodeDnsList,
                             entryDomainHosts.firstOrNull() ?: entryHost,
                             forExport = forExport,
+                            hosts = groupHosts,
                         )
                     } catch (_: IllegalArgumentException) {
                         throw IllegalArgumentException(app.getString(R.string.group_node_dns_invalid))
@@ -962,6 +975,30 @@ fun buildConfig(
         }
 
         dns.servers.addAll(groupNodeDnsPlan.servers)
+        // As in pre26, only the selected group's hosts apply to application DNS.
+        val generalHosts = if (forExport || group == null) emptyMap() else
+            groupHostsCache.getOrPut(group.id) { environment.groupHosts(group) }
+        val generalHostsRules = if (generalHosts.isEmpty()) emptyList() else {
+            dns.servers.add(DNSServerOptions().apply {
+                type = "neko-policy"
+                tag = "dns-group-hosts-general"
+                _hack_config_map["fallback"] = listOf(if (forTest) "dns-direct" else "dns-remote")
+                _hack_config_map["hosts"] = generalHosts
+            })
+            listOf(DNSRule_DefaultOptions().apply {
+                server = "dns-group-hosts-general"
+                domain_regex = generalHosts.keys.map { key ->
+                    val prefix = when {
+                        key.startsWith("+.") -> "(?:.+\\.)?"
+                        key.startsWith("*.") -> "[^.]+\\."
+                        key.startsWith(".") -> ".+\\."
+                        else -> ""
+                    }
+                    val domain = key.removePrefix("+.").removePrefix("*.").removePrefix(".")
+                    "(?i)^" + prefix + domain.replace(".", "\\.") + "\\.?$"
+                }
+            })
+        }
 
         dns.strategy = autoDnsDomainStrategy(
             environment.domainStrategy(if (forTest) "dns-direct" else "dns-remote")
@@ -985,6 +1022,7 @@ fun buildConfig(
                     server = "dns-direct"
                 })
             }
+            dns.rules.addAll(0, generalHostsRules)
             dns.rules.addAll(0, groupNodeDnsRules)
         } else {
             // built-in DNS rules (insert after sniff so protocol=["dns"] can match sniffed DNS)
@@ -1039,6 +1077,7 @@ fun buildConfig(
                 })
             }
             // Only exact node-hostname requests are covered. Normal website and FakeIP rules stay intact.
+            dns.rules.addAll(0, generalHostsRules)
             dns.rules.addAll(0, groupNodeDnsRules)
         }
 

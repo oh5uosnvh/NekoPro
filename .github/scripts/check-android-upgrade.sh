@@ -62,6 +62,9 @@ read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
 
+# Seed a completed cache on the disposable emulator; this is UI evidence, not a live probe.
+python3 .github/scripts/seed-cached-topology.py
+
 # Keep the same application data directory: never uninstall or use pm clear.
 "${adb_cmd[@]}" shell am force-stop "$pkg"
 "${adb_cmd[@]}" install -r -g "$new_apk"
@@ -80,6 +83,15 @@ open_overflow() {
 }
 
 wait_for_view text 'Neko' >/dev/null
+read -r x y <<< "$(wait_for_view content-desc 'Navigation menu')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Smart routing' >/dev/null
+wait_for_view text 'Global proxy' >/dev/null
+mkdir -p "$RUNNER_TEMP/native-ui-evidence"
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/navigation.png"
+ui_dump > "$RUNNER_TEMP/native-ui-evidence/navigation.xml"
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
 xml=$(ui_dump)
 python3 -c '
 import sys, xml.etree.ElementTree as ET
@@ -91,7 +103,7 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
 # Privacy is an overflow action now, not a top-level toolbar button.
 wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
 open_overflow
-read -r x y <<< "$(wait_for_view text 'Hide addresses and topology (screenshot friendly)')"
+read -r x y <<< "$(wait_for_view text 'Hide topology information')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text "$marker" >/dev/null
 xml=$(ui_dump)
@@ -100,8 +112,16 @@ import sys, xml.etree.ElementTree as ET
 for node in ET.fromstring(sys.stdin.read()).iter("node"):
     assert node.get("resource-id", "").split("/")[-1] != "profile_ip_info", "Hidden topology remains in the Android view tree"
 ' <<< "$xml"
+# Cache state must survive hiding; opening it is a local detail view, not a probe.
+wait_for_view content-desc 'Topology tested' >/dev/null
+read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe)"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Retest' >/dev/null
+wait_for_view text 'OK' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
 open_overflow
-read -r x y <<< "$(wait_for_view text 'Show addresses and topology')"
+read -r x y <<< "$(wait_for_view text 'Hide topology information')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
 printf 'Android overflow privacy action hides and restores topology; old header is absent.\n'
@@ -174,3 +194,36 @@ mkdir -p "$RUNNER_TEMP/native-ui-evidence"
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/configuration.png"
 ui_dump > "$RUNNER_TEMP/native-ui-evidence/configuration.xml"
 printf 'Native import menu and toolbar search opened successfully.\n'
+"${adb_cmd[@]}" shell am force-stop "$pkg"
+"${adb_cmd[@]}" shell am start -W -n "$activity"
+wait_for_view text "$marker" >/dev/null
+open_overflow
+read -r x y <<< "$(wait_for_view text 'Sort and appearance')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+read -r x y <<< "$(wait_for_view text 'Dual Column')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view content-desc 'Topology tested' >/dev/null
+xml=$(ui_dump)
+python3 -c '
+import sys, xml.etree.ElementTree as ET
+removed = {"profile_ip_info", "profile_speed_test", "profile_speed_result"}
+for node in ET.fromstring(sys.stdin.read()).iter("node"):
+    assert node.get("resource-id", "").split("/")[-1] not in removed, "Dual-column card leaked hidden speed/topology views"
+' <<< "$xml"
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/dual-column.png"
+read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe)"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Retest' >/dev/null
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/topology-details.png"
+"${adb_cmd[@]}" shell input keyevent 4
+printf 'Dual-column cards hide speed and inline topology, preserving cached topology details.\n'
+open_overflow
+read -r x y <<< "$(wait_for_view text 'DoH and hosts')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+read -r x y <<< "$(wait_for_view text 'hosts')"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Replace dial address with mapped target' >/dev/null
+"${adb_cmd[@]}" shell dumpsys window windows > "$RUNNER_TEMP/native-ui-evidence/hosts-window.txt"
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-management.png"
+ui_dump > "$RUNNER_TEMP/native-ui-evidence/hosts-management.xml"
+printf 'Current-group hosts editor opened and screenshot evidence captured.\n'

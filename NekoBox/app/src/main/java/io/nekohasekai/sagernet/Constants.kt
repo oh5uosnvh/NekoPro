@@ -59,6 +59,7 @@ object Key {
     const val MTU = "mtu"
     const val ALWAYS_SHOW_ADDRESS = "alwaysShowAddress"
     const val HIDE_NODE_ADDRESS = "hideNodeAddress"
+    const val HIDE_TOPOLOGY_INFORMATION = "hideTopologyInformation"
     const val SHOW_NODE_IP_OWNER = "showNodeIpOwner"
 
     // Protocol Settings

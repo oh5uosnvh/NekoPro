@@ -218,8 +218,22 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var simpleDownloadURL by configurationStore.string(Key.SIMPLE_DOWNLOAD_URL) { "https://speed.cloudflare.com/__down?bytes=200000000" }
     var alwaysShowAddress by configurationStore.boolean(Key.ALWAYS_SHOW_ADDRESS)
 
-    /** 截图友好：隐藏节点域名与 IP，但保留服务商与地区。 */
+    /** Legacy address masking is retained for other settings, not the topology menu. */
     var hideNodeAddress by configurationStore.boolean(Key.HIDE_NODE_ADDRESS) { false }
+
+    /** Display-only: tests may fill the cache while inline topology stays hidden. */
+    var hideTopologyInformation by configurationStore.boolean(Key.HIDE_TOPOLOGY_INFORMATION) { false }
+    var topologyAddressSplitMigratedV1 by configurationStore.boolean("topologyAddressSplitMigratedV1") { false }
+
+    @Synchronized
+    fun migrateTopologyAddressSplit() {
+        if (topologyAddressSplitMigratedV1) return
+        hideTopologyInformation = io.nekohasekai.sagernet.ipinfo.TopologyDisplayPolicy.migratedHidden(
+            configurationStore.getBoolean(Key.HIDE_TOPOLOGY_INFORMATION), hideNodeAddress,
+        )
+        hideNodeAddress = false
+        topologyAddressSplitMigratedV1 = true
+    }
 
     /** 在卡片上显示入口/出口 IP 归属（服务商）。 */
     var showNodeIpOwner by configurationStore.boolean(Key.SHOW_NODE_IP_OWNER) { true }

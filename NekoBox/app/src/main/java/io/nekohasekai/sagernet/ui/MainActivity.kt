@@ -9,7 +9,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.RemoteException
 import android.view.KeyEvent
+import android.view.Menu
 import android.view.MenuItem
+import android.view.View
+import androidx.appcompat.widget.PopupMenu
+import androidx.appcompat.widget.Toolbar
+import io.nekohasekai.sagernet.widget.FlMenu
+import io.nekohasekai.sagernet.widget.FlMenuPopup
 import androidx.activity.addCallback
 import androidx.annotation.IdRes
 import androidx.core.app.ActivityCompat
@@ -56,29 +62,25 @@ class MainActivity : ThemedActivity(),
     NavigationView.OnNavigationItemSelectedListener {
 
     lateinit var binding: LayoutMainBinding
-    lateinit var navigation: NavigationView
+    private lateinit var navigationMenu: Menu
+    private var navigationPopup: FlMenuPopup? = null
+    private var currentNavigationId = R.id.nav_configuration
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         binding = LayoutMainBinding.inflate(layoutInflater)
         binding.fab.initProgress(binding.fabProgress)
-        if (themeResId !in intArrayOf(
-                R.style.Theme_SagerNet_Black
-            )
-        ) {
-            navigation = binding.navView
-            binding.drawerLayout.removeView(binding.navViewBlack)
-        } else {
-            navigation = binding.navViewBlack
-            binding.drawerLayout.removeView(binding.navView)
+        navigationMenu = PopupMenu(this, binding.root).apply {
+            inflate(R.menu.main_drawer_menu)
+        }.menu
+        // Page checks span XML groups; route-mode checks are independent of the page.
+        for (i in 0 until navigationMenu.size()) {
+            navigationMenu.setGroupCheckable(navigationMenu.getItem(i).groupId, true, false)
         }
-        navigation.setNavigationItemSelectedListener(this)
-        binding.drawerLayout.addDrawerListener(object : androidx.drawerlayout.widget.DrawerLayout.SimpleDrawerListener() {
-            override fun onDrawerOpened(drawerView: android.view.View) {
-                refreshNavMenu(DataStore.enableClashAPI)
-            }
-        })
+        currentNavigationId = savedInstanceState?.getInt(STATE_NAV_ID, R.id.nav_configuration)
+            ?: R.id.nav_configuration
+        binding.drawerLayout.onOpenNavigation = { showNavigationPopup() }
 
         if (savedInstanceState == null) {
             displayFragmentWithId(R.id.nav_configuration)
@@ -88,7 +90,11 @@ class MainActivity : ThemedActivity(),
             }
         }
         onBackPressedDispatcher.addCallback {
-            if (activeToolbarFragment() is ConfigurationFragment) {
+            if (navigationPopup?.isShowing == true) {
+                navigationPopup?.dismiss()
+            } else if (activeToolbarFragment()?.onBackPressed() == true) {
+                // Let nested pages consume Back before returning to configuration.
+            } else if (activeToolbarFragment() is ConfigurationFragment) {
                 moveTaskToBack(true)
             } else {
                 displayFragmentWithId(R.id.nav_configuration)
@@ -136,16 +142,51 @@ class MainActivity : ThemedActivity(),
     }
 
     fun refreshNavMenu(@Suppress("UNUSED_PARAMETER") clashApi: Boolean = true) {
-        if (::navigation.isInitialized) {
-            // WHY: Dashboard auto-enables Clash API and reloads the controller on demand, so keep
-            // the drawer entry permanently accessible without requiring a prior Settings toggle.
-            navigation.menu.findItem(R.id.nav_traffic)?.isVisible = true
-            val isGlobal = DataStore.routeMode == 1
-            val ruleLabel = getString(R.string.route_mode_rule)
-            val globalLabel = getString(R.string.route_mode_global)
-            navigation.menu.findItem(R.id.nav_mode_rule)?.title = if (!isGlobal) "● $ruleLabel" else "○ $ruleLabel"
-            navigation.menu.findItem(R.id.nav_mode_global)?.title = if (isGlobal) "● $globalLabel" else "○ $globalLabel"
+        if (!::navigationMenu.isInitialized) return
+        // Dashboard enables its API on demand and remains reachable.
+        navigationMenu.findItem(R.id.nav_traffic)?.isVisible = true
+        for (i in 0 until navigationMenu.size()) {
+            val item = navigationMenu.getItem(i)
+            item.isChecked = CompactNavigationSelection.isChecked(item.itemId,
+                currentNavigationId, DataStore.routeMode, R.id.nav_mode_rule, R.id.nav_mode_global)
         }
+    }
+
+    /** Both the custom three-line button and legacy Toolbar.openDrawer calls arrive here. */
+    fun showNavigationPopup(anchor: View? = null) {
+        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
+        if (navigationPopup?.isShowing == true) {
+            navigationPopup?.dismiss()
+            return
+        }
+        val fragmentView = activeToolbarFragment()?.view
+        val toolbar = fragmentView?.findViewById<Toolbar>(R.id.toolbar)
+        val toolbarButton = toolbar?.let { bar ->
+            (0 until bar.childCount).map { bar.getChildAt(it) }
+                .firstOrNull { it is android.widget.ImageButton && it.isShown }
+        }
+        val target = anchor
+            ?: fragmentView?.findViewById<View>(R.id.compact_navigation_anchor)?.takeIf { it.isShown }
+            ?: toolbarButton
+            ?: toolbar?.takeIf { it.isShown }
+            ?: fragmentView?.findViewById<View>(R.id.appbar)
+            ?: binding.root
+        if (!target.isAttachedToWindow || target.windowToken == null) return
+        refreshNavMenu()
+        navigationPopup = FlMenu.showNavigation(target, navigationMenu, ::onNavigationItemSelected)
+    }
+
+    fun openDrawer() = showNavigationPopup()
+
+    private fun cancelNavigationPopup() {
+        navigationPopup?.cancelImmediately()
+        navigationPopup = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        cancelNavigationPopup()
+        outState.putInt(STATE_NAV_ID, currentNavigationId)
+        super.onSaveInstanceState(outState)
     }
 
     private fun isSubscriptionUri(uri: Uri): Boolean = when (uri.scheme?.lowercase()) {
@@ -342,23 +383,23 @@ class MainActivity : ThemedActivity(),
         when (item.itemId) {
             R.id.nav_mode_rule -> {
                 switchRouteMode(0)
-                binding.drawerLayout.closeDrawers()
+                cancelNavigationPopup()
                 return true
             }
             R.id.nav_mode_global -> {
                 switchRouteMode(1)
-                binding.drawerLayout.closeDrawers()
+                cancelNavigationPopup()
                 return true
             }
         }
-        if (item.isChecked) binding.drawerLayout.closeDrawers() else {
+        if (item.isChecked) cancelNavigationPopup() else {
             return displayFragmentWithId(item.itemId)
         }
         return true
     }
 
     /**
-     * Switches between Rule (`0`) and Global (`1`) routing modes, synchronizes the drawer,
+     * Switches between Rule (`0`) and Global (`1`) routing modes, synchronizes the menu,
      * and reloads the active VPN service when connected.
      *
      * @param targetMode Target route mode (`0` = rule, `1` = global).
@@ -407,6 +448,18 @@ class MainActivity : ThemedActivity(),
 
     @SuppressLint("CommitTransaction")
     fun displayFragment(fragment: ToolbarFragment) {
+        currentNavigationId = when (fragment) {
+            is ConfigurationFragment -> R.id.nav_configuration
+            is GroupFragment -> R.id.nav_group
+            is RouteFragment -> R.id.nav_route
+            is SettingsFragment -> R.id.nav_settings
+            is WebviewFragment -> R.id.nav_traffic
+            is ToolsFragment -> R.id.nav_tools
+            is LogcatFragment -> R.id.nav_logcat
+            is AboutFragment -> R.id.nav_about
+            else -> currentNavigationId
+        }
+        refreshNavMenu()
         val fm = supportFragmentManager
         val tx = fm.beginTransaction()
         val existingConfig = fm.findFragmentByTag(TAG_CONFIGURATION_FRAGMENT) as? ConfigurationFragment
@@ -435,7 +488,7 @@ class MainActivity : ThemedActivity(),
             tx.add(R.id.fragment_holder, fragment, TAG_SECONDARY_FRAGMENT)
             tx.commitAllowingStateLoss()
         }
-        binding.drawerLayout.closeDrawers()
+        cancelNavigationPopup()
     }
 
     fun displayFragmentWithId(@IdRes id: Int): Boolean {
@@ -454,7 +507,8 @@ class MainActivity : ThemedActivity(),
 
             else -> return false
         }
-        navigation.menu.findItem(id).isChecked = true
+        currentNavigationId = id
+        refreshNavMenu()
         return true
     }
 
@@ -559,6 +613,7 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onStop() {
+        cancelNavigationPopup()
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
         super.onStop()
     }
@@ -571,29 +626,23 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                if (super.onKeyDown(keyCode, event)) return true
-                binding.drawerLayout.open()
-                navigation.requestFocus()
-            }
-
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (binding.drawerLayout.isOpen) {
-                    binding.drawerLayout.close()
-                    return true
-                }
-            }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && navigationPopup?.isShowing == true) {
+            navigationPopup?.dismiss()
+            return true
         }
-
         if (super.onKeyDown(keyCode, event)) return true
-        if (binding.drawerLayout.isOpen) return false
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            showNavigationPopup()
+            return true
+        }
+        if (navigationPopup?.isShowing == true) return false
 
         val fragment = activeToolbarFragment()
         return fragment != null && fragment.onKeyDown(keyCode, event)
     }
 
     companion object {
+        private const val STATE_NAV_ID = "compact_navigation_id"
         private const val TAG_CONFIGURATION_FRAGMENT = "fragment_configuration"
         private const val TAG_SECONDARY_FRAGMENT = "fragment_secondary"
     }

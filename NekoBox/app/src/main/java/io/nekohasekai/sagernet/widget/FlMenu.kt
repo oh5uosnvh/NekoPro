@@ -51,6 +51,9 @@ object FlMenu {
     fun show(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean): PopupWindow =
         showReserved(anchor, menu, onItem, null, null)
 
+    internal fun showNavigation(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean): FlMenuPopup =
+        FlMenuPopup(anchor, menu, onItem, null, null, navigation = true).also { it.show() }
+
     fun showReserved(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean,
         onBeforeItem: ((MenuItem) -> Boolean)?,
         onCancelled: (() -> Unit)?): PopupWindow {
@@ -64,6 +67,7 @@ internal class FlMenuPopup(
     private val onItem: (MenuItem) -> Boolean,
     private val onBeforeItem: ((MenuItem) -> Boolean)?,
     private val onCancelled: (() -> Unit)?,
+    private val navigation: Boolean = false,
 ) : PopupWindow(anchor.context) {
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
@@ -170,18 +174,15 @@ internal class FlMenuPopup(
         pager.addView(page.view, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        var width = measureWidth()
-        val screen = Rect().also(anchor::getWindowVisibleDisplayFrame)
-        if (screen.width() <= 0 || screen.height() <= 0) screen.set(0, 0,
-            anchor.resources.displayMetrics.widthPixels, anchor.resources.displayMetrics.heightPixels)
+        val screen = visibleFrame()
+        val width = measureWidth(page, screen)
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
-        width = width.coerceAtMost(screen.width() - dp(16))
 
         // Measure against the real anchor room. At this point the popup has no
         // y yet, so using lastY here makes the first page height depend on 0.
         page.view.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val contentHeight = max(page.view.measuredHeight, dp(48))
@@ -192,10 +193,10 @@ internal class FlMenuPopup(
         // paddings in the PopupWindow height; omitting the bottom padding clips
         // the last row against the rounded border (especially on submenu pages).
         val surfacePadding = surface.paddingTop + surface.paddingBottom
-        val height = (contentHeight + surfacePadding).coerceAtMost(room.coerceAtLeast(dp(96)))
-        val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        var x = if (rtl) location[0] else location[0] + anchor.width - width - surface.paddingLeft
-        x = x.coerceIn(screen.left + dp(8), max(screen.left + dp(8), screen.right - width - dp(8)))
+        val viewportHeight = (screen.height() - dp(16)).coerceAtLeast(1)
+        val height = (contentHeight + surfacePadding)
+            .coerceAtMost(room.coerceAtLeast(dp(96)).coerceAtMost(viewportHeight))
+        val x = popupX(width, screen)
         val y: Int
         if (below >= height + dp(8) || below >= above) {
             y = min(location[1] + anchor.height + dp(2), screen.bottom - height - dp(8))
@@ -220,31 +221,35 @@ internal class FlMenuPopup(
         PopupEntrance.animate(surface, aboveAnchor, anchor)
     }
 
-    /** Width across EVERY page's rows so a page switch never resizes horizontally. */
-    private fun measureWidth(): Int {
-        val probe = LinearLayout(anchor.context)
-        var widest = 0
-        val pages = ArrayList<Pair<Menu, CharSequence?>>()
-        fun collect(level: Menu, title: CharSequence?) {
-            pages += level to title
-            for (i in 0 until level.size()) level.getItem(i).subMenu?.let {
-                collect(it, level.getItem(i).title)
-            }
-        }
-        collect(menu, null)
-        for ((m, title) in pages) {
-            val page = buildPage(m, title)
-            pager.addView(page.view, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            page.view.measure(
-                View.MeasureSpec.makeMeasureSpec((anchor.resources.displayMetrics.widthPixels - dp(16)),
-                    View.MeasureSpec.AT_MOST),
+    private fun visibleFrame() = Rect().also {
+        anchor.getWindowVisibleDisplayFrame(it)
+        if (it.width() <= 0 || it.height() <= 0) it.set(0, 0,
+            anchor.resources.displayMetrics.widthPixels, anchor.resources.displayMetrics.heightPixels)
+    }
+
+    private fun popupX(width: Int, screen: Rect): Int {
+        val location = IntArray(2)
+        anchor.getLocationOnScreen(location)
+        val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val alignLeft = if (navigation) !rtl else rtl
+        val desired = if (alignLeft) location[0] else location[0] + anchor.width - width
+        return CompactMenuGeometry.x(desired, screen.left, screen.right, width, dp(8))
+    }
+
+    /** Measure ONLY this page, without weights or MATCH_PARENT inflating the probe.
+     * Descendant titles cannot force a short root overflow menu to screen width.
+     */
+    private fun measureWidth(page: Page, screen: Rect): Int {
+        val rows = page.view.getChildAt(0) as ViewGroup
+        var natural = 0
+        for (i in 0 until rows.childCount) {
+            val row = rows.getChildAt(i)
+            row.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-            widest = max(widest, page.view.measuredWidth)
-            pager.removeView(page.view)
+            natural = max(natural, row.measuredWidth)
         }
-        probe.background = null
-        return widest.coerceAtLeast(dp(144))
+        return CompactMenuGeometry.width(natural, surface.paddingLeft + surface.paddingRight,
+            dp(144), dp(360), screen.width(), dp(8))
     }
 
     private fun pageHeight(page: Page, width: Int, screen: Rect): Int {
@@ -252,18 +257,18 @@ internal class FlMenuPopup(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val content = max(page.view.measuredHeight, dp(48))
-        val bottomRoom = screen.bottom - lastY - dp(8)
-        val topRoom = lastY - screen.top - dp(8)
-        val available = if (aboveAnchor) topRoom else bottomRoom
+        val available = if (aboveAnchor) lastY + height - screen.top - dp(8)
+            else screen.bottom - lastY - dp(8)
         return (content + surface.paddingTop + surface.paddingBottom)
-            .coerceAtMost(bottomRoom.coerceAtLeast(dp(96)))
+            .coerceAtMost(available.coerceAtLeast(1))
     }
 
     private fun setWindowSize(width: Int, height: Int) {
         val pad = surface.paddingTop + surface.paddingBottom
         val childParams = pager.layoutParams
-        if (childParams != null) childParams.height = height - pad
-        else pager.layoutParams = FrameLayout.LayoutParams(width, height - pad)
+        val contentHeight = (height - pad).coerceAtLeast(1)
+        if (childParams != null) childParams.height = contentHeight
+        else pager.layoutParams = FrameLayout.LayoutParams(width, contentHeight)
         pager.requestLayout()
         if (isShowing) update(lastX, lastY, width, height) else {
             this.width = width
@@ -290,9 +295,13 @@ internal class FlMenuPopup(
         if (!any) rows.addView(rowPlaceholder())
         val scroll = object : ScrollView(context) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK &&
-                    event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                    if (current?.title != null && current?.view === this) popPage() else dismissAnimated()
+                val closeDirection = if (layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                    KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+                if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE ||
+                    (navigation && event.keyCode == closeDirection)) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        if (current?.title != null && current?.view === this) popPage() else dismiss()
+                    }
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -342,10 +351,9 @@ internal class FlMenuPopup(
                 setTextColor(titleColor)
                 textSize = 15f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                maxLines = 1
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(10) })
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(10) })
             setOnClickListener { if (!transitioning && !exiting) popPage() }
         }
     }
@@ -360,6 +368,7 @@ internal class FlMenuPopup(
             minimumHeight = dp(44)
             setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
             isEnabled = item.isEnabled
+            isFocusable = item.isEnabled
             isSelected = item.isChecked
             contentDescription = item.title
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -378,13 +387,19 @@ internal class FlMenuPopup(
                 addState(intArrayOf(), round(Color.TRANSPARENT))
             }
 
-            item.icon?.constantState?.newDrawable()?.mutate()?.let {
-                DrawableCompat.setTint(it, if (item.isChecked) accentColor else titleColor)
-                addView(ImageView(context).apply {
-                    setImageDrawable(it)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+            fun addIcon() {
+                item.icon?.let { original ->
+                    val drawable = original.constantState?.newDrawable()?.mutate() ?: original.mutate()
+                    DrawableCompat.setTint(drawable, if (item.isChecked) accentColor else titleColor)
+                    addView(ImageView(context).apply {
+                        setImageDrawable(drawable)
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                        if (navigation) marginStart = dp(12) else marginEnd = dp(12)
+                    })
+                }
             }
+            if (!navigation) addIcon()
 
             val color = when {
                 !item.isEnabled -> hintColor
@@ -395,9 +410,11 @@ internal class FlMenuPopup(
                 text = item.title
                 setTextColor(color)
                 textSize = 15f
-                maxLines = 1
+                // Wrap only when the safe maximum is reached; never ellipsize Chinese labels.
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (navigation) addIcon()
 
             if (hasChildren) addView(TextView(context).apply {
                 text = "▶"
@@ -452,14 +469,18 @@ internal class FlMenuPopup(
         if (transitioning) return
         transitioning = true
         current = next
-        val width = surfaceWidth().coerceAtLeast(dp(144))
+        val startWidth = surfaceWidth()
         val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val direction = if (rtl) -1f else 1f
-        val screen = Rect().also(anchor::getWindowVisibleDisplayFrame)
-        if (screen.width() <= 0 || screen.height() <= 0) screen.set(0, 0,
-            anchor.resources.displayMetrics.widthPixels, anchor.resources.displayMetrics.heightPixels)
-        val targetHeight = pageHeight(next, width - surface.paddingLeft - surface.paddingRight, screen)
+        val screen = visibleFrame()
+        val width = measureWidth(next, screen)
+        val targetHeight = pageHeight(next, (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), screen)
         val startHeight = height
+        val startX = lastX
+        val targetX = popupX(width, screen)
+        val startY = lastY
+        val targetY = if (aboveAnchor) (startY + startHeight - targetHeight)
+            .coerceAtLeast(screen.top + dp(8)) else startY
         next.view.setBackgroundColor(surfaceColor)
         val params = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT)
@@ -479,7 +500,11 @@ internal class FlMenuPopup(
                 if (forward) next.view.translationX = direction * width * (1f - f)
                 else from.view.translationX = direction * width * f
                 val h = (startHeight + (targetHeight - startHeight) * f).toInt()
-                if (h != height) setWindowSize(width, h)
+                val w = (startWidth + (width - startWidth) * f).toInt()
+                lastX = CompactMenuGeometry.x((startX + (targetX - startX) * f).toInt(),
+                    screen.left, screen.right, w, dp(8))
+                lastY = (startY + (targetY - startY) * f).toInt()
+                setWindowSize(w, h)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {

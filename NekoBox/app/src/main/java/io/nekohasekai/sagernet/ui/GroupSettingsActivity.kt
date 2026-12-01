@@ -9,7 +9,6 @@ import android.os.Parcelable
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -133,6 +132,18 @@ class GroupSettingsActivity(
         rootKey: String?,
     ) {
         addPreferencesFromResource(R.xml.group_preferences)
+        preferenceScreen.addPreference(Preference(this@GroupSettingsActivity).apply {
+            setTitle(R.string.group_hosts_entry)
+            isPersistent = false
+            setOnPreferenceClickListener {
+                if (DataStore.editingId <= 0L) {
+                    Toast.makeText(this@GroupSettingsActivity, R.string.subscription_config_save_group_first, Toast.LENGTH_SHORT).show()
+                } else {
+                    PrivateDnsDialogHelper.showHostsManagerForGroup(this@GroupSettingsActivity, DataStore.editingId)
+                }
+                true
+            }
+        })
 
         frontProxyPreference = findPreference(Key.GROUP_FRONT_PROXY)!!
         frontProxyPreference.apply {
@@ -210,13 +221,6 @@ class GroupSettingsActivity(
             editText.minLines = 3
             editText.maxLines = 8
             editText.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            // Protect credential-bearing DoH URLs against screenshots/recents thumbnails.
-            editText.post {
-                val dialogFragment = supportFragmentManager.findFragmentByTag(
-                    "androidx.preference.PreferenceFragment.DIALOG"
-                ) as? androidx.fragment.app.DialogFragment
-                dialogFragment?.dialog?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
         }
         findPreference<EditTextPreference>(Key.SUBSCRIPTION_NODE_DNS)?.setOnPreferenceChangeListener { _, newValue ->
             // 多端点容错：每行一个端点，第一行为主端点，其余为镜像。任一行非法即拒绝保存。
@@ -443,7 +447,6 @@ class GroupSettingsActivity(
                 paragraph(if (label == null) getText(reason) else getString(R.string.group_dns_candidates_unavailable, label, getText(reason)))
             }
         }
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (selected.isNotEmpty() && DataStore.subscriptionLink == link && DataStore.groupType == GroupType.SUBSCRIPTION) {

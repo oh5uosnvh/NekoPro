@@ -8,6 +8,7 @@ import moe.matsuri.nb4a.SingBoxOptions.DNSServerOptions
 internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
     private class Resolver(
         val addresses: List<String>,
+        val hosts: Map<String, List<String>>,
         val servers: List<DNSServerOptions>,
         val tag: String,
     )
@@ -43,7 +44,10 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
         addresses: List<String>,
         nodeAddress: String?,
         forExport: Boolean = false,
+        hosts: Map<String, List<String>> = emptyMap(),
     ): String {
+        val effectiveHosts = if (forExport) emptyMap() else hosts
+        if (forExport && addresses.isEmpty()) return "dns-direct"
         val resolver = resolvers.getOrPut(groupId) {
             val tag = "dns-group-$groupId"
             val endpoints = ArrayList<DNSServerOptions>()
@@ -60,8 +64,26 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
                 validAddresses.add(address)
                 endpoints.add(endpoint)
             }
-            require(endpoints.isNotEmpty()) { "no valid group DNS endpoint" }
+            require(endpoints.isNotEmpty() || effectiveHosts.isNotEmpty()) { "no valid group DNS endpoint" }
             val emittedServers = when {
+                effectiveHosts.isNotEmpty() -> {
+                    val upstreamTag = "$tag-upstream"
+                    val upstreams = when (endpoints.size) {
+                        0 -> emptyList()
+                        1 -> listOf(endpoints.first().apply { this.tag = upstreamTag })
+                        else -> endpoints + DNSServerOptions().apply {
+                            type = "fallback"
+                            this.tag = upstreamTag
+                            servers = endpoints.map { it.tag }
+                        }
+                    }
+                    upstreams + DNSServerOptions().apply {
+                        type = "neko-policy"
+                        this.tag = tag
+                        _hack_config_map["fallback"] = listOf(if (endpoints.isEmpty()) "dns-direct" else upstreamTag)
+                        _hack_config_map["hosts"] = effectiveHosts
+                    }
+                }
                 endpoints.size == 1 || forExport -> {
                     // Upstream sing-box 1.14 does not implement NekoPro's `type: "fallback"` transport;
                     // exported configs keep only the primary standard endpoint under the group tag.
@@ -75,7 +97,7 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
                     }
                 }
             }
-            Resolver(validAddresses.toList(), emittedServers, tag)
+            Resolver(validAddresses.toList(), effectiveHosts, emittedServers, tag)
         }
         val host = nodeAddress?.trim()?.trimEnd('.')?.lowercase().orEmpty()
         if (host.isNotEmpty() && !SingBoxDnsServerParser.isIpLiteral(host)) {
@@ -96,7 +118,7 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
             val tag = if (domain in defaultDomains) {
                 null
             } else {
-                val choices = groups.map(resolvers::getValue).distinctBy { it.addresses }
+                val choices = groups.map(resolvers::getValue).distinctBy { it.addresses to it.hosts }
                 choices.singleOrNull()?.tag
             }
             domainsByTag.getOrPut(tag) { mutableListOf() }.add(domain)

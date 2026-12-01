@@ -10,6 +10,12 @@ import moe.matsuri.nb4a.SingBoxOptionsUtil
 /** Platform inputs only. Tests still execute the complete production ConfigBuilder and merges. */
 interface ConfigBuildEnvironment {
     fun group(id: Long): ProxyGroup? = SagerDatabase.groupDao.getById(id)
+    fun groupHosts(group: ProxyGroup): Map<String, List<String>> =
+        io.nekohasekai.sagernet.group.GroupHostMapping.effective(group) {
+            if (group.type == io.nekohasekai.sagernet.GroupType.SUBSCRIPTION)
+                io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.content.orEmpty()
+            else ""
+        }
     fun profiles(ids: List<Long>): List<ProxyEntity> = SagerDatabase.proxyDao.getEntities(ids)
     fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
     fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)

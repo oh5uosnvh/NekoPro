@@ -226,7 +226,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         override fun onStart(owner: androidx.lifecycle.LifecycleOwner) { resumeActiveLatencyTest() }
     }
 
-    val alwaysShowAddress by lazy { DataStore.alwaysShowAddress }
+    val alwaysShowAddress: Boolean get() = DataStore.alwaysShowAddress
 
     fun getCurrentGroupFragment(): GroupFragment? {
         return try {
@@ -261,6 +261,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        DataStore.migrateTopologyAddressSplit()
         // WHY: Pre-rc3 builds could have legacy unverified exitIp strings in SQLite; scrub once
         // so every persisted exitIp/exitProvider is guaranteed to come from strict proxy probing.
         if (!DataStore.ipExitStrictMigrationDone) {
@@ -288,7 +289,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             toolbar.menu.clear()
             toolbar.inflateMenu(R.menu.add_profile_menu)
             toolbar.setOnMenuItemClickListener(this)
-            updatePrivacyMaskMenuItem()
+            updateDisplayMenuItems()
             topBar.attach(toolbar, object : TopBarController.Callbacks {
                 override fun onOpenDrawer() {
                     (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
@@ -329,14 +330,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         }.also { it.attach() }
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
+        DataStore.configurationStore.registerChangeListener(this)
     }
 
     internal fun prepareConfigurationMenu(menu: Menu) {
         getCurrentGroupFragment()?.checkOrderMenu()
         LatencyTestMenuPolicy.apply(menu, DataStore.runningTest || pendingLatencyRequest != null)
-        menu.findItem(R.id.action_route_rule)?.isChecked = DataStore.routeMode == 0
-        menu.findItem(R.id.action_route_global)?.isChecked = DataStore.routeMode == 1
-        updatePrivacyMaskMenuItem()
+        updateDisplayMenuItems()
     }
 
     /** The ⊙ jump already completed the first leg of the title's two-step cycle. */
@@ -426,8 +426,11 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         runOnMainDispatcher {
+            if (key == Key.ALWAYS_SHOW_ADDRESS || key == Key.HIDE_TOPOLOGY_INFORMATION) {
+                if (view != null) refreshCardDisplay()
+            }
             // editingGroup
-            if (key == Key.PROFILE_GROUP) {
+            if (store === DataStore.profileCacheStore && key == Key.PROFILE_GROUP) {
                 val targetId = DataStore.editingGroup
                 if (targetId > 0 && targetId != DataStore.selectedGroup) {
                     DataStore.selectedGroup = targetId
@@ -470,6 +473,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupActions.close()
         if (::groupPager.isInitialized) groupPager.unregisterOnPageChangeCallback(updateSelectedCallback)
         DataStore.profileCacheStore.unregisterChangeListener(this)
+        DataStore.configurationStore.unregisterChangeListener(this)
         if (::adapter.isInitialized) {
             GroupManager.removeListener(adapter)
             ProfileManager.removeListener(adapter)
@@ -481,6 +485,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         activity?.lifecycle?.removeObserver(hostLifecycleObserver)
         cancelAllTests()
         DataStore.profileCacheStore.unregisterChangeListener(this)
+        DataStore.configurationStore.unregisterChangeListener(this)
 
         if (::adapter.isInitialized) {
             GroupManager.removeListener(adapter)
@@ -497,57 +502,23 @@ class ConfigurationFragment @JvmOverloads constructor(
             lastHideNodeAddress = currentHidden
             adapter.groupFragments.values.forEach { it.adapter?.notifyDataSetChanged() }
         }
-        updatePrivacyMaskMenuItem()
+        updateDisplayMenuItems()
 
         activeTestHandle?.restoreIfHidden()
         resumeActiveLatencyTest()
     }
 
-    /**
-     * Synchronizes the top-right toolbar Eye / Eye-Off icon and active tint with [DataStore.hideNodeAddress].
-     */
-    private fun updatePrivacyMaskMenuItem() {
+    private fun updateDisplayMenuItems() {
         if (select || !isAdded) return
-        val item = toolbar.menu?.findItem(R.id.action_toggle_privacy_mask) ?: return
-        val isHidden = DataStore.hideNodeAddress
-        val ctx = context ?: return
-        val iconRes = if (isHidden) {
-            R.drawable.ic_baseline_visibility_off_24
-        } else {
-            R.drawable.ic_baseline_visibility_24
-        }
-        val drawable = androidx.core.content.ContextCompat.getDrawable(ctx, iconRes)?.mutate()
-        if (drawable != null) {
-            val tintColor = if (isHidden) {
-                ctx.getColorAttr(R.attr.selectedColorPrimary)
-            } else {
-                ctx.getColour(R.color.surge_text_primary)
-            }
-            androidx.core.graphics.drawable.DrawableCompat.setTint(drawable, tintColor)
-            item.icon = drawable
-        } else {
-            item.setIcon(iconRes)
-        }
-        item.setTitle(
-            if (isHidden) R.string.privacy_mask_restore_addresses
-            else R.string.hide_node_address
-        )
+        toolbar.menu.findItem(R.id.action_hide_topology_information)?.isChecked = DataStore.hideTopologyInformation
+        toolbar.menu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
     }
 
-    private fun toggleScreenshotPrivacyMask() {
-        val nextHidden = !DataStore.hideNodeAddress
-        DataStore.hideNodeAddress = nextHidden
-        lastHideNodeAddress = nextHidden
-        updatePrivacyMaskMenuItem()
+    private fun refreshCardDisplay() {
+        updateDisplayMenuItems()
         if (::adapter.isInitialized) {
             adapter.groupFragments.values.forEach { it.adapter?.notifyDataSetChanged() }
         }
-
-        if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText)
-        snackbar(
-            if (nextHidden) R.string.privacy_mask_enabled_toast
-            else R.string.privacy_mask_disabled_toast
-        ).show()
     }
 
     private fun onSearchQueryChanged(query: String) {
@@ -745,12 +716,16 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_toggle_privacy_mask -> {
-                toggleScreenshotPrivacyMask()
+            R.id.action_hide_topology_information -> {
+                DataStore.hideTopologyInformation = !DataStore.hideTopologyInformation
+                item.isChecked = DataStore.hideTopologyInformation
+                refreshCardDisplay()
             }
-
-            R.id.action_route_rule -> (activity as? MainActivity)?.switchRouteMode(0)
-            R.id.action_route_global -> (activity as? MainActivity)?.switchRouteMode(1)
+            R.id.action_always_show_address -> {
+                DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
+                item.isChecked = DataStore.alwaysShowAddress
+                refreshCardDisplay()
+            }
             R.id.action_new_group -> startActivity(Intent(context, GroupSettingsActivity::class.java))
             R.id.action_add_xhttp -> startActivity(Intent(requireContext(),
                 moe.matsuri.nb4a.proxy.xhttp.XhttpSettingsActivity::class.java))
@@ -883,7 +858,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_group_private_dns -> {
-                openDohManagerFromMainMenu()
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.compact_doh_hosts)
+                    .setItems(arrayOf(getString(R.string.compact_doh), getString(R.string.compact_hosts))) { _, which ->
+                        PrivateDnsDialogHelper.showForCurrentGroup(this, hosts = which == 1)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
             }
 
             R.id.action_edit_subscription_config -> {
@@ -1330,7 +1311,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     /**
      * Builds a Surge-styled two-line `CharSequence` rendering both Entry IP + ISP (`入口`)
      * and verified Exit IP + ISP (`出口`) with semantic badge colors.
-     * Screenshot privacy suppresses the entire panel, including country/ASN and mode labels.
+     * The independent topology setting suppresses the entire inline panel, including metadata.
      *
      * @param ctx Android context used to resolve Surge theme colors and localized badge strings.
      * @param entity Proxy profile entity whose persisted/literal Entry and Exit metadata is read.
@@ -1458,7 +1439,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         a.id == b.id && a.frontProxy == b.frontProxy && a.landingProxy == b.landingProxy &&
             a.effectiveNodeDnsList() == b.effectiveNodeDnsList()
 
-    // Probe completion only updates caches and rebinds; it never changes the eye/privacy setting.
+    // Probe completion only updates caches and rebinds; it never changes hideTopologyInformation.
 
     private fun applyTopologyOutcomeOnMain(id: Long, outcome: IpCardProbeOutcome?) {
         if (!::adapter.isInitialized) return
@@ -1479,7 +1460,36 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
+    private fun hasTestedTopologyCache(entity: ProxyEntity): Boolean = TopologyDisplayPolicy.hasTestedCache(
+        entity.ipInfoUpdatedAt,
+        supportsCardEntry(entity) && IpInfoStore.isUsableEntryIp(entity.entryIp),
+        entity.entryProvider,
+        IpInfoStore.isUsableEntryIp(entity.exitIp),
+    )
+
+    /** Explicit inspection of a tested cache is local-only, even while inline details are hidden. */
     private fun confirmNodeIpInfo(id: Long) {
+        if (!isResumed || ipInfoDialog?.isShowing == true) return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val cached = withContext(Dispatchers.IO) { SagerDatabase.proxyDao.getById(id) } ?: return@launch
+            if (!isResumed || ipInfoDialog?.isShowing == true) return@launch
+            if (!hasTestedTopologyCache(cached)) {
+                confirmNodeIpProbe(id)
+                return@launch
+            }
+            ipInfoDialog = MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.compact_card_topology)
+                .setMessage(formatIpInfoSpannable(requireContext(), cached, hide = false))
+                .setPositiveButton(android.R.string.ok, null)
+                .setNeutralButton(R.string.compact_topology_retest) { _, _ ->
+                    ipInfoDialog = null
+                    confirmNodeIpProbe(id)
+                }
+                .show()
+        }
+    }
+
+    private fun confirmNodeIpProbe(id: Long) {
         if (!isResumed || ipInfoDialog?.isShowing == true) return
         if (ipInfoJob?.isActive == true) {
             snackbar(R.string.card_ip_probe_busy).show()
@@ -1666,7 +1676,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val hideInLogs = DataStore.hideNodeAddress
-        if (resolvedEntry == null && exitOwner == null) {
+        if (exitOwner == null && (resolvedEntry == null || entryOwnerLabel.isBlank())) {
             runCatching {
                 val safeTitle = if (hideInLogs) "#$id" else profile.displayName()
                 libcore.Libcore.nekoLogPrintln("WARN [topology] $safeTitle: no entry or exit resolved")
@@ -3420,11 +3430,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             val cardView = view as? com.google.android.material.card.MaterialCardView
             val profileName: TextView = view.findViewById(R.id.profile_name)
             val profileType: TextView = view.findViewById(R.id.profile_type)
-            val profileAddress: TextView = view.findViewById(R.id.profile_address)
+            val profileAddress: io.nekohasekai.sagernet.widget.ServerPortTextView = view.findViewById(R.id.profile_address)
             val profileStatus: TextView = view.findViewById(R.id.profile_status)
             val profileIpInfo: TextView = view.findViewById(R.id.profile_ip_info)
             val profileIpProbe: TextView = view.findViewById(R.id.profile_ip_probe)
             val profileSpeedTest: TextView = view.findViewById(R.id.profile_speed_test)
+            val profileSpeedResult: TextView = view.findViewById(R.id.profile_speed_result)
             val profileActionDivider: View = view.findViewById(R.id.profile_action_divider)
             val profileActionRow: View = view.findViewById(R.id.profile_action_row)
 
@@ -3438,7 +3449,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             private fun speedTestResultText(proxyEntity: ProxyEntity): String? {
                 val outcome = SpeedTestOutcome(
-                    mode = proxyEntity.speedTestMode,
+                    mode = if (proxyEntity.speedTestMode == "both") "download_upload" else proxyEntity.speedTestMode,
                     downloadBitsPerSecond = proxyEntity.speedTestDownloadBitsPerSecond,
                     uploadBitsPerSecond = proxyEntity.speedTestUploadBitsPerSecond,
                 )
@@ -3501,12 +3512,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                     // 测速改为下方显式按钮；长按不再触发，避免与入口查询/滑动冲突。
                 }
 
-                val bean = proxyEntity.requireBean()
-                val hideAddress = DataStore.hideNodeAddress
-                val host = bean.serverAddress.orEmpty()
-                profileName.text = AddressRedactor.cardTitle(proxyEntity.displayName(), bean.name, host,
-                    getString(R.string.card_hidden_title), hideAddress)
-                profileType.text = proxyEntity.displayType()
+                profileName.text = proxyEntity.displayName()
+                val fullProtocol = proxyEntity.displayType()
+                profileType.text = io.nekohasekai.sagernet.widget.TwoColumnProtocolLabel.display(fullProtocol, isDualColumn)
+                profileType.contentDescription = fullProtocol
                 profileType.setTextColor(requireContext().getProtocolColor(proxyEntity.type))
 
                 var rx = proxyEntity.rx
@@ -3527,33 +3536,40 @@ class ConfigurationFragment @JvmOverloads constructor(
                     )
                 }
 
-                val rawAddress = proxyEntity.displayAddress()
-                val address = when {
-                    bean.name.isNullOrBlank() || !pf.alwaysShowAddress || isDualColumn -> ""
-                    hideAddress -> AddressRedactor.redactAddress(rawAddress)
-                    showTraffic && rawAddress.length >= 30 -> rawAddress.take(27) + "..."
-                    else -> rawAddress
-                }
-                profileAddress.text = address
+                val address = if (pf.alwaysShowAddress) proxyEntity.displayAddress() else ""
+                profileAddress.setEndpoint(address)
                 (trafficText.parent as View).isGone = (!showTraffic || proxyEntity.status <= 0) && address.isBlank()
 
                 val canProbeIp = !select && pf.supportsCardIpProbe(proxyEntity)
-                val ipInfoText = pf.formatIpInfoSpannable(view.context, proxyEntity, hideAddress)
+                val inlineTopology = TopologyDisplayPolicy.showInline(DataStore.hideTopologyInformation, isDualColumn)
+                val ipInfoText = pf.formatIpInfoSpannable(view.context, proxyEntity, hide = !inlineTopology)
                 profileIpInfo.text = ipInfoText ?: ""
                 profileIpInfo.isVisible = !ipInfoText.isNullOrBlank()
                 profileIpInfo.setOnClickListener(if (canProbeIp && profileIpInfo.isVisible) View.OnClickListener {
                     pf.confirmNodeIpInfo(proxyEntity.id)
                 } else null)
 
-                profileSpeedTest.isVisible = !select
-                profileSpeedTest.setOnClickListener(if (select) null else View.OnClickListener {
+                profileSpeedTest.isVisible = !select && !isDualColumn
+                profileSpeedTest.setOnClickListener(if (select || isDualColumn) null else View.OnClickListener {
                     pf.speedTest(proxyEntity)
                 })
                 profileIpProbe.isVisible = canProbeIp
                 val isProbingThis = pf.probingProxyId == proxyEntity.id
+                val tested = TopologyDisplayPolicy.testedButton(pf.hasTestedTopologyCache(proxyEntity), isProbingThis)
                 profileIpProbe.text = getString(
-                    if (isProbingThis) R.string.card_ip_probe_probing else R.string.card_ip_probe_short
+                    if (isProbingThis) R.string.card_ip_probe_probing else R.string.compact_card_topology
                 )
+                profileIpProbe.setTextColor(requireContext().getColour(
+                    if (tested) R.color.surge_green else R.color.surge_text_primary
+                ))
+                profileIpProbe.contentDescription = getString(
+                    if (tested) R.string.compact_topology_tested
+                    else if (isProbingThis) R.string.card_ip_probe_probing
+                    else R.string.compact_card_topology
+                )
+                (profileIpProbe.layoutParams as ViewGroup.MarginLayoutParams).apply {
+                    marginStart = if (isDualColumn) 0 else dp2px(8)
+                }.also { profileIpProbe.layoutParams = it }
                 profileIpProbe.setOnClickListener(if (canProbeIp) View.OnClickListener {
                     pf.confirmNodeIpInfo(proxyEntity.id)
                 } else null)
@@ -3562,13 +3578,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileActionDivider.isVisible = showActionRow
                 profileActionRow.isVisible = showActionRow
 
-                val stText = speedTestResultText(proxyEntity)
+                val stText = if (!select && !isDualColumn) speedTestResultText(proxyEntity) else null
+                profileSpeedResult.text = stText.orEmpty()
+                profileSpeedResult.isVisible = stText != null
 
                 if (proxyEntity.status <= 0) {
-                    if (stText != null) {
-                        profileStatus.text = stText
-                        profileStatus.setTextColor(requireContext().getColour(R.color.surge_text_secondary))
-                    } else if (showTraffic) {
+                    if (showTraffic) {
                         profileStatus.text = trafficText.text
                         profileStatus.setTextColor(requireContext().getColour(R.color.surge_text_secondary))
                         trafficText.text = ""
@@ -3577,7 +3592,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                 } else if (proxyEntity.status == 1) {
                     val pingText = getString(R.string.available, proxyEntity.ping)
-                    profileStatus.text = if (stText != null) "$pingText\n$stText" else pingText
+                    profileStatus.text = pingText
                     val latencyColorRes = when {
                         proxyEntity.ping <= 150 -> R.color.surge_green
                         proxyEntity.ping <= 350 -> R.color.surge_amber
@@ -3593,7 +3608,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                         rawError.contains("lookup ", ignoreCase = true) ||
                         rawError.contains("no such host", ignoreCase = true)
                     val baseErr = when {
-                        hideAddress -> getString(R.string.unavailable)
                         isDnsError -> getString(R.string.error_dns_lookup_failed)
                         proxyEntity.status == 2 && sanitizedErr.isNotBlank() && sanitizedErr.length <= 42 -> sanitizedErr
                         else -> {
@@ -3605,9 +3619,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                             }
                         }
                     }
-                    profileStatus.text = if (stText != null) "$baseErr\n$stText" else baseErr
+                    profileStatus.text = baseErr
                     profileStatus.setOnClickListener(
-                        if (hideAddress || rawError.isBlank()) {
+                        if (rawError.isBlank()) {
                             null
                         } else {
                             View.OnClickListener {
