@@ -185,11 +185,16 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
 
         // 子视图只是从父容器摘掉，layoutParams 还在，可以直接加回去
         bar.removeAllViews()
-        bar.addView(cancel)
-        bar.addView(clear)
-        spacer?.let { bar.addView(it) }
-        bar.addView(copy)
-        bar.addView(save)
+        bar.setPadding(0, bar.paddingTop, 0, bar.paddingBottom)
+        for (button in listOf(cancel, clear, copy, save)) {
+            button.minWidth = 0
+            button.minimumWidth = 0
+            button.setPadding(0, button.paddingTop, 0, button.paddingBottom)
+            button.setAllCaps(false)
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                button, 10, 14, 1, TypedValue.COMPLEX_UNIT_SP)
+            bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
     }
 
     /** 复制成一个和「保存」外观一致的按钮，免得摆在一起风格不一致 */

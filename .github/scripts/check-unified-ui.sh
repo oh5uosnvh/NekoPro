@@ -49,5 +49,9 @@ tap_text 'WebDAV settings'
 wait_for_view text 'Server URL' >/dev/null
 capture_unified webdav-settings
 tap_text 'Server URL'
+wait_for_view resource-id android:id/edit >/dev/null
+wait_for_view text 'Clear' >/dev/null
+wait_for_view text 'Copy' >/dev/null
+wait_for_view text 'Save' >/dev/null
 capture_unified webdav-server-editor
 printf 'Unified route actions, drag editor and WebDAV settings opened on Android.\n'

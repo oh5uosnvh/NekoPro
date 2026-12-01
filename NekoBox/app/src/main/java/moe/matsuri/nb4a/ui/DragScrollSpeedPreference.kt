@@ -40,7 +40,9 @@ class DragScrollSpeedPreference @JvmOverloads constructor(context: Context, attr
             val cancel = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)
             val bar = save.parent as android.view.ViewGroup
             bar.removeAllViews()
-            fun action(label: Int, click: () -> Unit) = android.widget.Button(context).apply {
+            fun action(label: Int, click: () -> Unit) = com.google.android.material.button.MaterialButton(
+                context, null, com.google.android.material.R.attr.buttonBarPositiveButtonStyle
+            ).apply {
                 setText(label)
                 minWidth = 0
                 minimumWidth = 0
@@ -51,7 +53,14 @@ class DragScrollSpeedPreference @JvmOverloads constructor(context: Context, attr
             val copy = action(R.string.action_copy) {
                 io.nekohasekai.sagernet.SagerNet.trySetPrimaryClip(input.text.toString())
             }
+            bar.setPadding(0, bar.paddingTop, 0, bar.paddingBottom)
             for (button in listOf(cancel, clear, copy, save)) {
+                button.minWidth = 0
+                button.minimumWidth = 0
+                button.setPadding(0, button.paddingTop, 0, button.paddingBottom)
+                button.setAllCaps(false)
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    button, 10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 bar.addView(button, android.widget.LinearLayout.LayoutParams(0,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }

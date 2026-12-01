@@ -59,7 +59,7 @@ object SurgePreferenceStyler {
 
     private class SurgeGroupedPreferenceDecoration(context: Context) : RecyclerView.ItemDecoration() {
 
-        private val cornerRadius = dp(context, 14f)
+        private val cornerRadius = context.resources.getDimension(R.dimen.ui_unified_card_radius)
         private val strokeWidth = dp(context, 1f)
         private val dividerHeight = dp(context, 1f).coerceAtLeast(1f)
         private val dividerInset = dp(context, 16f)
