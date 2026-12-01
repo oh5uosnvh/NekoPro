@@ -13,7 +13,6 @@
     <string name="card_ip_probe_failed">拓扑检测失败，请检查节点连通性或网络。</string>
     <string name="card_ip_probe_entry_only">已识别入口拓扑，该节点出口暂不可达。</string>
     <string name="card_ip_probe_complete">节点拓扑已更新。</string>
-    <string name="card_speed_test">速度</string>
     <string name="card_ip_probe_short">拓扑</string>
     <string name="card_ip_probe_probing">测拓扑中…</string>
     <string name="card_ip_tap_isp_hint">点击测拓扑（识别服务商与出口）</string>

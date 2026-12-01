@@ -17,7 +17,7 @@ import kotlinx.coroutines.asExecutor
 
 @Database(
     entities = [ProxyGroup::class, ProxyEntity::class, RuleEntity::class],
-    version = 14,
+    version = 15,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -98,11 +98,23 @@ abstract class SagerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Some older forks already have the historical nullable SSR BLOB column.
+                val hasSsrColumn = database.query("PRAGMA table_info(`proxy_entities`)").use { cursor ->
+                    val name = cursor.getColumnIndexOrThrow("name")
+                    generateSequence { if (cursor.moveToNext()) cursor.getString(name) else null }
+                        .any { it.equals("ssrBean", ignoreCase = true) }
+                }
+                if (!hasSsrColumn) database.execSQL("ALTER TABLE `proxy_entities` ADD COLUMN `ssrBean` BLOB")
+            }
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()

@@ -22,7 +22,7 @@ for entity in v13['entities']:
     db.execute('INSERT INTO '+entity['tableName']+' ('+cols+') VALUES ('+','.join('?' for _ in values)+')',values)
 old={e['tableName']:db.execute('SELECT * FROM '+e['tableName']).fetchall() for e in v13['entities']}
 source=(app/'src/main/java/io/nekohasekai/sagernet/database/SagerDatabase.kt').read_text()
-block=source.split('val MIGRATION_13_14')[1].split('val instance by lazy')[0]
+block=source.split('val MIGRATION_13_14')[1].split('val MIGRATION_14_15')[0]
 commands=re.findall(r'database.execSQL\("([^"\n]+)"\)',block)
 assert len(commands)==6
 for command in commands: db.execute(command)

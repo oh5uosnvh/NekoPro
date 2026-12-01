@@ -33,7 +33,7 @@ const (
 // (preferring explicit "proxy" tag, falling back to Default() only for custom
 // full-config profiles without a "proxy" tag), unwraps adapter.OutboundGroup
 // chains iteratively with cycle detection, and rejects direct/block/dns leaves
-// so node exit probes and speed tests never leak onto the physical network.
+// so node exit probes never leak onto the physical network.
 //
 // Parameters:
 //   - instance: Running sing-box instance to inspect.

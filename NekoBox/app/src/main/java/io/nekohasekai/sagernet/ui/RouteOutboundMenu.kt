@@ -16,7 +16,7 @@ internal object RouteOutboundMenu {
         -1L -> R.color.route_unified_direct
         -2L -> R.color.route_unified_block
         0L -> R.color.route_unified_proxy
-        else -> R.color.route_unified_profile
+        else -> R.color.pre26_route_profile_text
     }
 
     fun show(anchor: View, outbound: Long, onChoice: (Int) -> Unit): PopupWindow {

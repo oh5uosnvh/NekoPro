@@ -9,6 +9,7 @@ import io.nekohasekai.sagernet.fmt.hysteria.parseHysteria2
 import io.nekohasekai.sagernet.fmt.naive.parseNaive
 import io.nekohasekai.sagernet.fmt.parseUniversal
 import io.nekohasekai.sagernet.fmt.shadowsocks.parseShadowsocks
+import io.nekohasekai.sagernet.fmt.shadowsocksr.parseShadowsocksR
 import io.nekohasekai.sagernet.fmt.socks.parseSOCKS
 import io.nekohasekai.sagernet.fmt.trojan.parseTrojan
 import io.nekohasekai.sagernet.fmt.tuic.parseTuic
@@ -208,6 +209,11 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
                 entities.add(parseTrojanGo(this))
             }.onFailure {
                 Logs.w(it)
+            }
+        } else if (lower.startsWith("ssr://")) {
+            runCatching { parseShadowsocksR(this) }.onSuccess { entities.add(it) }.onFailure {
+                if (forSubscription) throw it
+                Logs.w("Invalid ShadowsocksR link")
             }
         } else if (lower.startsWith("ss://")) {
             Logs.d("Try parse shadowsocks link")

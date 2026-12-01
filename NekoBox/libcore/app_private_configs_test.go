@@ -70,7 +70,7 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 			if len(opts.Outbounds) == 0 {
 				t.Fatal("fixture has no outbounds")
 			}
-			// URL/speed tests dial an outbound directly and intentionally have no listener.
+			// URL latency tests dial an outbound directly and intentionally have no listener.
 			// Connection/export fixtures must retain the actual Android TUN schema.
 			if !strings.HasSuffix(entry.Name(), "-test.json") {
 				hasTUN := false

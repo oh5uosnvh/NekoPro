@@ -6,9 +6,6 @@
     <string name="native_test_all">测试全部</string>
     <string name="native_test_failed">重测失败</string>
     <string name="native_test_untested">测试未测</string>
-    <string name="native_speed_topology">速度与拓扑</string>
-    <string name="native_test_speed">测试速度</string>
-    <string name="native_test_topology">测试拓扑</string>
     <string name="native_test_empty">没有可测试的节点</string>
     <string name="native_no_failed">没有失败的节点</string>
     <string name="native_no_untested">没有未测试的节点</string>

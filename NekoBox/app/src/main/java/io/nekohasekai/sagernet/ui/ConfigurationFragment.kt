@@ -20,6 +20,7 @@ import io.nekohasekai.sagernet.widget.QuickLongPress
 import io.nekohasekai.sagernet.widget.AnimatedPopupWindow
 import android.view.MenuItem
 import android.view.View
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,6 +32,7 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.net.toUri
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.core.view.size
 import androidx.fragment.app.Fragment
 import androidx.preference.PreferenceDataStore
@@ -71,7 +73,6 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
 import io.nekohasekai.sagernet.ktx.alert
 import io.nekohasekai.sagernet.ktx.app
-import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColorAttr
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.ktx.isIpAddress
@@ -93,21 +94,18 @@ import io.nekohasekai.sagernet.ui.profile.MieruSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.NaiveSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.SSHSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.ShadowsocksSettingsActivity
+import io.nekohasekai.sagernet.ui.profile.ShadowsocksRSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.SocksSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TrojanGoSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TrojanSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TuicSettingsActivity
 import androidx.appcompat.app.AlertDialog
-import io.nekohasekai.sagernet.SpeedTestDirection
-import io.nekohasekai.sagernet.SpeedTestOutcome
-import io.nekohasekai.sagernet.bg.proto.AndroidSpeedTestSession
-import io.nekohasekai.sagernet.bg.proto.SpeedTestQueueRunner
-import io.nekohasekai.sagernet.bg.proto.SpeedTestSnapshot
-import io.nekohasekai.sagernet.bg.proto.completedSpeedTestCount
 import io.nekohasekai.sagernet.ui.profile.JuicitySettingsActivity
 import io.nekohasekai.sagernet.ui.profile.VMessSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.WireGuardSettingsActivity
 import io.nekohasekai.sagernet.widget.QRCodeDialog
+import io.nekohasekai.sagernet.widget.EndpointTextView
+import io.nekohasekai.sagernet.widget.ProfileNameTextView
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -122,7 +120,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.Protocols
-import moe.matsuri.nb4a.Protocols.getProtocolColor
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSSettingsActivity
 import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSSettingsActivity
@@ -597,11 +594,6 @@ class ConfigurationFragment @JvmOverloads constructor(
         } else resumeActiveLatencyTest()
     }
 
-    /**
-     * Hook invoked on live foreground speed ticks from [MainActivity.cbSpeedUpdate].
-     */
-    fun onLiveSpeedSample(@Suppress("UNUSED_PARAMETER") stats: io.nekohasekai.sagernet.aidl.SpeedDisplayData) = Unit
-
     override fun onKeyDown(ketCode: Int, event: KeyEvent): Boolean {
         val fragment = getCurrentGroupFragment()
         fragment?.configurationListView?.apply {
@@ -772,6 +764,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 startActivity(Intent(requireActivity(), HttpSettingsActivity::class.java))
             }
 
+            R.id.action_new_ssr -> {
+                startActivity(Intent(requireActivity(), ShadowsocksRSettingsActivity::class.java))
+            }
+
             R.id.action_new_ss -> {
                 startActivity(Intent(requireActivity(), ShadowsocksSettingsActivity::class.java))
             }
@@ -906,9 +902,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                                         profile.status = 0
                                         profile.ping = 0
                                         profile.error = null
-                                        profile.speedTestMode = ""
-                                        profile.speedTestDownloadBitsPerSecond = 0L
-                                        profile.speedTestUploadBitsPerSecond = 0L
                                     }
                                 }
                                 notifyDataSetChanged()
@@ -926,8 +919,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val profiles = SagerDatabase.proxyDao.getByGroup(cleanupGroup)
                     val toClear = mutableListOf<ProxyEntity>()
                     if (profiles.isNotEmpty()) for (profile in profiles) {
-                        val hasSpeedResult = profile.speedTestDownloadBitsPerSecond > 0L || profile.speedTestUploadBitsPerSecond > 0L
-                        if (profile.status != 0 && profile.status != 1 && !hasSpeedResult) {
+                        if (profile.status != 0 && profile.status != 1) {
                             toClear.add(profile)
                         }
                     }
@@ -1033,10 +1025,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             R.id.action_tcp_ping_all, R.id.action_tcp_ping_failed, R.id.action_tcp_ping_untested,
             R.id.action_url_test_all, R.id.action_url_test_failed, R.id.action_url_test_untested -> {
                 startReservedLatencyTest(item)
-            }
-
-            R.id.action_speed_test_group -> {
-                confirmSpeedTest()
             }
 
             R.id.action_probe_group_ip_info -> {
@@ -1262,20 +1250,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             latest.error = measured.error
             ProfileManager.updateProfile(latest)
         }
-    }
-
-    private fun confirmSpeedTest() {
-        if (!isAdded) return
-        if (DataStore.runningTest) {
-            showForceTestDialog { speedTest(force = true) }
-            return
-        }
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.speed_test_confirm_title)
-            .setMessage(R.string.speed_test_confirm_message)
-            .setPositiveButton(R.string.speed_test_group) { _, _ -> speedTest() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
     }
 
     private fun showForceTestDialog(onForce: () -> Unit) {
@@ -1896,7 +1870,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     /**
-     * Cancels whichever group/node test (speedTest, pingTest, or urlTest) is currently
+     * Cancels whichever group latency or topology test is currently
      * tracked by [activeTestHandle], dismisses its dialog, and clears its notification.
      *
      * @param releaseToken When `true`, also invalidates and releases [DataStore]'s test token.
@@ -1928,260 +1902,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             showForceTestDialog(onForceConfirm)
         }
         return token
-    }
-
-    private fun retryFailedSpeedTest(force: Boolean = false) {
-        if (!isAdded) return
-        val preToken = acquireOrPromptTestToken(force) { retryFailedSpeedTest(force = true) }
-        if (preToken == 0) return
-        val group = DataStore.currentGroup()
-        runOnDefaultDispatcher {
-            val allProfiles = SagerDatabase.proxyDao.getByGroup(group.id)
-            val groupHasSpeedResults = allProfiles.any {
-                it.speedTestDownloadBitsPerSecond > 0L || it.speedTestUploadBitsPerSecond > 0L
-            }
-            val failedProfiles = allProfiles.filter { p ->
-                val isErrorStatus = p.status != 0 && p.status != 1
-                val isFailedSpeed = groupHasSpeedResults &&
-                    p.speedTestDownloadBitsPerSecond <= 0L &&
-                    p.speedTestUploadBitsPerSecond <= 0L
-                isErrorStatus || isFailedSpeed
-            }
-            onMainDispatcher {
-                if (!isAdded) {
-                    DataStore.releaseTestToken(preToken)
-                    return@onMainDispatcher
-                }
-                if (failedProfiles.isEmpty()) {
-                    DataStore.releaseTestToken(preToken)
-                    android.widget.Toast.makeText(
-                        requireContext(),
-                        R.string.speed_test_no_failed_nodes,
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    speedTest(targetProfiles = failedProfiles, force = force, preAcquiredToken = preToken)
-                }
-            }
-        }
-    }
-
-    fun speedTest(
-        targetProfile: ProxyEntity? = null,
-        targetProfiles: List<ProxyEntity>? = null,
-        force: Boolean = false,
-        preAcquiredToken: Int = 0,
-    ) {
-        if (!isAdded) {
-            if (preAcquiredToken != 0) DataStore.releaseTestToken(preAcquiredToken)
-            return
-        }
-        val testToken = if (preAcquiredToken != 0) {
-            preAcquiredToken
-        } else {
-            acquireOrPromptTestToken(force) {
-                speedTest(targetProfile, targetProfiles, force = true)
-            }
-        }
-        if (testToken == 0) return
-
-        val group = DataStore.currentGroup()
-        val isSingle = targetProfile != null
-        val titleText = when {
-            isSingle -> AddressRedactor.beanTitle(
-                targetProfile!!.requireBean(),
-                DataStore.hideNodeAddress,
-            )
-            targetProfiles != null -> getString(R.string.speed_test_retry_failed)
-            else -> getString(R.string.speed_test_group)
-        }
-
-        val binding = LayoutProgressListBinding.inflate(layoutInflater)
-        binding.progressCircular.isGone = true
-        binding.progressLinear.isVisible = true
-        binding.progressLinear.max = 1
-        binding.progressLinear.setProgressCompat(0, false)
-        val dialog = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(titleText)
-            .setView(binding.root)
-            .setPositiveButton(R.string.minimize, null)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setCancelable(false)
-            .show()
-
-        val runner = SpeedTestQueueRunner(
-            sessionFactory = ::AndroidSpeedTestSession,
-            failureSnapshot = { profile, error ->
-                SpeedTestSnapshot(
-                    profileId = profile.id,
-                    profileName = AddressRedactor.beanTitle(
-                        profile.requireBean(),
-                        DataStore.hideNodeAddress,
-                    ),
-                    mode = DataStore.speedTestMode,
-                    stage = SpeedTestQueueRunner.STAGE_ERROR,
-                    error = Protocols.sanitizeErrorMessage(error.readableMessage),
-                    done = true,
-                )
-            },
-        )
-
-        var workerJob: Job? = null
-        val handle = ActiveTestHandle(token = testToken, dialog = dialog) {
-            runner.cancel()
-            workerJob?.cancel()
-        }
-        activeTestHandle = handle
-
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (!DataStore.isTestTokenActive(testToken)) return@setOnClickListener
-            handle.isHidden = true
-            handle.notification = ConnectionTestNotification(
-                dialog.context,
-                "[$titleText] ${getString(R.string.speed_test_group)}",
-            )
-            dialog.hide()
-        }
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-            handle.cancel(dismissDialog = true)
-        }
-
-        workerJob = runOnDefaultDispatcher {
-            try {
-                val profiles = targetProfiles ?: if (targetProfile != null) listOf(targetProfile) else SagerDatabase.proxyDao.getByGroup(group.id)
-                if (profiles.isEmpty()) {
-                    return@runOnDefaultDispatcher
-                }
-                val profilesById = profiles.associateBy { it.id }
-                onMainDispatcher {
-                    if (!DataStore.isTestTokenActive(testToken)) return@onMainDispatcher
-                    binding.progressLinear.max = profiles.size
-                    binding.progressLinear.setProgressCompat(0, false)
-                    binding.progress.text = "0 / ${profiles.size}"
-                }
-                runner.run(profiles) { index, total, sample ->
-                    if (!DataStore.isTestTokenActive(testToken)) return@run
-                    val sanitizedSampleError = if (sample.error.isNotBlank()) {
-                        Protocols.sanitizeErrorMessage(sample.error)
-                    } else {
-                        ""
-                    }
-                    val outcome = SpeedTestOutcome.completedOrNull(
-                        mode = sample.mode,
-                        stage = sample.stage,
-                        done = sample.done,
-                        cancelled = sample.cancelled,
-                        error = sanitizedSampleError,
-                        downloadBitsPerSecond = sample.downloadBitsPerSecond,
-                        uploadBitsPerSecond = sample.uploadBitsPerSecond,
-                    )
-                    if (outcome != null && SagerDatabase.proxyDao.updateSpeedTestResult(
-                            proxyId = sample.profileId,
-                            mode = outcome.mode,
-                            downloadBitsPerSecond = outcome.downloadBitsPerSecond,
-                            uploadBitsPerSecond = outcome.uploadBitsPerSecond,
-                        ) > 0
-                    ) {
-                        runOnMainDispatcher {
-                            if (!DataStore.isTestTokenActive(testToken)) return@runOnMainDispatcher
-                            adapter.groupFragments.values.forEach { fragment ->
-                                fragment.adapter?.updateSpeedTestResult(sample.profileId, outcome)
-                            }
-                        }
-                    } else if (sample.done && sanitizedSampleError.isNotBlank()) {
-                        // 测速失败时清空过期速度值，若原本已有延迟（status==1）则保留其可用状态
-                        SagerDatabase.proxyDao.updateSpeedTestFailure(sample.profileId, sanitizedSampleError)
-                        runOnMainDispatcher {
-                            if (!DataStore.isTestTokenActive(testToken)) return@runOnMainDispatcher
-                            adapter.groupFragments.values.forEach { fragment ->
-                                fragment.adapter?.configurationList?.get(sample.profileId)?.let { p ->
-                                    p.speedTestMode = ""
-                                    p.speedTestDownloadBitsPerSecond = 0L
-                                    p.speedTestUploadBitsPerSecond = 0L
-                                    if (p.status != 1) {
-                                        p.status = 2
-                                        p.error = sanitizedSampleError
-                                    }
-                                    val idx = fragment.adapter?.configurationIdList?.indexOf(sample.profileId) ?: -1
-                                    if (idx >= 0) fragment.adapter?.notifyItemChanged(idx)
-                                }
-                            }
-                        }
-                    }
-                    runOnMainDispatcher {
-                        if (!isAdded || !DataStore.isTestTokenActive(testToken)) return@runOnMainDispatcher
-                        val hideNow = DataStore.hideNodeAddress
-                        val profileEntity = profilesById[sample.profileId]
-                        val safeProfileName = when {
-                            profileEntity != null -> AddressRedactor.beanTitle(profileEntity.requireBean(), hideNow)
-                            hideNow -> AddressRedactor.scrub(sample.profileName)
-                            else -> sample.profileName
-                        }
-                        val stageLabel = speedTestStageLabel(sample.stage)
-                        val compactLabel = "$safeProfileName · $stageLabel"
-                        val detail = formatSpeedTestSnapshot(sample, safeProfileName, hideNow)
-                        (activity as? MainActivity)?.binding?.stats?.updateLiveSpeedTest(
-                            statusLabel = compactLabel,
-                            downloadBitsPerSecond = sample.downloadBitsPerSecond,
-                            uploadBitsPerSecond = sample.uploadBitsPerSecond,
-                        )
-                        handle.notification?.updateNotification(index + 1, total, false, compactLabel)
-                        if (!handle.isHidden && isAdded) {
-                            val completed = completedSpeedTestCount(index, total, sample.done)
-                            binding.nowTesting.text = detail
-                            binding.progress.text = "$completed / $total"
-                            binding.progressLinear.setProgressCompat(completed, true)
-                        }
-                    }
-                }
-                if (DataStore.isTestTokenActive(testToken) &&
-                    (group.order == GroupOrder.BY_DOWNLOAD_SPEED || group.order == GroupOrder.BY_UPLOAD_SPEED)
-                ) {
-                    GroupManager.postReload(group.id)
-                }
-                delay(800)
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                runOnMainDispatcher {
-                    if (!handle.isHidden && isAdded && DataStore.isTestTokenActive(testToken)) {
-                        binding.nowTesting.text = getString(R.string.speed_test_stage_cancelled)
-                    }
-                }
-            } catch (e: Exception) {
-                Logs.w(e)
-                runOnMainDispatcher {
-                    if (isAdded && DataStore.isTestTokenActive(testToken)) {
-                        snackbar(Protocols.sanitizeErrorMessage(e.readableMessage)).show()
-                    }
-                }
-            } finally {
-                withContext(Dispatchers.Main.immediate + NonCancellable) {
-                    (activity as? MainActivity)?.binding?.stats?.clearLiveSpeedTest()
-                    if (dialog.isShowing) {
-                        runCatching { dialog.dismiss() }
-                    }
-                    handle.notification?.updateNotification(0, 0, true)
-                    handle.notification = null
-                    handle.dialog = null
-                    handle.isHidden = false
-                    // Only clear the shared active handle if this run still owns it;
-                    // never clobber a newly forced run's state.
-                    if (activeTestHandle === handle) {
-                        activeTestHandle = null
-                    }
-                }
-                DataStore.releaseTestToken(testToken)
-                if (isSingle && targetProfile != null && DataStore.ipProbeConsentGranted) {
-                    val refreshed = SagerDatabase.proxyDao.getById(targetProfile.id)
-                    if (refreshed != null && refreshed.exitIp.isBlank() && supportsCardIpProbe(refreshed)) {
-                        onMainDispatcher {
-                            if (isAdded && ipInfoJob?.isActive != true) {
-                                requestNodeIpInfo(refreshed.id, isSilent = true)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     /**
@@ -2298,55 +2018,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                             .show()
                     }
                 }
-            }
-        }
-    }
-
-    private fun speedTestStageLabel(stage: String): String = when (stage) {
-        SpeedTestQueueRunner.STAGE_DISCOVERY -> getString(R.string.speed_test_stage_discovery)
-        SpeedTestQueueRunner.STAGE_LATENCY -> getString(R.string.speed_test_stage_latency)
-        SpeedTestQueueRunner.STAGE_DOWNLOAD -> getString(R.string.speed_test_stage_download)
-        SpeedTestQueueRunner.STAGE_UPLOAD -> getString(R.string.speed_test_stage_upload)
-        SpeedTestQueueRunner.STAGE_COMPLETE -> getString(R.string.speed_test_stage_complete)
-        SpeedTestQueueRunner.STAGE_CANCELLED -> getString(R.string.speed_test_stage_cancelled)
-        SpeedTestQueueRunner.STAGE_ERROR -> getString(R.string.speed_test_stage_error)
-        else -> getString(R.string.speed_test_stage_pending)
-    }
-
-    private fun formatSpeedTestSnapshot(
-        snapshot: SpeedTestSnapshot,
-        safeProfileName: String,
-        hideAddress: Boolean,
-    ): String {
-        val stage = speedTestStageLabel(snapshot.stage)
-        val ctx = context ?: app
-        return buildString {
-            append(safeProfileName).append(" — ").append(stage)
-            if (snapshot.downloadBitsPerSecond > 0) append('\n').append(
-                getString(
-                    R.string.speed_test_download_format,
-                    getString(R.string.speed_test_rate_mbps, snapshot.downloadBitsPerSecond / 1_000_000.0),
-                    Formatter.formatFileSize(ctx, snapshot.downloadBytes),
-                )
-            )
-            if (snapshot.uploadBitsPerSecond > 0) append('\n').append(
-                getString(
-                    R.string.speed_test_upload_format,
-                    getString(R.string.speed_test_rate_mbps, snapshot.uploadBitsPerSecond / 1_000_000.0),
-                    Formatter.formatFileSize(ctx, snapshot.uploadBytes),
-                )
-            )
-            if (snapshot.latencyMs > 0) append('\n').append(
-                getString(R.string.speed_test_latency_format, snapshot.latencyMs)
-            )
-            val server = listOf(snapshot.serverName, snapshot.serverCountry)
-                .filter { it.isNotBlank() }
-                .joinToString(", ")
-                .let { if (hideAddress) AddressRedactor.scrub(it) else it }
-            if (server.isNotBlank()) append('\n').append(getString(R.string.speed_test_server_format, server))
-            if (snapshot.error.isNotBlank()) {
-                val safeErr = Protocols.sanitizeErrorMessage(snapshot.error)
-                append('\n').append(if (hideAddress) AddressRedactor.scrub(safeErr) else safeErr)
             }
         }
     }
@@ -2918,7 +2589,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (!::configurationListView.isInitialized) return
             val mode = DataStore.profileLayoutMode
             layoutManager = if (mode == 1) {
-                androidx.recyclerview.widget.GridLayoutManager(context, 2)
+                GridLayoutManager(context, 2)
             } else {
                 FixedLinearLayoutManager(configurationListView)
             }
@@ -2934,13 +2605,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
-            val byDownload = menu.findItem(R.id.action_order_by_download_speed)
-            val byUpload = menu.findItem(R.id.action_order_by_upload_speed)
             when (proxyGroup.order) {
-                GroupOrder.ORIGIN -> {
-                    origin?.isChecked = true
-                }
-
                 GroupOrder.BY_NAME -> {
                     byName?.isChecked = true
                 }
@@ -2949,13 +2614,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     byDelay?.isChecked = true
                 }
 
-                GroupOrder.BY_DOWNLOAD_SPEED -> {
-                    byDownload?.isChecked = true
-                }
-
-                GroupOrder.BY_UPLOAD_SPEED -> {
-                    byUpload?.isChecked = true
-                }
+                else -> origin?.isChecked = true
             }
 
             val layoutSingle = menu.findItem(R.id.action_layout_single)
@@ -2996,16 +2655,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             byDelay?.setOnMenuItemClickListener {
                 it.isChecked = true
                 updateTo(GroupOrder.BY_DELAY)
-                true
-            }
-            byDownload?.setOnMenuItemClickListener {
-                it.isChecked = true
-                updateTo(GroupOrder.BY_DOWNLOAD_SPEED)
-                true
-            }
-            byUpload?.setOnMenuItemClickListener {
-                it.isChecked = true
-                updateTo(GroupOrder.BY_UPLOAD_SPEED)
                 true
             }
             layoutSingle?.setOnMenuItemClickListener {
@@ -3125,19 +2774,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             var configurationIdList: MutableList<Long> = mutableListOf()
             val configurationList = HashMap<Long, ProxyEntity>()
 
-            fun updateSpeedTestResult(profileId: Long, outcome: SpeedTestOutcome) {
-                val profile = configurationList[profileId] ?: return
-                profile.speedTestMode = outcome.mode
-                profile.speedTestDownloadBitsPerSecond = outcome.downloadBitsPerSecond
-                profile.speedTestUploadBitsPerSecond = outcome.uploadBitsPerSecond
-                if (profile.status != 1) {
-                    profile.status = 0
-                    profile.error = null
-                }
-                val index = configurationIdList.indexOf(profileId)
-                if (index >= 0) notifyItemChanged(index)
-            }
-
             /**
              * Updates cached topology fields in-place on the adapter's live [ProxyEntity]
              * reference and triggers an immediate item rebind so concurrent traffic ticks
@@ -3238,8 +2874,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val ordered = when (proxyGroup.order) {
                         GroupOrder.BY_NAME -> matches.sortedBy { it.displayName() }
                         GroupOrder.BY_DELAY -> matches.sortedBy { if (it.status == 1) it.ping else Int.MAX_VALUE }
-                        GroupOrder.BY_DOWNLOAD_SPEED -> matches.sortedByDescending { it.speedTestDownloadBitsPerSecond }
-                        GroupOrder.BY_UPLOAD_SPEED -> matches.sortedByDescending { it.speedTestUploadBitsPerSecond }
                         else -> matches
                     }
                     onMainDispatcher {
@@ -3375,7 +3009,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val holder = layoutManager.findViewByPosition(index)
                             ?.let { configurationListView.getChildViewHolder(it) } as? ConfigurationHolder
                         if (holder != null && holder.entity.id == data.id) {
-                            holder.bind(latestEntity ?: holder.entity, data)
+                            holder.bindTraffic(latestEntity ?: holder.entity, data)
                         }
                     }
                 } catch (e: Exception) {
@@ -3427,46 +3061,28 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             lateinit var entity: ProxyEntity
 
-            val cardView = view as? com.google.android.material.card.MaterialCardView
-            val profileName: TextView = view.findViewById(R.id.profile_name)
+            private val card = view as com.google.android.material.card.MaterialCardView
+            val profileName: ProfileNameTextView = view.findViewById(R.id.profile_name)
             val profileType: TextView = view.findViewById(R.id.profile_type)
-            val profileAddress: io.nekohasekai.sagernet.widget.ServerPortTextView = view.findViewById(R.id.profile_address)
+            private val profileAddress: EndpointTextView = view.findViewById(R.id.profile_address)
+            private val addressRow: View = view.findViewById(R.id.address_row)
+            private val titleContainer: View = view.findViewById(R.id.title_text_container)
             val profileStatus: TextView = view.findViewById(R.id.profile_status)
+            private val defaultStatusColors = profileStatus.textColors
             val profileIpInfo: TextView = view.findViewById(R.id.profile_ip_info)
             val profileIpProbe: TextView = view.findViewById(R.id.profile_ip_probe)
-            val profileSpeedTest: TextView = view.findViewById(R.id.profile_speed_test)
-            val profileSpeedResult: TextView = view.findViewById(R.id.profile_speed_result)
-            val profileActionDivider: View = view.findViewById(R.id.profile_action_divider)
-            val profileActionRow: View = view.findViewById(R.id.profile_action_row)
-
             val trafficText: TextView = view.findViewById(R.id.traffic_text)
-            val selectedView: View = view.findViewById(R.id.selected_view)
+            private val selectedIndicator: View = view.findViewById(R.id.selected_indicator)
+            private val dualColumnMenu: ImageView = view.findViewById(R.id.double_column_menu)
             val editButton: ImageView = view.findViewById(R.id.edit)
             val shareLayout: LinearLayout = view.findViewById(R.id.share)
             val shareLayer: LinearLayout = view.findViewById(R.id.share_layer)
             val shareButton: ImageView = view.findViewById(R.id.shareIcon)
             val removeButton: ImageView = view.findViewById(R.id.remove)
 
-            private fun speedTestResultText(proxyEntity: ProxyEntity): String? {
-                val outcome = SpeedTestOutcome(
-                    mode = if (proxyEntity.speedTestMode == "both") "download_upload" else proxyEntity.speedTestMode,
-                    downloadBitsPerSecond = proxyEntity.speedTestDownloadBitsPerSecond,
-                    uploadBitsPerSecond = proxyEntity.speedTestUploadBitsPerSecond,
-                )
-                val rates = outcome.rates()
-                if (rates.isEmpty()) return null
-                return rates.joinToString("\n") { rate ->
-                    val direction = when (rate.direction) {
-                        SpeedTestDirection.DOWNLOAD -> "↓"
-                        SpeedTestDirection.UPLOAD -> "↑"
-                    }
-                    "$direction ${getString(R.string.speed_test_rate_mbps, rate.bitsPerSecond / 1_000_000.0)}"
-                }
-            }
-
-            fun bind(proxyEntity: ProxyEntity, trafficData: TrafficData? = null) {
+            fun bind(proxyEntity: ProxyEntity) {
                 val pf = parentFragment as? ConfigurationFragment ?: return
-                val isDualColumn = DataStore.profileLayoutMode == 1
+                val isDualColumn = layoutManager is GridLayoutManager
 
                 entity = proxyEntity
 
@@ -3477,6 +3093,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 } else {
                     view.setOnClickListener {
                         runOnDefaultDispatcher {
+                            if (!SagerNet.isTv && DataStore.selectedProxy == proxyEntity.id) return@runOnDefaultDispatcher
                             var update: Boolean
                             var lastSelected: Long
                             profileAccess.withLock {
@@ -3485,10 +3102,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 DataStore.selectedProxy = proxyEntity.id
                                 onMainDispatcher {
                                     if (!isAdded) return@onMainDispatcher
-                                    if (entity.id == proxyEntity.id) {
-                                        selectedView.visibility = View.VISIBLE
-                                        cardView?.strokeColor = requireContext().getColorAttr(R.attr.selectedColorPrimary)
-                                    }
+                                    if (entity.id == proxyEntity.id) applySelected(true)
 
                                 }
                             }
@@ -3508,37 +3122,35 @@ class ConfigurationFragment @JvmOverloads constructor(
                             }
                         }
                     }
-
-                    // 测速改为下方显式按钮；长按不再触发，避免与入口查询/滑动冲突。
                 }
 
                 profileName.text = proxyEntity.displayName()
+                profileName.minLines = 2
+                profileName.maxLines = 2
+                profileName.twoColumnDisplay = isDualColumn
+                profileName.wrapLongNames = !isDualColumn
+                titleContainer.setPaddingRelative(
+                    titleContainer.paddingStart, 0,
+                    resources.getDimensionPixelSize(
+                        when {
+                            select -> R.dimen.profile_card_no_actions_width
+                            isDualColumn -> R.dimen.profile_card_action_width
+                            else -> R.dimen.profile_card_actions_width
+                        }
+                    ), 0
+                )
+                val firstLineCenter = profileName.paint.fontMetricsInt.run { (bottom - top) / 2 }
+                val actionCenter = resources.getDimensionPixelSize(R.dimen.profile_card_action_width) / 2
+                profileName.gravity = Gravity.TOP
+                profileName.setPadding(0, (actionCenter - firstLineCenter).coerceAtLeast(0), 0, 0)
                 val fullProtocol = proxyEntity.displayType()
                 profileType.text = io.nekohasekai.sagernet.widget.TwoColumnProtocolLabel.display(fullProtocol, isDualColumn)
                 profileType.contentDescription = fullProtocol
-                profileType.setTextColor(requireContext().getProtocolColor(proxyEntity.type))
 
-                var rx = proxyEntity.rx
-                var tx = proxyEntity.tx
-                if (trafficData != null) {
-                    // use new data
-                    tx = trafficData.tx
-                    rx = trafficData.rx
-                }
-
-                val showTraffic = rx + tx != 0L
-                trafficText.isVisible = showTraffic
-                if (showTraffic) {
-                    trafficText.text = view.context.getString(
-                        R.string.traffic,
-                        Formatter.formatFileSize(view.context, tx),
-                        Formatter.formatFileSize(view.context, rx)
-                    )
-                }
-
-                val address = if (pf.alwaysShowAddress) proxyEntity.displayAddress() else ""
-                profileAddress.setEndpoint(address)
-                (trafficText.parent as View).isGone = (!showTraffic || proxyEntity.status <= 0) && address.isBlank()
+                bindTraffic(proxyEntity)
+                val showAddress = pf.alwaysShowAddress && !DataStore.hideNodeAddress
+                profileAddress.text = if (showAddress) proxyEntity.displayAddress() else ""
+                addressRow.isVisible = showAddress
 
                 val canProbeIp = !select && pf.supportsCardIpProbe(proxyEntity)
                 val inlineTopology = TopologyDisplayPolicy.showInline(DataStore.hideTopologyInformation, isDualColumn)
@@ -3549,10 +3161,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                     pf.confirmNodeIpInfo(proxyEntity.id)
                 } else null)
 
-                profileSpeedTest.isVisible = !select && !isDualColumn
-                profileSpeedTest.setOnClickListener(if (select || isDualColumn) null else View.OnClickListener {
-                    pf.speedTest(proxyEntity)
-                })
                 profileIpProbe.isVisible = canProbeIp
                 val isProbingThis = pf.probingProxyId == proxyEntity.id
                 val tested = TopologyDisplayPolicy.testedButton(pf.hasTestedTopologyCache(proxyEntity), isProbingThis)
@@ -3562,39 +3170,26 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileIpProbe.setBackgroundResource(
                     if (tested) R.drawable.bg_card_topology_tested else R.drawable.bg_card_action_pill
                 )
-                profileIpProbe.setTextColor(
-                    if (tested) android.graphics.Color.BLACK
-                    else requireContext().getColour(R.color.surge_text_primary)
-                )
                 profileIpProbe.contentDescription = getString(
                     if (tested) R.string.compact_topology_tested
                     else if (isProbingThis) R.string.card_ip_probe_probing
                     else R.string.compact_card_topology
                 )
-                (profileIpProbe.layoutParams as ViewGroup.MarginLayoutParams).apply {
-                    marginStart = if (isDualColumn) 0 else dp2px(8)
-                }.also { profileIpProbe.layoutParams = it }
                 profileIpProbe.setOnClickListener(if (canProbeIp) View.OnClickListener {
                     pf.confirmNodeIpInfo(proxyEntity.id)
                 } else null)
 
-                val showActionRow = profileSpeedTest.isVisible || profileIpProbe.isVisible
-                profileActionDivider.isVisible = showActionRow
-                profileActionRow.isVisible = showActionRow
-
-                val stText = if (!select && !isDualColumn) speedTestResultText(proxyEntity) else null
-                profileSpeedResult.text = stText.orEmpty()
-                profileSpeedResult.isVisible = stText != null
-
-                if (proxyEntity.status <= 0) {
-                    if (showTraffic) {
-                        profileStatus.text = trafficText.text
-                        profileStatus.setTextColor(requireContext().getColour(R.color.surge_text_secondary))
-                        trafficText.text = ""
-                    } else {
-                        profileStatus.text = ""
-                    }
-                } else if (proxyEntity.status == 1) {
+                profileStatus.text = ""
+                profileStatus.setTextColor(defaultStatusColors)
+                profileStatus.setOnClickListener(null)
+                profileStatus.isClickable = false
+                profileStatus.maxWidth = if (proxyEntity.status > 1) {
+                    resources.getDimensionPixelSize(
+                        if (isDualColumn) R.dimen.profile_card_error_width_dual else R.dimen.profile_card_error_width
+                    )
+                } else Int.MAX_VALUE
+                profileStatus.ellipsize = if (proxyEntity.status > 1) android.text.TextUtils.TruncateAt.END else null
+                if (proxyEntity.status == 1) {
                     val pingText = getString(R.string.available, proxyEntity.ping)
                     profileStatus.text = pingText
                     val latencyColorRes = when {
@@ -3603,10 +3198,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                         else -> R.color.surge_red
                     }
                     profileStatus.setTextColor(requireContext().getColour(latencyColorRes))
-                } else {
+                } else if (proxyEntity.status > 1) {
                     profileStatus.setTextColor(requireContext().getColour(R.color.surge_red))
                     val rawError = proxyEntity.error.orEmpty()
                     val sanitizedErr = Protocols.sanitizeErrorMessage(rawError.ifBlank { "<?>" })
+                        .let { if (DataStore.hideNodeAddress) AddressRedactor.scrub(it) else it }
                     val isDnsError = rawError.contains("SERVFAIL", ignoreCase = true) ||
                         rawError.contains("NXDOMAIN", ignoreCase = true) ||
                         rawError.contains("lookup ", ignoreCase = true) ||
@@ -3615,7 +3211,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         isDnsError -> getString(R.string.error_dns_lookup_failed)
                         proxyEntity.status == 2 && sanitizedErr.isNotBlank() && sanitizedErr.length <= 42 -> sanitizedErr
                         else -> {
-                            val friendly = Protocols.genFriendlyMsg(rawError)
+                            val friendly = Protocols.genFriendlyMsg(sanitizedErr)
                             if (friendly.isNotBlank() && friendly != sanitizedErr && friendly.length <= 48) {
                                 friendly
                             } else {
@@ -3624,30 +3220,22 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                     }
                     profileStatus.text = baseErr
-                    profileStatus.setOnClickListener(
-                        if (rawError.isBlank()) {
-                            null
-                        } else {
-                            View.OnClickListener {
-                                val ctx = context ?: return@OnClickListener
-                                val builder = MaterialAlertDialogBuilder(ctx)
-                                    .setTitle(R.string.unavailable)
-                                    .setMessage(sanitizedErr)
-                                    .setPositiveButton(android.R.string.ok, null)
-                                if (isDnsError) {
-                                    builder.setNeutralButton(R.string.error_dialog_open_doh_manager) { _, _ ->
-                                        pf.openDohManagerFromMainMenu(proxyEntity.groupId)
-                                    }
+                    if (rawError.isNotBlank()) {
+                        profileStatus.setOnClickListener {
+                            val ctx = context ?: return@setOnClickListener
+                            val builder = MaterialAlertDialogBuilder(ctx)
+                                .setTitle(R.string.unavailable)
+                                .setMessage(sanitizedErr)
+                                .setPositiveButton(android.R.string.ok, null)
+                            if (isDnsError) {
+                                builder.setNeutralButton(R.string.error_dialog_open_doh_manager) { _, _ ->
+                                    pf.openDohManagerFromMainMenu(proxyEntity.groupId)
                                 }
-                                builder.show()
                             }
+                            builder.show()
                         }
-                    )
+                    }
                 }
-                if (proxyEntity.status <= 1) {
-                    profileStatus.setOnClickListener(null)
-                }
-
                 editButton.setOnClickListener {
                     it.context.startActivity(
                         proxyEntity.settingIntent(
@@ -3656,89 +3244,94 @@ class ConfigurationFragment @JvmOverloads constructor(
                     )
                 }
 
-                removeButton.setOnClickListener {
-                    adapter?.let { listAdapter ->
-                        val index = listAdapter.configurationIdList.indexOf(proxyEntity.id)
-                        if (index >= 0) {
-                            listAdapter.remove(index)
-                            undoManager.remove(index to proxyEntity)
+                removeButton.setOnClickListener { removeProfile(proxyEntity) }
+                val canShare = !select && proxyEntity.type != ProxyEntity.TYPE_CHAIN && proxyEntity.nekoBean == null
+                shareLayout.isVisible = canShare && !isDualColumn
+                editButton.isVisible = !select && !isDualColumn
+                removeButton.isVisible = !select && !isDualColumn
+                dualColumnMenu.isVisible = !select && isDualColumn
+                shareLayout.setOnClickListener(if (canShare && !isDualColumn) View.OnClickListener { anchor ->
+                    val popup = PopupMenu(anchor.context, anchor)
+                    populateShareMenu(popup.menu, popup.menuInflater, proxyEntity)
+                    io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { onMenuItemClick(it) }
+                } else null)
+                shareLayer.setBackgroundColor(Color.TRANSPARENT)
+                shareButton.setImageResource(R.drawable.ic_social_share)
+                shareButton.setColorFilter(view.context.getColour(R.color.card_icon_tint))
+                shareButton.isVisible = true
+
+                val selected = (selectedItem?.id ?: DataStore.selectedProxy) == proxyEntity.id
+                val started = selected && DataStore.serviceState.started && DataStore.currentProfile == proxyEntity.id
+                editButton.isEnabled = !started
+                removeButton.isEnabled = !started
+                dualColumnMenu.setOnClickListener(if (!select && isDualColumn) View.OnClickListener { anchor ->
+                    showDualColumnMenu(anchor, proxyEntity, canShare, started)
+                } else null)
+                applySelected(selected)
+            }
+
+            private fun applySelected(selected: Boolean) {
+                val ctx = card.context
+                selectedIndicator.isVisible = selected
+                card.strokeColor = if (selected) ctx.getColorAttr(R.attr.selectedColorPrimary)
+                    else ctx.getColour(R.color.pre26_card_outline)
+            }
+
+            private fun removeProfile(profile: ProxyEntity) {
+                val listAdapter = adapter ?: return
+                val index = listAdapter.configurationIdList.indexOf(profile.id)
+                if (index < 0) return
+                listAdapter.remove(index)
+                undoManager.remove(index to profile)
+            }
+
+            fun bindTraffic(profile: ProxyEntity, data: TrafficData? = null) {
+                val tx = data?.tx ?: profile.tx
+                val rx = data?.rx ?: profile.rx
+                val show = DataStore.profileTrafficStatistics && layoutManager !is GridLayoutManager &&
+                    (tx != 0L || rx != 0L)
+                trafficText.isVisible = show
+                val ctx = view.context
+                trafficText.text = if (show) ctx.getString(
+                    R.string.traffic, Formatter.formatFileSize(ctx, tx), Formatter.formatFileSize(ctx, rx)
+                ) else ""
+            }
+
+            private fun populateShareMenu(menu: android.view.Menu, inflater: android.view.MenuInflater, profile: ProxyEntity) {
+                inflater.inflate(R.menu.profile_share_menu, menu)
+                if (!profile.haveLink()) {
+                    menu.removeItem(R.id.action_group_qr)
+                    menu.removeItem(R.id.action_group_clipboard)
+                } else if (!profile.haveStandardLink()) {
+                    menu.findItem(R.id.action_group_qr)?.subMenu?.removeItem(R.id.action_standard_qr)
+                    menu.findItem(R.id.action_group_clipboard)?.subMenu?.removeItem(R.id.action_standard_clipboard)
+                }
+            }
+
+            private fun showDualColumnMenu(anchor: View, profile: ProxyEntity, canShare: Boolean, started: Boolean) {
+                val popup = PopupMenu(anchor.context, anchor)
+                popup.menuInflater.inflate(R.menu.double_column_item_menu, popup.menu)
+                popup.menu.findItem(R.id.action_edit)?.isEnabled = !started
+                popup.menu.findItem(R.id.action_delete)?.isEnabled = !started
+                val share = popup.menu.findItem(R.id.action_share)
+                popup.menu.removeItem(R.id.action_share)
+                if (canShare && share != null) {
+                    val submenu = popup.menu.addSubMenu(share.groupId, share.itemId, share.order, share.title)
+                    populateShareMenu(submenu, popup.menuInflater, profile)
+                }
+                io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { item ->
+                    when (item.itemId) {
+                        R.id.action_edit -> {
+                            anchor.context.startActivity(profile.settingIntent(anchor.context, proxyGroup.type == GroupType.SUBSCRIPTION))
+                            true
                         }
+                        R.id.action_delete -> {
+                            removeProfile(profile)
+                            true
+                        }
+                        else -> onMenuItemClick(item)
                     }
                 }
-
-                val selectOrChain = select || proxyEntity.type == ProxyEntity.TYPE_CHAIN || isDualColumn
-                shareLayout.isGone = selectOrChain
-                editButton.isGone = select
-                removeButton.isGone = select || isDualColumn
-
-                proxyEntity.nekoBean?.apply {
-                    shareLayout.isGone = true
-                }
-
-                val boundEntityId = proxyEntity.id
-                runOnDefaultDispatcher {
-                    val selected = (selectedItem?.id ?: DataStore.selectedProxy) == boundEntityId
-                    val started =
-                        selected && DataStore.serviceState.started && DataStore.currentProfile == boundEntityId
-                    onMainDispatcher {
-                        // Guard against fast-scroll ViewHolder recycling or detached Fragment before mutating state.
-                        val ctx = context ?: return@onMainDispatcher
-                        if (!isAdded || entity.id != boundEntityId) return@onMainDispatcher
-                        editButton.isEnabled = !started
-                        removeButton.isEnabled = !started
-                        selectedView.visibility = if (selected) View.VISIBLE else View.INVISIBLE
-                        cardView?.strokeColor = if (selected) {
-                            ctx.getColorAttr(R.attr.selectedColorPrimary)
-                        } else {
-                            ctx.getColour(R.color.card_stroke)
-                        }
-                    }
-
-                    fun showShare(anchor: View) {
-                        val ctx = context ?: return
-                        val popup = PopupMenu(ctx, anchor)
-                        popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
-
-                        when {
-                            !proxyEntity.haveStandardLink() -> {
-                                popup.menu.findItem(R.id.action_group_qr).subMenu?.removeItem(R.id.action_standard_qr)
-                                popup.menu.findItem(R.id.action_group_clipboard).subMenu?.removeItem(
-                                    R.id.action_standard_clipboard
-                                )
-                            }
-
-                            !proxyEntity.haveLink() -> {
-                                popup.menu.removeItem(R.id.action_group_qr)
-                                popup.menu.removeItem(R.id.action_group_clipboard)
-                            }
-                        }
-
-                        if (proxyEntity.nekoBean != null) {
-                            popup.menu.removeItem(R.id.action_group_configuration)
-                        }
-
-                        popup.setOnMenuItemClickListener(this@ConfigurationHolder)
-                        popup.show()
-                    }
-
-                    if (!(select || proxyEntity.type == ProxyEntity.TYPE_CHAIN)) {
-                        onMainDispatcher {
-                            val ctx = context ?: return@onMainDispatcher
-                            if (!isAdded || entity.id != boundEntityId) return@onMainDispatcher
-                            shareLayer.setBackgroundColor(Color.TRANSPARENT)
-                            shareButton.setImageResource(R.drawable.ic_social_share)
-                            shareButton.setColorFilter(ctx.getColour(R.color.card_icon_tint))
-                            shareButton.isVisible = true
-
-                            shareLayout.setOnClickListener {
-                                if (isAdded && entity.id == boundEntityId) {
-                                    showShare(it)
-                                }
-                            }
-                        }
-                    }
-                }
-
             }
 
             /** Resolve only via the saved group DNS; never reuse card IPs or call an attribution API. */

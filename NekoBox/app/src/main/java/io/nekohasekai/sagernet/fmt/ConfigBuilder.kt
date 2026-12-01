@@ -40,6 +40,8 @@ import moe.matsuri.nb4a.*
 import moe.matsuri.nb4a.SingBoxOptions.*
 import moe.matsuri.nb4a.plugin.Plugins
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
+import io.nekohasekai.sagernet.fmt.shadowsocksr.buildSingBoxOutboundShadowsocksRBean
 import moe.matsuri.nb4a.proxy.anytls.buildSingBoxOutboundAnyTLSBean
 import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
 import moe.matsuri.nb4a.proxy.xhttp.buildSingBoxOutboundXhttpBean
@@ -487,6 +489,8 @@ fun buildConfig(
                         is SOCKSBean ->
                             buildSingBoxOutboundSocksBean(bean)
 
+                        is ShadowsocksRBean -> buildSingBoxOutboundShadowsocksRBean(bean)
+
                         is ShadowsocksBean ->
                             buildSingBoxOutboundShadowsocksBean(bean)
 
@@ -497,7 +501,7 @@ fun buildConfig(
                             buildSingBoxOutboundSSHBean(bean)
 
                         is AnyTLSBean ->
-                            buildSingBoxOutboundAnyTLSBean(bean, environment.globalAllowInsecure)
+                            buildSingBoxOutboundAnyTLSBean(bean)
 
                         is moe.matsuri.nb4a.proxy.snell.SnellBean ->
                             moe.matsuri.nb4a.proxy.snell.buildSingBoxOutboundSnellBean(bean)
@@ -1014,7 +1018,7 @@ fun buildConfig(
         }
 
         if (forTest) {
-            // WHY: Ephemeral test instances (SpeedTest, URLTest, topology exit probe) must still honor
+            // WHY: Ephemeral test instances (URLTest, topology exit probe) must still honor
             // per-group Private DoH rules and bootstrap direct rules instead of clearing all DNS rules.
             dns.rules = mutableListOf()
             if (domainListDNSDirectForce.isNotEmpty()) {

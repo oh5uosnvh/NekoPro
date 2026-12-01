@@ -165,6 +165,10 @@
             android:name="io.nekohasekai.sagernet.ui.profile.HttpSettingsActivity"
             android:configChanges="uiMode" />
         <activity
+            android:name="io.nekohasekai.sagernet.ui.profile.ShadowsocksRSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name="io.nekohasekai.sagernet.ui.profile.ShadowsocksSettingsActivity"
             android:configChanges="uiMode" />
         <activity

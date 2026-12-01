@@ -88,7 +88,7 @@ internal object LegacyBackupCodec {
         input.readLong(); input.readLong()
         val position = input.position()
         val oldType = input.readInt()
-        require(oldType != 3 && oldType != 27) { "Legacy SSR/Oppa profile is not supported by this build" }
+        require(oldType != 27) { "Legacy Oppa profile is not supported by this build" }
         val newType = when (oldType) { 23 -> ProxyEntity.TYPE_JUICITY; 24 -> ProxyEntity.TYPE_SNELL; else -> oldType }
         if (oldType == newType) return bytes
         val copy = bytes.copyOf()

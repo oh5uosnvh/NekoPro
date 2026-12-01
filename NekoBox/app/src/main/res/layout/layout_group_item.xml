@@ -5,15 +5,16 @@
     android:id="@+id/content"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginStart="4dp"
-    android:layout_marginTop="4dp"
-    android:layout_marginEnd="4dp"
-    android:layout_marginBottom="4dp"
-    app:cardBackgroundColor="@color/surge_surface"
+    android:layout_margin="4dp"
+    app:cardBackgroundColor="@color/pre26_card_surface"
     app:cardCornerRadius="@dimen/ui_unified_card_radius"
-    app:cardElevation="0dp"
-    app:strokeColor="@color/card_stroke"
+    app:cardElevation="1dp"
+    app:strokeColor="@color/pre26_card_outline"
     app:strokeWidth="1dp">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -27,153 +28,162 @@
             android:layout_height="wrap_content"
             android:indeterminate="true"
             android:visibility="gone"
-            app:indicatorColor="?selectedColorPrimary" />
+            app:indicatorColor="?colorPrimary" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="4dp"
-            android:paddingEnd="4dp">
+            android:orientation="horizontal">
 
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="center_vertical"
-                android:paddingStart="16dp"
-                android:paddingTop="10dp"
+                android:paddingStart="15dp"
+                android:paddingTop="15dp"
                 android:paddingEnd="8dp"
-                android:paddingBottom="6dp">
+                android:paddingBottom="12dp">
 
                 <TextView
                     android:id="@+id/group_name"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_weight="1"
                     android:layout_marginEnd="8dp"
-                    android:ellipsize="end"
-                    android:fontFamily="sans-serif-medium"
                     android:maxLines="1"
-                    android:textColor="@color/surge_text_primary"
-                    android:textSize="15.5sp"
+                    android:ellipsize="end"
+                    android:textAppearance="?android:attr/textAppearanceMedium"
+                    android:textColor="?android:attr/textColorPrimary"
+                    android:textStyle="bold"
                     tools:text="@string/group_name" />
 
                 <TextView
                     android:id="@+id/group_user"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/surge_text_secondary"
-                    android:textSize="12sp"
+                    android:textAppearance="?android:attr/textAppearanceSmall"
+                    android:textColor="?android:attr/textColorSecondary"
                     tools:text="user name" />
             </LinearLayout>
 
             <androidx.appcompat.widget.AppCompatImageView
+                android:id="@+id/group_jump"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/jump_to_group"
+                android:focusable="true"
+                android:padding="12dp"
+                app:srcCompat="@drawable/ic_topbar_jump" />
+
+            <!-- 拖动排序：官方机制，长按卡片触发（ItemTouchHelper 默认实现） -->
+            <androidx.appcompat.widget.AppCompatImageView
                 android:id="@+id/edit"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_gravity="center_vertical"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/edit"
                 android:focusable="true"
-                android:padding="9dp"
-                app:srcCompat="@drawable/ic_image_edit"
-                app:tint="@color/card_icon_tint" />
+                android:padding="12dp"
+                app:srcCompat="@drawable/ic_image_edit" />
 
             <androidx.appcompat.widget.AppCompatImageView
                 android:id="@+id/options"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_gravity="center_vertical"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:focusable="true"
-                android:nextFocusLeft="@+id/container"
-                android:padding="9dp"
-                app:srcCompat="@drawable/ic_baseline_more_vert_24"
-                app:tint="@color/card_icon_tint" />
+                android:contentDescription="@string/topbar_more_desc"
+                android:padding="12dp"
+                app:srcCompat="@drawable/ic_baseline_more_vert_24" />
 
         </LinearLayout>
 
+        <View
+            android:id="@+id/group_card_spacer"
+            android:layout_width="match_parent"
+            android:layout_height="16dp" />
+
+        <!-- 第三行：流量与到期信息占用整行，不受右侧更新按钮列限制。 -->
+        <TextView
+            android:id="@+id/group_traffic"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12.5dp"
+            android:layout_marginEnd="12.5dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textAppearance="?android:attr/textAppearanceSmall"
+            android:textColor="?android:textColorSecondary"
+            android:visibility="gone"
+            tools:text="已用 16.24GB / 200GB · 2029-04-02" />
+
+        <!-- 第四行：配置数量与更新时间，更新按钮独立靠右。 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:paddingStart="16dp"
-            android:paddingTop="2dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="10dp">
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:layout_marginBottom="4dp"
+            android:gravity="bottom">
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/group_status"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8.5dp"
+                android:layout_marginBottom="8dp"
                 android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:id="@+id/group_traffic"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="2dp"
-                    android:fontFeatureSettings="tnum"
-                    android:textColor="@color/surge_text_secondary"
-                    android:textSize="12sp"
-                    android:visibility="gone"
-                    tools:text="@string/subscription_traffic" />
-
-                <TextView
-                    android:id="@+id/group_status"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/surge_text_secondary"
-                    android:textSize="12sp"
-                    tools:text="@string/group_status_empty" />
-
-            </LinearLayout>
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textAppearance="?android:attr/textAppearanceSmall"
+                android:textColor="?android:textColorSecondary"
+                tools:text="34 个配置 | 更新·10-31" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/group_config"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                style="?attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingStart="11dp"
-                android:paddingEnd="11dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
                 android:text="@string/subscription_config_card_btn"
-                android:textAllCaps="false"
-                android:textColor="@color/surge_text_primary"
-                android:textSize="12sp"
-                android:visibility="gone"
-                app:backgroundTint="@color/card_action_bg"
-                app:cornerRadius="10dp"
-                app:strokeColor="@color/card_action_stroke"
-                app:strokeWidth="1dp"
-                tools:visibility="visible" />
+                android:textColor="?android:textColorSecondary"
+                android:visibility="gone" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/group_update"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                style="?attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
                 android:text="@string/group_update"
-                android:textAllCaps="false"
-                android:textColor="@color/surge_text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="@color/card_action_bg"
-                app:cornerRadius="10dp"
-                app:strokeColor="@color/card_action_stroke"
-                app:strokeWidth="1dp" />
+                android:textColor="?android:textColorSecondary" />
         </LinearLayout>
 
     </LinearLayout>
+
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/group_selected_indicator"
+        android:layout_width="30dp"
+        android:layout_height="30dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="12dp"
+        android:visibility="gone"
+        app:cardBackgroundColor="?colorPrimary"
+        app:cardCornerRadius="15dp"
+        app:cardElevation="0dp">
+
+        <androidx.appcompat.widget.AppCompatImageView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:padding="6dp"
+            app:srcCompat="@drawable/ic_action_done" />
+    </com.google.android.material.card.MaterialCardView>
+
+    </FrameLayout>
 
 </com.google.android.material.card.MaterialCardView>

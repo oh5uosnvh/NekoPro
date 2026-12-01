@@ -172,7 +172,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	return b, nil
 }
 
-// NewTestSingBoxInstance 供 URL 测速与 SpeedTest 实例使用：不注册全局 PlatformLogWriter
+// NewTestSingBoxInstance 供 URL 延迟测试与拓扑探测使用：不注册全局 PlatformLogWriter
 func NewTestSingBoxInstance(config string, localTransport LocalDNSTransport) (b *BoxInstance, err error) {
 	defer device.DeferPanicToError("NewTestSingBoxInstance", func(err_ error) { err = err_ })
 

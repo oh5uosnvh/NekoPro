@@ -1,0 +1,13 @@
+<resources>
+    <string name="ssr_network">Network</string>
+    <string-array name="ssr_network_entries" translatable="false">
+        <item>TCP + UDP</item>
+        <item>TCP</item>
+        <item>UDP</item>
+    </string-array>
+    <string-array name="ssr_network_values" translatable="false">
+        <item></item>
+        <item>tcp</item>
+        <item>udp</item>
+    </string-array>
+</resources>

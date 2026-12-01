@@ -379,6 +379,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val groupStatus = binding.groupStatus
         val groupTraffic = binding.groupTraffic
         val groupUser = binding.groupUser
+        val groupJump = binding.groupJump
         val editButton = binding.edit
         val optionsButton = binding.options
         val configButton = binding.groupConfig
@@ -462,6 +463,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             configButton.isVisible = isSubscription
             updateButton.isInvisible = !isSubscription
             groupName.text = proxyGroup.displayName()
+            groupJump.isGone = proxyGroup.ungrouped
+            groupJump.setOnClickListener {
+                (activity as? MainActivity)?.openConfigurationGroup(group.id)
+            }
+            groupTraffic.isGone = true
 
             editButton.setOnClickListener {
                 startActivity(Intent(it.context, GroupSettingsActivity::class.java).apply {

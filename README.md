@@ -114,7 +114,6 @@ APK 内置离线仪表板压缩包来源与 SHA-256 校验值如下：
 - [MetaCubeX/Yacd-meta](https://github.com/MetaCubeX/Yacd-meta)
 - [throneproj/ThroneForAndroid](https://github.com/throneproj/ThroneForAndroid)（感谢参考其测速交互、测试套件与多 UA 回退链设计）
 - [exclavenetwork/sing-juicity](https://github.com/exclavenetwork/sing-juicity)（感谢维护 sing-juicity 协议适配库）
-- [Mahdi-zarei/speedtest-go](https://github.com/Mahdi-zarei/speedtest-go)（提供 Go speedtest 驱动核心）
 
 ## License & Third-Party Notices
 

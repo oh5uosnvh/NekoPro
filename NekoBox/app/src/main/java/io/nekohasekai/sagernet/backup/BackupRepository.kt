@@ -45,7 +45,7 @@ object BackupRepository {
             if (selection.rules) out.put("rules", array(SagerDatabase.rulesDao.allRules()))
         }
         if (selection.settings) PublicDatabase.instance.runInTransaction {
-            out.put("settings", array(PublicDatabase.kvPairDao.all()))
+            out.put("settings", array(PublicDatabase.kvPairDao.all().filterNot { RetiredBandwidthSettings.contains(it.key) }))
         }
         return out.toString(2).also { require(it.toByteArray().size <= BackupArchive.MAX_BYTES) { "Backup exceeds size limit" } }
     }
@@ -114,7 +114,7 @@ object BackupRepository {
             it.forEach(::validateSetting)
         }
         require(profiles != null || rules != null || settings != null) { "Select at least one available section" }
-        return RestorePlan(profiles, groups, rules, settings)
+        return RestorePlan(profiles, groups, rules, settings?.filterNot { RetiredBandwidthSettings.contains(it.key) })
     }
 
     @Suppress("DEPRECATION")

@@ -399,7 +399,7 @@ class RouteSettingsActivity(
         }
     }
 
-    class MyPreferenceFragmentCompat : PreferenceFragmentCompat() {
+    class MyPreferenceFragmentCompat : Pre26PreferenceFragment() {
 
         var activity: RouteSettingsActivity? = null
 
@@ -422,7 +422,6 @@ class RouteSettingsActivity(
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
 
-            SurgePreferenceStyler.applyTo(this)
             ViewCompat.setOnApplyWindowInsetsListener(listView, ListListener)
 
             activity?.apply {

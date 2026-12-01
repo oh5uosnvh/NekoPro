@@ -23,7 +23,6 @@ import java.util.Locale
 private const val KIBIBYTE = 1024.0
 private const val MEBIBYTE = 1024.0 * 1024.0
 private const val GIBIBYTE = 1024.0 * 1024.0 * 1024.0
-private const val BITS_PER_MEGABIT = 1_000_000.0
 private const val SIGNIFICANT_DIRECT_RATE_BYTES = 4096L
 private const val IDLE_PROXY_RATE_BYTES = 2048L
 
@@ -44,8 +43,7 @@ internal fun formatBinaryByteRate(bytesPerSecond: Long): String {
 /**
  * Bottom Surge-styled live throughput and connection status bar.
  *
- * Supports both live VPN session throughput (`updateSpeed`) and in-app node/group SpeedTest
- * telemetry (`updateLiveSpeedTest`) so the bar always reflects real active bandwidth.
+ * Shows live VPN throughput and connection status.
  */
 class StatsBar @JvmOverloads constructor(
     context: Context,
@@ -61,7 +59,6 @@ class StatsBar @JvmOverloads constructor(
     var allowShow = true
 
     @Volatile
-    private var isSpeedTestActive = false
 
     override fun getBehavior(): YourBehavior {
         if (!this::behavior.isInitialized) behavior = YourBehavior { allowShow }
@@ -120,7 +117,6 @@ class StatsBar @JvmOverloads constructor(
     private fun updateStatusDotColor(state: BaseService.State) {
         ensureViewsBound()
         val colorRes = when {
-            isSpeedTestActive -> R.color.surge_amber
             state == BaseService.State.Connected -> R.color.surge_green
             state == BaseService.State.Connecting || state == BaseService.State.Stopping -> R.color.surge_amber
             else -> R.color.surge_status_idle
@@ -137,16 +133,14 @@ class StatsBar @JvmOverloads constructor(
             delay(100L)
             activity.whenStarted { what() }
         }
-        if (state == BaseService.State.Connected || isSpeedTestActive) {
+        if (state == BaseService.State.Connected) {
             postWhenStarted {
                 if (allowShow) performShow()
-                if (!isSpeedTestActive) {
-                    setStatus(app.getText(R.string.vpn_connected))
-                }
+                setStatus(app.getText(R.string.vpn_connected))
             }
         } else {
             postWhenStarted {
-                if (!isSpeedTestActive) performHide()
+                performHide()
             }
             updateSpeed(0L, 0L, 0L, 0L)
             setStatus(
@@ -163,11 +157,6 @@ class StatsBar @JvmOverloads constructor(
 
     /**
      * Updates live VPN throughput on the bottom bar.
-     *
-     * WHY: In Rule routing mode (`geosite:cn` / `geoip:cn` -> `bypass`), domestic speedtest servers
-     * transfer exclusively over `direct`/`bypass`. Surfacing direct throughput when `showDirectSpeed`
-     * is enabled OR when direct traffic is active while proxy is idle ensures the bottom bar matches
-     * real network speed instead of displaying `0 B/s`.
      */
     @SuppressLint("SetTextI18n")
     fun updateSpeed(
@@ -176,7 +165,6 @@ class StatsBar @JvmOverloads constructor(
         txRateDirect: Long = 0L,
         rxRateDirect: Long = 0L,
     ) {
-        if (isSpeedTestActive) return
         ensureViewsBound()
         val proxyActive = (txRateProxy + rxRateProxy) >= IDLE_PROXY_RATE_BYTES
         val directActive = (txRateDirect + rxRateDirect) >= SIGNIFICANT_DIRECT_RATE_BYTES
@@ -191,50 +179,7 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
-    /**
-     * Mirrors real-time throughput from an in-app node/group SpeedTest onto the bottom bar,
-     * displaying both `MB/s` and `Mbps` so the bottom bar matches the SpeedTest dialog 1:1.
-     */
-    @SuppressLint("SetTextI18n")
-    fun updateLiveSpeedTest(
-        statusLabel: CharSequence,
-        downloadBitsPerSecond: Long,
-        uploadBitsPerSecond: Long,
-    ) {
-        ensureViewsBound()
-        isSpeedTestActive = true
-        hideOnScroll = false
-        updateStatusDotColor(DataStore.serviceState)
-        if (allowShow) performShow()
-        setStatus(statusLabel)
-
-        val txBytesPerSec = (uploadBitsPerSecond.coerceAtLeast(0L)) / 8L
-        val rxBytesPerSec = (downloadBitsPerSecond.coerceAtLeast(0L)) / 8L
-        val txMbps = if (uploadBitsPerSecond > 0L) {
-            String.format(Locale.US, " (%.1f Mbps)", uploadBitsPerSecond / BITS_PER_MEGABIT)
-        } else {
-            ""
-        }
-        val rxMbps = if (downloadBitsPerSecond > 0L) {
-            String.format(Locale.US, " (%.1f Mbps)", downloadBitsPerSecond / BITS_PER_MEGABIT)
-        } else {
-            ""
-        }
-        txText.text = "▲ ${formatBinaryByteRate(txBytesPerSec)}$txMbps"
-        rxText.text = "▼ ${formatBinaryByteRate(rxBytesPerSec)}$rxMbps"
-    }
-
-    /**
-     * Clears the in-app SpeedTest override and restores live VPN status/speed state.
-     */
-    fun clearLiveSpeedTest() {
-        if (!isSpeedTestActive) return
-        isSpeedTestActive = false
-        changeState(DataStore.serviceState)
-    }
-
     fun testConnection() {
-        if (isSpeedTestActive) return
         val activity = context as MainActivity
         isEnabled = false
         setStatus(app.getText(R.string.connection_test_testing))

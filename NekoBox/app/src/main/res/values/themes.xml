@@ -50,9 +50,7 @@
         <item name="android:listPopupWindowStyle">@style/Widget.NekoPro.ListPopupWindow</item>
         <item name="popupMenuBackground">@drawable/bg_surge_popup_menu</item>
 
-        <item name="alertDialogTheme">
-            @style/ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet
-        </item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.SagerNet.AlertDialog</item>
 
         <item name="materialAlertDialogTheme">
             @style/ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet
@@ -107,9 +105,7 @@
         <item name="android:listPopupWindowStyle">@style/Widget.NekoPro.ListPopupWindow</item>
         <item name="popupMenuBackground">@drawable/bg_surge_popup_menu</item>
 
-        <item name="alertDialogTheme">
-            @style/ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet
-        </item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.SagerNet.AlertDialog</item>
 
         <item name="materialAlertDialogTheme">
             @style/ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet
@@ -176,7 +172,13 @@
         <item name="cornerSize">@dimen/ui_unified_popup_radius</item>
     </style>
 
+    <!-- AndroidX Preference creates plain AppCompat dialogs, including custom list layouts. -->
+    <style name="ThemeOverlay.SagerNet.AlertDialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet">
+        <item name="android:windowBackground">@drawable/pre26_dialog_background</item>
+    </style>
+
     <style name="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet">
+        <item name="android:dialogCornerRadius">@dimen/ui_unified_popup_radius</item>
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Dialog</item>
         <item name="colorSurface">@color/surge_surface</item>
         <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.SagerNet.Dialog</item>

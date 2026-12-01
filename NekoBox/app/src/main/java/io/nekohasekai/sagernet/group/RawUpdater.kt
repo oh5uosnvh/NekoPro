@@ -22,6 +22,7 @@ import io.nekohasekai.sagernet.ktx.*
 import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import io.nekohasekai.sagernet.fmt.shadowsocksr.parseClashShadowsocksR
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import moe.matsuri.nb4a.utils.Util
 import org.ini4j.Ini
@@ -47,7 +48,7 @@ object RawUpdater : GroupUpdater() {
     private const val MAX_YAML_ALIASES = 8
     private const val MAX_YAML_NESTING_DEPTH = 20
     private val KNOWN_UNSUPPORTED_CLASH_TYPES = setOf(
-        "ssr", "ssh", "shadowtls", "naive", "direct", "reject", "reject-drop", "pass", "dns",
+        "ssh", "shadowtls", "naive", "direct", "reject", "reject-drop", "pass", "dns",
     )
     private val HTML_DOCUMENT_PREFIX = Regex("""(?is)^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<script\b)""")
 
@@ -659,6 +660,8 @@ object RawUpdater : GroupUpdater() {
                                 })
                             }
 
+                            "ssr", "shadowsocksr" -> proxies.add(parseClashShadowsocksR(proxy))
+
                             "ss" -> {
                                 val server = proxy.optStr("server") ?: return@runCatching
                                 val port = proxy.optInt("port") ?: return@runCatching
@@ -1018,6 +1021,7 @@ object RawUpdater : GroupUpdater() {
 
                             "anytls" -> {
                                 val bean = AnyTLSBean()
+                                val verifyFlags = mutableListOf<Boolean>()
                                 for ((rawKey, rawVal) in proxy) {
                                     if (rawVal == null) continue
                                     when (rawKey?.toString()?.replace("_", "-")) {
@@ -1030,8 +1034,9 @@ object RawUpdater : GroupUpdater() {
                                             moe.matsuri.nb4a.proxy.anytls.parseAnyTLSClashCertificatePin(rawVal)
 
                                         "sni", "server-name" -> bean.sni = rawVal.toString()
-                                        "skip-cert-verify", "insecure", "allow-insecure" -> bean.allowInsecure =
+                                        "skip-cert-verify", "insecure", "allow-insecure" -> verifyFlags.add(
                                             rawVal.toString().equals("true", ignoreCase = true) || rawVal.toString() == "1"
+                                        )
 
                                         "alpn" -> {
                                             val alpn = when (rawVal) {
@@ -1044,6 +1049,8 @@ object RawUpdater : GroupUpdater() {
                                     }
                                 }
                                 if (bean.serverAddress.isNullOrBlank()) return@runCatching
+                                // If aliases disagree, keep certificate verification enabled.
+                                bean.allowInsecure = verifyFlags.isNotEmpty() && verifyFlags.all { it }
                                 if (bean.utlsFingerprint.isNullOrBlank() && globalClientFingerprint.isNotBlank()) {
                                     bean.utlsFingerprint = globalClientFingerprint
                                 }

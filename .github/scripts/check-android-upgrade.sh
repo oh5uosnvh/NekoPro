@@ -102,6 +102,8 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
 
 # Privacy is an overflow action now, not a top-level toolbar button.
 wait_for_view resource-id "$pkg:id/profile_ip_info" >/dev/null
+wait_for_view text '42ms' >/dev/null
+ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe single >/dev/null
 open_overflow
 read -r x y <<< "$(wait_for_view text 'Hide topology information')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
@@ -151,21 +153,23 @@ for parent in 'TCPing' 'URL Test'; do
   wait_for_view text 'Test untested' >/dev/null
   read -r x y <<< "$(wait_for_view content-desc "$parent")"
   "${adb_cmd[@]}" shell input tap "$x" "$y"
-  wait_for_view text 'Speed and topology' >/dev/null
+  wait_for_view text 'Test group topology' >/dev/null
   "${adb_cmd[@]}" shell input keyevent 4
   wait_for_view text "$marker" >/dev/null
 done
 open_overflow
-read -r x y <<< "$(wait_for_view text 'Speed and topology')"
+read -r x y <<< "$(wait_for_view text 'Test group topology')"
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+texts = {n.get("text", "") for n in ET.fromstring(sys.stdin.read()).iter("node")}
+assert not texts.intersection({"Speed and topology", "Test speed", "By Download Speed", "By Upload Speed"})
+'
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'Test speed' >/dev/null
-wait_for_view text 'Test topology' >/dev/null
-read -r x y <<< "$(wait_for_view content-desc 'Speed and topology')"
-"${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'TCPing' >/dev/null
+wait_for_view text 'Test group topology' >/dev/null
+wait_for_view resource-id android:id/button1 >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
 wait_for_view text "$marker" >/dev/null
-printf 'TCP, URL and combined speed/topology submenus expose the expected actions.\n'
+printf 'TCPing and URL Test retain their submenus. Group topology opens its confirmation directly.\n'
 
 read -r x y <<< "$(wait_for_view resource-id "$pkg:id/native_topbar_add")"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
@@ -203,20 +207,15 @@ read -r x y <<< "$(wait_for_view text 'Sort and appearance')"
 read -r x y <<< "$(wait_for_view text 'Dual Column')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view content-desc 'Topology tested' >/dev/null
-xml=$(ui_dump)
-python3 -c '
-import sys, xml.etree.ElementTree as ET
-removed = {"profile_ip_info", "profile_speed_test", "profile_speed_result"}
-for node in ET.fromstring(sys.stdin.read()).iter("node"):
-    assert node.get("resource-id", "").split("/")[-1] not in removed, "Dual-column card leaked hidden speed/topology views"
-' <<< "$xml"
+wait_for_view resource-id "$pkg:id/double_column_menu" >/dev/null
+ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe dual >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/dual-column.png"
 read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view resource-id android:id/button3 >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/topology-details.png"
 "${adb_cmd[@]}" shell input keyevent 4
-printf 'Dual-column cards hide speed and inline topology, preserving cached topology details.\n'
+printf 'Dual-column cards retain the cached topology dialog and omit the inline panel.\n'
 open_overflow
 read -r x y <<< "$(wait_for_view text 'DoH and hosts')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"

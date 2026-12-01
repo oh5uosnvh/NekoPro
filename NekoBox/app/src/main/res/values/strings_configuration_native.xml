@@ -17,9 +17,6 @@
     <string name="native_test_all">Test all</string>
     <string name="native_test_failed">Retest failed</string>
     <string name="native_test_untested">Test untested</string>
-    <string name="native_speed_topology">Speed and topology</string>
-    <string name="native_test_speed">Test speed</string>
-    <string name="native_test_topology">Test topology</string>
     <string name="native_test_empty">No matching nodes to test</string>
     <string name="native_no_failed">No failed nodes to retest</string>
     <string name="native_no_untested">No untested nodes</string>

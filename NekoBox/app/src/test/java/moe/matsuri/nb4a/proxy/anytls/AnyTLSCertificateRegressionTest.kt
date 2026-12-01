@@ -67,7 +67,7 @@ class AnyTLSCertificateRegressionTest {
             certificateSha256 = "$base64\n$other"
             utlsFingerprint = "safari"
         }
-        val tls = buildSingBoxOutboundAnyTLSBean(bean, globalAllowInsecure = false).tls
+        val tls = buildSingBoxOutboundAnyTLSBean(bean).tls
         assertEquals(listOf(base64, other), tls.certificate_sha256)
         assertEquals("safari", tls.utls.fingerprint)
         assertNull(tls.insecure)
@@ -75,11 +75,12 @@ class AnyTLSCertificateRegressionTest {
         assertEquals(listOf(base64, other), options["certificate_sha256"])
         assertNull(options["certificate_public_key_sha256"])
         assertNull(options["insecure"])
-        assertEquals(true, buildSingBoxOutboundAnyTLSBean(bean, globalAllowInsecure = true).tls.insecure)
+        bean.allowInsecure = true
+        assertEquals(true, buildSingBoxOutboundAnyTLSBean(bean).tls.insecure)
         bean.certificateSha256 = "not a pin"
-        assertThrows(IllegalArgumentException::class.java) { buildSingBoxOutboundAnyTLSBean(bean, false) }
+        assertThrows(IllegalArgumentException::class.java) { buildSingBoxOutboundAnyTLSBean(bean) }
         bean.certificateSha256 = ""
-        assertNull(buildSingBoxOutboundAnyTLSBean(bean, false).tls.certificate_sha256)
+        assertNull(buildSingBoxOutboundAnyTLSBean(bean).tls.certificate_sha256)
     }
 
     @Test

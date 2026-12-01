@@ -1,6 +1,5 @@
 package moe.matsuri.nb4a.proxy.anytls
 
-import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.ktx.blankAsNull
 import io.nekohasekai.sagernet.ktx.linkBuilder
@@ -11,13 +10,7 @@ import moe.matsuri.nb4a.SingBoxOptions
 import moe.matsuri.nb4a.utils.listByLineOrComma
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_AnyTLSOptions =
-    buildSingBoxOutboundAnyTLSBean(bean, DataStore.globalAllowInsecure)
-
-internal fun buildSingBoxOutboundAnyTLSBean(
-    bean: AnyTLSBean,
-    globalAllowInsecure: Boolean,
-): SingBoxOptions.Outbound_AnyTLSOptions {
+fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_AnyTLSOptions {
     return SingBoxOptions.Outbound_AnyTLSOptions().apply {
         type = "anytls"
         server = bean.serverAddress
@@ -27,7 +20,7 @@ internal fun buildSingBoxOutboundAnyTLSBean(
         tls = SingBoxOptions.OutboundTLSOptions().apply {
             enabled = true
             server_name = bean.sni.blankAsNull()
-            if (bean.allowInsecure == true || globalAllowInsecure) insecure = true
+            if (bean.allowInsecure == true) insecure = true
             val parsedPins = parseAnyTLSCertificatePins(bean.certificateSha256)
             val customPem = bean.certificates.blankAsNull()
             // Fail fast before core start: sing-box rejects combining PEM CA certs with leaf SHA-256 pins.
@@ -39,11 +32,10 @@ internal fun buildSingBoxOutboundAnyTLSBean(
             customPem?.let {
                 certificate = it
             }
-            bean.utlsFingerprint.blankAsNull()?.let {
-                utls = SingBoxOptions.OutboundUTLSOptions().apply {
-                    enabled = true
-                    fingerprint = it
-                }
+            // Match pre26's default handshake for links without an explicit fingerprint.
+            utls = SingBoxOptions.OutboundUTLSOptions().apply {
+                enabled = true
+                fingerprint = bean.utlsFingerprint?.trim().blankAsNull() ?: "chrome"
             }
             bean.echConfig.blankAsNull()?.let {
                 // In new version, some complex options will be deprecated, so we just do this.
@@ -71,8 +63,7 @@ internal fun buildSingBoxOutboundAnyTLSBean(
 }
 
 fun AnyTLSBean.toUri(): String {
-    // The standard AnyTLS URI has no certificate pin; only universal sharing preserves it.
-    if (!certificateSha256.isNullOrBlank()) return toUniversalLink()
+    if (!canUseAnyTLSUri()) return toUniversalLink()
     val builder = linkBuilder()
         .host(serverAddress!!)
         .port(serverPort!!)
@@ -97,11 +88,15 @@ fun AnyTLSBean.toUri(): String {
     return builder.toLink("anytls")
 }
 
+internal fun AnyTLSBean.canUseAnyTLSUri(): Boolean = certificateSha256.isNullOrBlank() &&
+    certificates.isNullOrBlank() && echConfig.isNullOrBlank()
+
 private val ANYTLS_SCHEME_REGEX = Regex("^anytls://", RegexOption.IGNORE_CASE)
 
 fun parseAnytls(url: String): AnyTLSBean {
     // https://github.com/anytls/anytls-go/blob/main/docs/uri_scheme.md
     val trimmed = url.trim()
+    require(ANYTLS_SCHEME_REGEX.containsMatchIn(trimmed)) { "invalid AnyTLS scheme" }
     val replaced = ANYTLS_SCHEME_REGEX.replaceFirst(trimmed, "https://")
     val link = replaced.toHttpUrlOrNull() ?: error(
         "invalid anytls link ${url.redactLink()}"
@@ -121,8 +116,6 @@ fun parseAnytls(url: String): AnyTLSBean {
         sni = link.queryParameter("sni") ?: ""
         alpn = link.queryParameter("alpn") ?: ""
         allowInsecure = link.queryParameter("insecure")?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
-        link.queryParameter("fp")?.let {
-            utlsFingerprint = it
-        }
+        utlsFingerprint = link.queryParameter("fp")?.trim().orEmpty()
     }
 }

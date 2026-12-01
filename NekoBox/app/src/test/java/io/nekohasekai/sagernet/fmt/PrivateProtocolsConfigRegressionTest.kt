@@ -2,7 +2,13 @@ package io.nekohasekai.sagernet.fmt
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.esotericsoftware.kryo.io.ByteBufferInput
+import com.esotericsoftware.kryo.io.ByteBufferOutput
 import io.nekohasekai.sagernet.IPv6Mode
+import io.nekohasekai.sagernet.backup.LegacyBackupCodec
+import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
+import io.nekohasekai.sagernet.ktx.parseProxies
+import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
@@ -18,7 +24,7 @@ import org.junit.Test
 
 /** No Android/Room mocks, no alternate builder: inject platform inputs into buildConfig itself. */
 class PrivateProtocolsConfigRegressionTest {
-    private class Environment : ConfigBuildEnvironment {
+    private class Environment(override val globalAllowInsecure: Boolean = false) : ConfigBuildEnvironment {
         override fun group(id: Long): ProxyGroup? = null
         override fun profiles(ids: List<Long>): List<ProxyEntity> = emptyList()
         override fun profile(id: Long): ProxyEntity? = null
@@ -44,12 +50,16 @@ class PrivateProtocolsConfigRegressionTest {
         override val resolveDestination = false
         override val bypassLanInCore = false
         override val globalCustomConfig = ""
-        override val globalAllowInsecure = false
     }
 
-    private fun finalJson(bean: AbstractBean, testing: Boolean, exporting: Boolean = false): JsonObject {
+    private fun finalJson(
+        bean: AbstractBean,
+        testing: Boolean,
+        exporting: Boolean = false,
+        globalAllowInsecure: Boolean = false,
+    ): JsonObject {
         val entity = ProxyEntity(id = 77, groupId = 9).putBean(bean)
-        val result = buildConfig(entity, forTest = testing, forExport = exporting, environment = Environment())
+        val result = buildConfig(entity, forTest = testing, forExport = exporting, environment = Environment(globalAllowInsecure))
         assertTrue(result.externalIndex.all { it.chain.isEmpty() })
         val root = JsonParser.parseString(result.config).asJsonObject
         val directory = System.getProperty("NEKOPRO_FIXTURE_DIR") ?: System.getenv("NEKOPRO_FIXTURE_DIR")
@@ -76,6 +86,87 @@ class PrivateProtocolsConfigRegressionTest {
 
     private fun outbound(root: JsonObject): JsonObject = root.getAsJsonArray("outbounds")
         .map { it.asJsonObject }.single { it["tag"]?.asString == "proxy" }
+
+    @Test
+    fun standardAnyTlsImportKeepsTlsFieldsInConnectionAndProbe() = runBlocking<Unit> {
+        val link = "anytls://fixture-only@127.0.0.1/?insecure=1&sni=example.org&fp=chrome#standard"
+        val bean = RawUpdater.parseSubscription(link)!!.single() as AnyTLSBean
+        assertEquals(443, bean.serverPort)
+        val share = ProxyEntity().putBean(bean).toStdLink()
+        assertEquals(bean, parseProxies(share).single())
+        for (testing in listOf(false, true)) {
+            val tls = outbound(finalJson(bean, testing)).getAsJsonObject("tls")
+            assertTrue(tls["insecure"].asBoolean)
+            assertEquals("example.org", tls["server_name"].asString)
+            assertEquals("chrome", tls.getAsJsonObject("utls")["fingerprint"].asString)
+        }
+        val defaultFingerprint = parseProxies(link.replace("&fp=chrome", "")).single() as AnyTLSBean
+        assertEquals("chrome", outbound(finalJson(defaultFingerprint, false)).getAsJsonObject("tls").getAsJsonObject("utls")["fingerprint"].asString)
+        val strict = RawUpdater.parseSubscription(link.replace("insecure=1", "insecure=0"))!!.single() as AnyTLSBean
+        val tls = outbound(finalJson(strict, false, globalAllowInsecure = true)).getAsJsonObject("tls")
+        assertFalse(tls.has("insecure"))
+        strict.certificates = "fixture-ca"
+        assertTrue(ProxyEntity().putBean(strict).toStdLink().startsWith("sn://anytls?"))
+    }
+
+    @Test
+    fun ssrClashUriBackupAndConfigRetainParametersAndNetwork() = runBlocking<Unit> {
+        val bean = RawUpdater.parseSubscription("""
+            proxies:
+              - {name: SSR fixture, type: ssr, server: '2001:db8::5', port: 1234, cipher: aes-128-cfb, password: 'fixture:secret', protocol: auth_aes128_md5, protocol-param: '7:test', obfs: http_simple, obfs-param: example.org, udp: false}
+        """.trimIndent())!!.single() as ShadowsocksRBean
+        val entity = ProxyEntity().putBean(bean)
+        assertEquals(3, entity.type)
+        assertEquals(bean, parseProxies(entity.toStdLink()).single())
+        assertEquals(bean, parseUniversal(bean.toUniversalLink()))
+        val buffer = ByteBufferOutput(256, -1).apply { entity.serializeToBuffer(this) }.toBytes()
+        val restored = ProxyEntity().apply { deserializeFromBufferStrict(ByteBufferInput(buffer)) }.requireBean()
+        assertEquals(bean, restored)
+        for (testing in listOf(false, true)) {
+            val outbound = outbound(finalJson(restored, testing))
+            val expected = mapOf("type" to "shadowsocksr", "server" to "2001:db8::5", "server_port" to "1234",
+                "method" to "aes-128-cfb", "password" to "fixture:secret", "protocol" to "auth_aes128_md5",
+                "protocol_param" to "7:test", "obfs" to "http_simple", "obfs_param" to "example.org", "network" to "tcp")
+            expected.forEach { (key, value) -> assertEquals(key, value, outbound[key].asString) }
+        }
+    }
+
+    @Test
+    fun pre26LegacySsrRetainsOriginalTypeAndVersionZeroBlob() {
+        val legacy = ByteBufferOutput(128, -1).apply {
+            writeInt(0)
+            writeString("example.org")
+            writeInt(443)
+            listOf("aes-128-cfb", "fixture-only", "origin", "", "plain", "").forEach(::writeString)
+            writeInt(1)
+            listOf("Legacy SSR", "", "").forEach(::writeString)
+        }.toBytes()
+        val payload = ByteBufferOutput(256, -1).apply {
+            writeInt(0)
+            writeLong(9L) // profile id
+            writeLong(1L) // group id
+            writeInt(3)
+            writeLong(2L) // order
+            writeLong(3L) // tx
+            writeLong(4L) // rx
+            writeInt(0) // status
+            writeInt(10) // ping
+            writeString("fixture-uuid")
+            writeString(null) // error
+            writeVarInt(legacy.size, true)
+            writeBytes(legacy)
+            writeBoolean(false) // dirty
+        }.toBytes()
+        val input = ByteBufferInput(LegacyBackupCodec.profileBytes(payload, pre26 = true))
+        val entity = ProxyEntity().apply { deserializeFromBufferStrict(input) }
+        assertEquals(payload.size, input.position())
+        assertEquals(9L, entity.id)
+        assertEquals(3, entity.type)
+        val bean = entity.requireBean() as ShadowsocksRBean
+        assertEquals("Legacy SSR", bean.name)
+        assertEquals("fixture-only", bean.password)
+        assertEquals("tcp,udp", bean.network())
+    }
 
     private fun ninja(index: Int, network: String = "tcp", tls: Boolean = true, pass: Boolean = true): String = """
         - name: fixture-$index

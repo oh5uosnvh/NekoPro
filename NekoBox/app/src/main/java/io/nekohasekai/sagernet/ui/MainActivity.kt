@@ -426,6 +426,17 @@ class MainActivity : ThemedActivity(),
             ?: supportFragmentManager.findFragmentById(R.id.fragment_holder)) as? ConfigurationFragment
     }
 
+    internal fun openConfigurationGroup(groupId: Long) {
+        val configuration = retainedConfigurationFragment() ?: return
+        if (configuration.view == null) return
+        val position = configuration.adapter.groupList.indexOfFirst { it.id == groupId }
+        if (position < 0) return
+        navigatingBack = true
+        try { displayFragment(configuration) }
+        finally { navigatingBack = false }
+        configuration.requestGroupPage(position)
+    }
+
     private fun activeToolbarFragment(): ToolbarFragment? {
         val secondary = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? ToolbarFragment
         if (secondary != null && !secondary.isHidden) return secondary
@@ -591,7 +602,6 @@ class MainActivity : ThemedActivity(),
             txRateDirect = stats.txRateDirect,
             rxRateDirect = stats.rxRateDirect,
         )
-        retainedConfigurationFragment()?.onLiveSpeedSample(stats)
     }
 
     override fun cbTrafficUpdate(data: TrafficData) {

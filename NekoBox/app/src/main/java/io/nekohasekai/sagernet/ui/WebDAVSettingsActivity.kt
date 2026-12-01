@@ -6,7 +6,6 @@ import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
-import androidx.preference.PreferenceFragmentCompat
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
@@ -33,7 +32,7 @@ class WebDAVSettingsActivity : ThemedActivity() {
 
     override fun onSupportNavigateUp(): Boolean { finish(); return true }
 
-    class WebDAVSettingsFragment : PreferenceFragmentCompat() {
+    class WebDAVSettingsFragment : Pre26PreferenceFragment() {
         private var testing = false
 
         override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {

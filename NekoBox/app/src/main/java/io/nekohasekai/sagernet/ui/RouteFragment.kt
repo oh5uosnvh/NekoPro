@@ -446,11 +446,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     RouteOutboundMenu.color(rule.outbound)))
                 routeOutbound.isClickable = true
                 routeOutbound.isFocusable = true
-                routeOutbound.minHeight = (48 * resources.displayMetrics.density).toInt()
-                routeOutbound.gravity = android.view.Gravity.CENTER_VERTICAL
-                routeOutbound.setBackgroundResource(routeOutbound.context.theme.resolveResourceId(
-                    androidx.appcompat.R.attr.selectableItemBackgroundBorderless,
-                ))
                 routeOutbound.contentDescription = getString(R.string.route_quick_choose, rule.displayOutbound())
                 routeOutbound.setOnClickListener { anchor ->
                     showQuickOutbound(anchor, rule.id, rule.outbound)

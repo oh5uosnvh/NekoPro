@@ -13,7 +13,6 @@
     <string name="card_ip_probe_failed">Topology test failed. Check node connectivity.</string>
     <string name="card_ip_probe_entry_only">Entry topology updated; node exit could not be reached.</string>
     <string name="card_ip_probe_complete">Node topology updated.</string>
-    <string name="card_speed_test">Speed</string>
     <string name="card_ip_probe_short">Topology</string>
     <string name="card_ip_probe_probing">Testing…</string>
     <string name="card_ip_tap_isp_hint">Tap to test topology (ISP &amp; exit)</string>

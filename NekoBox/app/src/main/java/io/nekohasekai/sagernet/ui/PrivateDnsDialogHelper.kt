@@ -16,7 +16,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -34,6 +33,7 @@ import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +47,23 @@ import moe.matsuri.nb4a.SingBoxDnsServerParser
  */
 object PrivateDnsDialogHelper {
 
+    private fun LinearLayout.addSwitch(labelRes: Int, checked: Boolean): ReferenceSwitch {
+        val label = TextView(context).apply {
+            setText(labelRes)
+            setTextColor(context.getColour(R.color.surge_text_primary))
+        }
+        val toggle = ReferenceSwitch(context).apply {
+            isChecked = checked
+            contentDescription = label.text
+        }
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(toggle)
+            label.setOnClickListener { toggle.performClick() }
+        })
+        return toggle
+    }
     /** Stable toolbar entry; empty basic/subscription groups can create their first setting. */
     fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false, onSaved: (() -> Unit)? = null) {
         val activity = fragment.activity as? AppCompatActivity ?: return
@@ -108,11 +125,7 @@ object PrivateDnsDialogHelper {
             }
             root.addView(input)
             inherit.setOnCheckedChangeListener { _, checked -> input.isEnabled = !checked }
-            val apply = SwitchCompat(activity).apply {
-                setText(R.string.group_hosts_apply)
-                isChecked = group.applyHosts
-            }
-            root.addView(apply)
+            val apply = root.addSwitch(R.string.group_hosts_apply, group.applyHosts)
             root.addView(TextView(activity).apply { setText(R.string.group_hosts_restore_help) })
             val dialog = MaterialAlertDialogBuilder(activity)
                 .setTitle(activity.getString(R.string.group_hosts_title, group.displayName()))
@@ -336,15 +349,9 @@ object PrivateDnsDialogHelper {
             root.addView(cachedScanBanner)
         }
 
-        val autoAdoptSwitch = SwitchCompat(activity).apply {
-            text = activity.getString(R.string.subscription_auto_adopt_node_dns)
-            setTextColor(activity.getColour(R.color.surge_text_primary))
-            isChecked = subscription?.autoAdoptNodeDns == true
-            setPadding(0, dp2px(4), 0, dp2px(8))
-        }
-        if (isSubscription) {
-            root.addView(autoAdoptSwitch)
-        }
+        val autoAdoptSwitch = if (isSubscription) {
+            root.addSwitch(R.string.subscription_auto_adopt_node_dns, subscription?.autoAdoptNodeDns == true)
+        } else ReferenceSwitch(activity)
 
         val manualLabel = TextView(activity).apply {
             text = activity.getString(R.string.private_dns_manual_input_label)

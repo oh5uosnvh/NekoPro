@@ -22,6 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.*
 import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
+import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
@@ -60,7 +61,7 @@ class GroupSettingsActivity(
     fun ProxyGroup.init() {
         DataStore.groupName = name ?: ""
         DataStore.groupType = type
-        DataStore.groupOrder = order
+        DataStore.groupOrder = order.takeIf { it in GroupOrder.ORIGIN..GroupOrder.BY_DELAY } ?: GroupOrder.ORIGIN
         DataStore.groupIsSelector = isSelector
 
         DataStore.frontProxy = frontProxy
@@ -647,7 +648,7 @@ class GroupSettingsActivity(
         }
     }
 
-    class MyPreferenceFragmentCompat : PreferenceFragmentCompat() {
+    class MyPreferenceFragmentCompat : Pre26PreferenceFragment() {
 
         var activity: GroupSettingsActivity? = null
 
@@ -670,7 +671,6 @@ class GroupSettingsActivity(
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
 
-            SurgePreferenceStyler.applyTo(this)
             ViewCompat.setOnApplyWindowInsetsListener(listView, ListListener)
         }
 

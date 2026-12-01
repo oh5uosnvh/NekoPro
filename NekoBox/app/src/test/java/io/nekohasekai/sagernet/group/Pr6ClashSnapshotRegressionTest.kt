@@ -141,7 +141,7 @@ class Pr6ClashSnapshotRegressionTest {
     }
 
     @Test
-    fun clashSubscriptionSkipsKnownUnsupportedTypesAndImportsWireGuard() = runBlocking<Unit> {
+    fun clashSubscriptionSkipsOldSnellAndImportsSsrAndWireGuard() = runBlocking<Unit> {
         val yaml = """
             proxies:
               - {name: legacy-ssr, type: ssr, server: ssr.example.com, port: 443, cipher: aes-256-cfb, password: p, obfs: plain, protocol: origin}
@@ -150,6 +150,6 @@ class Pr6ClashSnapshotRegressionTest {
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
         val parsed = RawUpdater.parseSubscription(yaml)
-        assertEquals(listOf("wg1", "kept"), parsed?.map { it.name })
+        assertEquals(listOf("legacy-ssr", "wg1", "kept"), parsed?.map { it.name })
     }
 }

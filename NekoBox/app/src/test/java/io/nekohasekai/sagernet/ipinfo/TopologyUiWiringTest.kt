@@ -62,7 +62,8 @@ class TopologyUiWiringTest {
         assertFalse(source.contains("AddressRedactor.cardTitle("))
         assertFalse(source.contains("AddressRedactor.redactAddress(rawAddress)"))
         assertTrue(source.contains("profileName.text = proxyEntity.displayName()"))
-        assertTrue(source.contains("profileAddress.setEndpoint(address)"))
+        assertTrue(source.contains("profileAddress.text = if (showAddress) proxyEntity.displayAddress() else \"\""))
+        assertTrue(source.contains("pf.alwaysShowAddress && !DataStore.hideNodeAddress"))
     }
 
     @Test
@@ -78,8 +79,6 @@ class TopologyUiWiringTest {
         assertTrue(source.contains("if (tested) R.drawable.bg_card_topology_tested else R.drawable.bg_card_action_pill"))
         val testedBackground = File(appDir, "src/main/res/drawable/bg_card_topology_tested.xml").readText()
         assertTrue(testedBackground.contains("<solid android:color=\"@color/surge_green\""))
-        assertTrue(source.contains("profileSpeedTest.isVisible = !select && !isDualColumn"))
-        assertTrue(source.contains("if (!select && !isDualColumn) speedTestResultText(proxyEntity) else null"))
         assertFalse(source.contains("alwaysShowAddress by lazy"))
     }
 
@@ -94,20 +93,29 @@ class TopologyUiWiringTest {
     }
 
     @Test
-    fun actionRowOwnsSpeedResultsAndDnsEntryExposesBothManagers() {
-        val xml = File(appDir, "src/main/res/layout/layout_profile.xml").readText()
+    fun topologyPrecedesProtocolInPre26StatusRow() {
         val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File(appDir, "src/main/res/layout/layout_profile.xml"))
-        val elements = doc.getElementsByTagName("TextView")
-        val result = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
-            .first { it.getAttribute("android:id") == "@+id/profile_speed_result" }
-        assertEquals("@+id/profile_action_row", (result.parentNode as org.w3c.dom.Element).getAttribute("android:id"))
-        assertEquals("2", result.getAttribute("android:maxLines"))
-        assertTrue(source.contains("return rates.joinToString(\"\\n\")"))
-        assertTrue(xml.contains("io.nekohasekai.sagernet.widget.ServerPortTextView"))
+        val elements = doc.getElementsByTagName("*")
+        val views = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
+            .associateBy { it.getAttribute("android:id").substringAfter('/') }
+        fun children(id: String) = views.getValue(id).childNodes.let { nodes ->
+            (0 until nodes.length).mapNotNull { nodes.item(it) as? org.w3c.dom.Element }
+                .map { it.getAttribute("android:id").substringAfter('/') }
+        }
+        assertEquals(listOf("profile_ip_probe", "profile_type", "profile_status"), children("status_row"))
+        assertEquals("?attr/colorPrimary", views.getValue("profile_ip_probe").getAttribute("android:textColor"))
+        assertEquals("?attr/colorPrimary", views.getValue("profile_type").getAttribute("android:textColor"))
+        assertEquals("1", views.getValue("profile_type").getAttribute("android:layout_weight"))
+        assertEquals("56dp", views.getValue("profile_status").getAttribute("android:minWidth"))
+        assertEquals("io.nekohasekai.sagernet.widget.EndpointTextView", views.getValue("profile_address").tagName)
+        assertEquals("io.nekohasekai.sagernet.widget.ProfileNameTextView", views.getValue("profile_name").tagName)
+        assertTrue(children("title_row").containsAll(listOf("traffic_text", "edit", "double_column_menu", "share", "remove")))
+        assertTrue(source.contains("dualColumnMenu.isVisible = !select && isDualColumn"))
+        assertTrue(source.contains("editButton.isVisible = !select && !isDualColumn"))
+        assertFalse(views.keys.any { it.startsWith("profile_speed") || it.startsWith("profile_action") })
         assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, hosts = which == 1)"))
         assertTrue(source.contains("getString(R.string.compact_doh), getString(R.string.compact_hosts)"))
-        assertTrue(source.contains("if (proxyEntity.speedTestMode == \"both\") \"download_upload\""))
     }
 
     @Test

@@ -11,6 +11,7 @@
                     <item android:id="@+id/action_new_socks" android:title="@string/action_socks" />
                     <item android:id="@+id/action_new_http" android:title="@string/action_http" />
                     <item android:id="@+id/action_new_ss" android:title="@string/action_shadowsocks" />
+                    <item android:id="@+id/action_new_ssr" android:title="@string/action_shadowsocksr" />
                     <item android:id="@+id/action_new_vmess" android:title="@string/action_vmess" />
                     <item android:id="@+id/action_new_vless" android:title="VLESS" />
                     <item android:id="@+id/action_new_anytls" android:title="AnyTLS" />
@@ -52,12 +53,7 @@
                     <item android:id="@+id/action_url_test_untested" android:title="@string/native_test_untested" />
                 </menu>
             </item>
-            <item android:id="@+id/action_speed_topology" android:title="@string/native_speed_topology">
-                <menu>
-                    <item android:id="@+id/action_speed_test_group" android:title="@string/native_test_speed" />
-                    <item android:id="@+id/action_probe_group_ip_info" android:title="@string/native_test_topology" />
-                </menu>
-            </item>
+            <item android:id="@+id/action_probe_group_ip_info" android:title="@string/action_probe_group_ip_info" />
             <item android:id="@+id/action_connection_test_clear_results" android:title="@string/connection_test_clear_results" />
             <item android:id="@+id/action_connection_test_delete_unavailable" android:title="@string/connection_test_delete_unavailable" />
             <item android:id="@+id/action_always_show_address" android:title="@string/compact_always_show_address" android:checkable="true" />
@@ -69,8 +65,6 @@
                         <item android:id="@+id/action_order_origin" android:title="@string/group_order_origin" />
                         <item android:id="@+id/action_order_by_name" android:title="@string/group_order_by_name" />
                         <item android:id="@+id/action_order_by_delay" android:title="@string/group_order_by_delay" />
-                        <item android:id="@+id/action_order_by_download_speed" android:title="@string/group_order_by_download_speed" />
-                        <item android:id="@+id/action_order_by_upload_speed" android:title="@string/group_order_by_upload_speed" />
                     </group>
                     <group android:id="@+id/group_layout_items" android:checkableBehavior="single">
                         <item android:id="@+id/action_layout_single" android:title="@string/layout_single" />

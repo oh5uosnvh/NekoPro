@@ -17,6 +17,8 @@ import io.nekohasekai.sagernet.fmt.naive.NaiveBean
 import io.nekohasekai.sagernet.fmt.naive.buildNaiveConfig
 import io.nekohasekai.sagernet.fmt.naive.toUri
 import io.nekohasekai.sagernet.fmt.shadowsocks.*
+import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
+import io.nekohasekai.sagernet.fmt.shadowsocksr.toUri
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.fmt.socks.toUri
@@ -38,6 +40,7 @@ import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ui.profile.*
 import moe.matsuri.nb4a.SingBoxOptions.MultiplexOptions
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import moe.matsuri.nb4a.proxy.anytls.canUseAnyTLSUri
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSSettingsActivity
 import moe.matsuri.nb4a.proxy.anytls.toUri
 import moe.matsuri.nb4a.proxy.xhttp.*
@@ -63,6 +66,7 @@ data class ProxyEntity(
     var socksBean: SOCKSBean? = null,
     var httpBean: HttpBean? = null,
     var ssBean: ShadowsocksBean? = null,
+    var ssrBean: ShadowsocksRBean? = null,
     var vmessBean: VMessBean? = null,
     var trojanBean: TrojanBean? = null,
     var trojanGoBean: TrojanGoBean? = null,
@@ -81,6 +85,7 @@ data class ProxyEntity(
     var nekoBean: NekoBean? = null,
     var configBean: ConfigBean? = null,
     var xhttpBean: XhttpBean? = null,
+    // Legacy Room columns and profile parcel fields, kept for database/backup compatibility.
     @ColumnInfo(defaultValue = "''") var speedTestMode: String = "",
     @ColumnInfo(defaultValue = "0") var speedTestDownloadBitsPerSecond: Long = 0L,
     @ColumnInfo(defaultValue = "0") var speedTestUploadBitsPerSecond: Long = 0L,
@@ -96,6 +101,7 @@ data class ProxyEntity(
         const val TYPE_SOCKS = 0
         const val TYPE_HTTP = 1
         const val TYPE_SS = 2
+        const val TYPE_SSR = 3
         const val TYPE_VMESS = 4
         const val TYPE_TROJAN = 6
 
@@ -252,6 +258,7 @@ data class ProxyEntity(
             TYPE_SOCKS -> socksBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(SOCKSBean())
             TYPE_HTTP -> httpBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(HttpBean())
             TYPE_SS -> ssBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(ShadowsocksBean())
+            TYPE_SSR -> ssrBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(ShadowsocksRBean())
             TYPE_VMESS -> vmessBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(VMessBean())
             TYPE_TROJAN -> trojanBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(TrojanBean())
             TYPE_TROJAN_GO -> trojanGoBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(TrojanGoBean())
@@ -289,6 +296,7 @@ data class ProxyEntity(
             TYPE_SOCKS -> socksBean!!.protocolName()
             TYPE_HTTP -> if (httpBean!!.isTLS()) "HTTPS" else "HTTP"
             TYPE_SS -> "Shadowsocks"
+            TYPE_SSR -> "ShadowsocksR"
             TYPE_VMESS -> if (vmessBean!!.isVLESS) "VLESS" else "VMess"
             TYPE_TROJAN -> "Trojan"
             TYPE_TROJAN_GO -> "Trojan-Go"
@@ -320,6 +328,7 @@ data class ProxyEntity(
             TYPE_SOCKS -> socksBean
             TYPE_HTTP -> httpBean
             TYPE_SS -> ssBean
+            TYPE_SSR -> ssrBean
             TYPE_VMESS -> vmessBean
             TYPE_TROJAN -> trojanBean
             TYPE_TROJAN_GO -> trojanGoBean
@@ -351,7 +360,7 @@ data class ProxyEntity(
 
     fun haveStandardLink(): Boolean {
         return when (val bean = requireBean()) {
-            is AnyTLSBean -> bean.certificateSha256.isNullOrBlank()
+            is AnyTLSBean -> bean.canUseAnyTLSUri()
             is SSHBean -> false
             is WireGuardBean -> false
             is ShadowTLSBean -> false
@@ -369,6 +378,7 @@ data class ProxyEntity(
             is SOCKSBean -> toUri()
             is HttpBean -> toUri()
             is ShadowsocksBean -> toUri()
+            is ShadowsocksRBean -> toUri()
             is VMessBean -> toUriVMessVLESSTrojan(false)
             is TrojanBean -> toUriVMessVLESSTrojan(true)
             is TrojanGoBean -> toUri()
@@ -476,6 +486,7 @@ data class ProxyEntity(
         socksBean = null
         httpBean = null
         ssBean = null
+        ssrBean = null
         vmessBean = null
         trojanBean = null
         trojanGoBean = null
@@ -509,6 +520,11 @@ data class ProxyEntity(
             is ShadowsocksBean -> {
                 type = TYPE_SS
                 ssBean = bean
+            }
+
+            is ShadowsocksRBean -> {
+                type = TYPE_SSR
+                ssrBean = bean
             }
 
             is VMessBean -> {
@@ -613,6 +629,7 @@ data class ProxyEntity(
                 TYPE_SOCKS -> SocksSettingsActivity::class.java
                 TYPE_HTTP -> HttpSettingsActivity::class.java
                 TYPE_SS -> ShadowsocksSettingsActivity::class.java
+                TYPE_SSR -> ShadowsocksRSettingsActivity::class.java
                 TYPE_VMESS -> VMessSettingsActivity::class.java
                 TYPE_TROJAN -> TrojanSettingsActivity::class.java
                 TYPE_TROJAN_GO -> TrojanGoSettingsActivity::class.java
@@ -661,36 +678,6 @@ data class ProxyEntity(
 
         @Query(
             """UPDATE proxy_entities SET
-                speedTestMode = :mode,
-                speedTestDownloadBitsPerSecond = :downloadBitsPerSecond,
-                speedTestUploadBitsPerSecond = :uploadBitsPerSecond,
-                status = CASE WHEN status = 1 THEN 1 ELSE 0 END,
-                error = CASE WHEN status = 1 THEN error ELSE NULL END
-                WHERE id = :proxyId"""
-        )
-        fun updateSpeedTestResult(
-            proxyId: Long,
-            mode: String,
-            downloadBitsPerSecond: Long,
-            uploadBitsPerSecond: Long,
-        ): Int
-
-        @Query(
-            """UPDATE proxy_entities SET
-                speedTestMode = '',
-                speedTestDownloadBitsPerSecond = 0,
-                speedTestUploadBitsPerSecond = 0,
-                status = CASE WHEN status = 1 THEN 1 ELSE 2 END,
-                error = CASE WHEN status = 1 THEN error ELSE :error END
-                WHERE id = :proxyId"""
-        )
-        fun updateSpeedTestFailure(
-            proxyId: Long,
-            error: String,
-        ): Int
-
-        @Query(
-            """UPDATE proxy_entities SET
                 entryIp = :entryIp,
                 entryProvider = :entryProvider,
                 exitIp = :exitIp,
@@ -721,10 +708,7 @@ data class ProxyEntity(
             """UPDATE proxy_entities SET
                 status = 0,
                 ping = 0,
-                error = NULL,
-                speedTestMode = '',
-                speedTestDownloadBitsPerSecond = 0,
-                speedTestUploadBitsPerSecond = 0
+                error = NULL
                 WHERE groupId = :groupId"""
         )
         fun clearTestResults(groupId: Long): Int

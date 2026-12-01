@@ -3,7 +3,6 @@ module libcore
 go 1.26.0
 
 require (
-	github.com/Mahdi-zarei/speedtest-go v1.7.13-0.20260107171856-79c565dfd83a
 	github.com/exclavenetwork/sing-juicity v0.3.1
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/matsuridayo/libneko v1.0.0 // replaced

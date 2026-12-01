@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="@dimen/ui_unified_popup_radius"
+    android:insetTop="@dimen/ui_unified_popup_radius"
+    android:insetRight="@dimen/ui_unified_popup_radius"
+    android:insetBottom="@dimen/ui_unified_popup_radius">
+    <shape android:shape="rectangle">
+        <corners android:radius="@dimen/ui_unified_popup_radius" />
+        <solid android:color="?attr/colorSurface" />
+    </shape>
+</inset>

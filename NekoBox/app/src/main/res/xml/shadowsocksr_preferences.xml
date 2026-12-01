@@ -1,0 +1,54 @@
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <EditTextPreference
+        app:key="name"
+        app:title="@string/profile_name"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="serverAddress"
+        app:title="@string/server_address"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="serverPort"
+        app:title="@string/server_port"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="method"
+        app:title="@string/enc_method"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="password"
+        app:title="@string/password"
+        app:dialogLayout="@layout/layout_password_dialog" />
+
+    <EditTextPreference
+        app:key="protocol"
+        app:title="@string/protocol"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="protocolParam"
+        app:title="@string/protocol_param"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="obfs"
+        app:title="@string/obfs"
+        app:useSimpleSummaryProvider="true" />
+
+    <EditTextPreference
+        app:key="obfsParam"
+        app:title="@string/obfs_param"
+        app:useSimpleSummaryProvider="true" />
+
+    <moe.matsuri.nb4a.ui.SimpleMenuPreference
+        app:entries="@array/ssr_network_entries"
+        app:entryValues="@array/ssr_network_values"
+        app:key="network"
+        app:title="@string/ssr_network"
+        app:useSimpleSummaryProvider="true" />
+</PreferenceScreen>

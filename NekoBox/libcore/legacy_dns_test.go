@@ -135,7 +135,7 @@ func (testLegacyLocal) Exchange(*ExchangeContext, []byte) error {
 // TestDirectDnsFallbackRecoversFromPrimaryServfail verifies that when the primary
 // direct DoH resolver returns SERVFAIL for a node hostname (e.g. an airport .sbs
 // domain), the ConfigBuilder-style `dns-direct` fallback transport transparently
-// fails over to `dns-local` instead of failing SpeedTest / URLTest / exit probes.
+// fails over to `dns-local` instead of failing URLTest / exit probes.
 func TestDirectDnsFallbackRecoversFromPrimaryServfail(t *testing.T) {
 	servfailDoH := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		payload, err := io.ReadAll(r.Body)
