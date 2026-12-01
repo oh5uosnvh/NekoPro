@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme (Surge-inspired neutral canvas + elevated surfaces). -->
     <style name="Theme.SagerNet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Activity</item>
@@ -177,7 +177,7 @@
         <item name="android:windowBackground">@drawable/pre26_dialog_background</item>
     </style>
 
-    <style name="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet">
+    <style name="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet" tools:targetApi="28">
         <item name="android:dialogCornerRadius">@dimen/ui_unified_popup_radius</item>
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Dialog</item>
         <item name="colorSurface">@color/surge_surface</item>
