@@ -17,7 +17,7 @@ class RemoteRouteConfigTest {
         override fun groupProfiles(id: Long): List<ProxyEntity> = emptyList()
         override fun rules(): List<RuleEntity> = routeRules
         override fun domainStrategy(tag: String) = ""
-        override val routeMode = 1
+        override val routeMode = 0
         override val serviceMode = Key.MODE_VPN
         override val allowAccess = false
         override val remoteDns = "https://resolver.example/dns-query"
@@ -86,7 +86,7 @@ class RemoteRouteConfigTest {
     }
 
     @Test fun userRulesKeepTheirOriginalAndSemantics() {
-        val root = build(listOf(RuleEntity(domains = "full:user.example", ip = "192.0.2.0/24", outbound = -1)), "custom-and")
+        val root = build(listOf(RuleEntity(domains = "full:user.example", ip = "192.0.2.0/24", outbound = -1, enabled = true)), "custom-and")
         val rule = root.getAsJsonObject("route").getAsJsonArray("rules").map { it.asJsonObject }
             .single { it.toString().contains("user.example") }
         assertTrue(rule.has("domain")); assertTrue(rule.has("ip_cidr"))
