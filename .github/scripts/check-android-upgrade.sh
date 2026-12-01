@@ -116,7 +116,7 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
 wait_for_view content-desc 'Topology tested' >/dev/null
 read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'Retest' >/dev/null
+wait_for_view resource-id android:id/button3 >/dev/null
 wait_for_view text 'OK' >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
 wait_for_view text "$marker" >/dev/null
@@ -213,7 +213,7 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/dual-column.png"
 read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_ip_probe)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'Retest' >/dev/null
+wait_for_view resource-id android:id/button3 >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/topology-details.png"
 "${adb_cmd[@]}" shell input keyevent 4
 printf 'Dual-column cards hide speed and inline topology, preserving cached topology details.\n'
