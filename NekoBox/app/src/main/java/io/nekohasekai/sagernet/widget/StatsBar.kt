@@ -58,8 +58,6 @@ class StatsBar @JvmOverloads constructor(
 
     var allowShow = true
 
-    @Volatile
-
     override fun getBehavior(): YourBehavior {
         if (!this::behavior.isInitialized) behavior = YourBehavior { allowShow }
         return behavior
