@@ -8,6 +8,10 @@ root = ET.fromstring(sys.stdin.read())
 parents = {child: parent for parent in root.iter() for child in parent}
 
 
+def normalized_text(value):
+    return ''.join(ch for ch in value if ch not in '\u200b\u200c\u200d\ufeff')
+
+
 def view_id(node):
     return node.get('resource-id', '').rsplit('/', 1)[-1]
 
@@ -34,7 +38,7 @@ def verify_layout(card, mode):
         assert not views.keys() & {'profile_ip_info', 'traffic_text', 'edit', 'share', 'remove'}
 
 for node in root.iter('node'):
-    if node.get('text') != sys.argv[1]:
+    if normalized_text(node.get('text', '')) != normalized_text(sys.argv[1]):
         continue
     current = node
     while current in parents:

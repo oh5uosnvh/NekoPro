@@ -27,7 +27,13 @@ wait_for_view() {
     if xml=$(ui_dump) && result=$(python3 -c '
 import sys, re, xml.etree.ElementTree as ET
 for node in ET.fromstring(sys.stdin.read()).iter("node"):
-    if node.get(sys.argv[1], "") == sys.argv[2]:
+    actual = node.get(sys.argv[1], "")
+    expected = sys.argv[2]
+    if sys.argv[1] == "text":
+        # ProfileNameTextView inserts zero-width separators to preserve glyph spacing.
+        actual = "".join(ch for ch in actual if ch not in "\u200b\u200c\u200d\ufeff")
+        expected = "".join(ch for ch in expected if ch not in "\u200b\u200c\u200d\ufeff")
+    if actual == expected:
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
         print((x1+x2)//2, (y1+y2)//2)
         break
@@ -189,8 +195,10 @@ xml=$(ui_dump)
 python3 -c '
 import sys, xml.etree.ElementTree as ET
 nodes = list(ET.fromstring(sys.stdin.read()).iter("node"))
-assert any(n.get("resource-id", "").endswith("/profile_name") and n.get("text") == "Legacy-XHTTP-Smoke" for n in nodes), "Search result missing"
-assert not any(n.get("resource-id", "").endswith("/profile_name") and n.get("text") == "NekoPro-Upgrade-Smoke" for n in nodes), "Search did not filter unrelated profile"
+def normalized(value):
+    return "".join(ch for ch in value if ch not in "\u200b\u200c\u200d\ufeff")
+assert any(n.get("resource-id", "").endswith("/profile_name") and normalized(n.get("text", "")) == "Legacy-XHTTP-Smoke" for n in nodes), "Search result missing"
+assert not any(n.get("resource-id", "").endswith("/profile_name") and normalized(n.get("text", "")) == "NekoPro-Upgrade-Smoke" for n in nodes), "Search did not filter unrelated profile"
 ' <<< "$xml"
 "${adb_cmd[@]}" shell input keyevent 4
 
