@@ -3559,9 +3559,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileIpProbe.text = getString(
                     if (isProbingThis) R.string.card_ip_probe_probing else R.string.compact_card_topology
                 )
-                profileIpProbe.setTextColor(requireContext().getColour(
-                    if (tested) R.color.surge_green else R.color.surge_text_primary
-                ))
+                profileIpProbe.setBackgroundResource(
+                    if (tested) R.drawable.bg_card_topology_tested else R.drawable.bg_card_action_pill
+                )
+                profileIpProbe.setTextColor(
+                    if (tested) android.graphics.Color.BLACK
+                    else requireContext().getColour(R.color.surge_text_primary)
+                )
                 profileIpProbe.contentDescription = getString(
                     if (tested) R.string.compact_topology_tested
                     else if (isProbingThis) R.string.card_ip_probe_probing
