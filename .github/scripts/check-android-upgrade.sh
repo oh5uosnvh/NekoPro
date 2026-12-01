@@ -227,3 +227,4 @@ wait_for_view text 'Replace dial address with mapped target' >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-management.png"
 ui_dump > "$RUNNER_TEMP/native-ui-evidence/hosts-management.xml"
 printf 'Current-group hosts editor opened and screenshot evidence captured.\n'
+source .github/scripts/check-unified-ui.sh

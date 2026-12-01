@@ -1,4 +1,5 @@
 <resources>
+    <string name="clear">Clear</string>
     <dimen name="ui_unified_popup_radius">24dp</dimen>
     <dimen name="ui_unified_card_radius">24dp</dimen>
     <string name="ui_unified_drag_speed">Card drag speed</string>
