@@ -24,6 +24,7 @@ open class ToolbarFragment : Fragment {
         super.onViewCreated(view, savedInstanceState)
         toolbar = view.findViewById(R.id.toolbar)
         toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
+        toolbar.setNavigationContentDescription(R.string.topbar_drawer_desc)
         toolbar.setNavigationOnClickListener {
             (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(GravityCompat.START)
         }
