@@ -2,6 +2,10 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <PreferenceCategory app:title="@string/general_settings">
+        <moe.matsuri.nb4a.ui.DragScrollSpeedPreference
+            app:key="dragScrollSpeed"
+            app:iconSpaceReserved="false"
+            app:title="@string/ui_unified_drag_speed" />
         <SwitchPreference
             app:defaultValue="false"
             app:icon="@drawable/ic_communication_phonelink_ring"

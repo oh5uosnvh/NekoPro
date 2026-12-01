@@ -1,6 +1,8 @@
 <resources>
     <!-- Base application theme (Surge-inspired neutral canvas + elevated surfaces). -->
     <style name="Theme.SagerNet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Activity</item>
+        <item name="preferenceTheme">@style/ThemeOverlay.UiUnified.Preferences</item>
         <item name="actionBarStyle">@style/Widget.MaterialComponents.ActionBar.Solid</item>
         <item name="actionModeCloseDrawable">@drawable/ic_navigation_close</item>
         <item name="colorButtonNormal">?colorAccent</item>
@@ -59,6 +61,8 @@
     </style>
 
     <style name="Theme.SagerNet.Dialog" parent="Theme.MaterialComponents.DayNight.Dialog.Alert">
+        <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Activity</item>
+        <item name="preferenceTheme">@style/ThemeOverlay.UiUnified.Preferences</item>
         <item name="actionBarStyle">@style/Widget.MaterialComponents.ActionBar.Solid</item>
         <item name="actionModeCloseDrawable">@drawable/ic_navigation_close</item>
         <item name="colorButtonNormal">?colorAccent</item>
@@ -169,10 +173,11 @@
 
     <style name="ShapeAppearance.SagerNet.Dialog" parent="ShapeAppearance.MaterialComponents.MediumComponent">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">16dp</item>
+        <item name="cornerSize">@dimen/ui_unified_popup_radius</item>
     </style>
 
     <style name="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet">
+        <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Dialog</item>
         <item name="colorSurface">@color/surge_surface</item>
         <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.SagerNet.Dialog</item>
         <item name="buttonBarPositiveButtonStyle">

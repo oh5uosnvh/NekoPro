@@ -1119,15 +1119,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val column = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(4))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = resources.getDimension(R.dimen.popup_corner_radius)
-                setColor(themeColor(android.R.attr.colorBackground))
-                setStroke(
-                    resources.getDimensionPixelSize(R.dimen.card_stroke_width),
-                    androidx.core.content.ContextCompat.getColor(context, R.color.card_stroke),
-                )
-            }
+            background = io.nekohasekai.sagernet.widget.MenuAppearance.background(context)
         }
 
         val rows = arrayListOf<View>()
@@ -3050,6 +3042,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
                     ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
                 ) {
+                    override fun interpolateOutOfBoundsScroll(
+                        recyclerView: RecyclerView,
+                        viewSize: Int,
+                        viewSizeOutOfBounds: Int,
+                        totalSize: Int,
+                        msSinceStartScroll: Long,
+                    ): Int = GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)
+
                     override fun getSwipeDirs(
                         recyclerView: RecyclerView,
                         viewHolder: RecyclerView.ViewHolder,
@@ -3455,7 +3455,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )
                 val rates = outcome.rates()
                 if (rates.isEmpty()) return null
-                return rates.joinToString("  ") { rate ->
+                return rates.joinToString("\n") { rate ->
                     val direction = when (rate.direction) {
                         SpeedTestDirection.DOWNLOAD -> "↓"
                         SpeedTestDirection.UPLOAD -> "↑"

@@ -88,15 +88,20 @@ class CompactNavigationBehaviorTest {
         assertFalse(measurement.contains("collect("))
         assertFalse(fl.contains("LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)"))
         assertFalse(fl.contains("maxLines = 1"))
-        assertTrue(fl.contains("val width = measureWidth(next, screen)"))
+        assertTrue(fl.contains("val width = startWidth"))
+        assertTrue(fl.contains("FrameLayout.LayoutParams(innerWidth, (startHeight - pad).coerceAtLeast(1))"))
         assertTrue(fl.contains("setWindowSize(w, h)"))
         assertTrue(code("ui/AppCompatPopupWindowHelper.kt").contains("FlMenu.showReserved"))
     }
 
-    @Test fun navigationRightVectorAndThemeSelectedFrameRemainWired() {
+    @Test fun navigationLeftVectorAndSpacedThemeSelectedFrameRemainWired() {
         val fl = code("widget/FlMenu.kt")
-        val text = fl.indexOf("text = item.title")
-        assertTrue(fl.indexOf("if (navigation) addIcon()") > text)
+        val row = fl.substringAfter("private fun row(item:")
+        val text = row.indexOf("text = item.title")
+        assertTrue(row.indexOf("\n            addIcon()") in 0 until text)
+        assertFalse(fl.contains("if (navigation) addIcon()"))
+        assertTrue(fl.contains("topMargin = dp(2)"))
+        assertTrue(fl.contains("bottomMargin = dp(2)"))
         assertTrue(fl.contains("isSelected = item.isChecked"))
         assertTrue(fl.contains("SelectedMenuBackground.fromSurface"))
         val frame = code("widget/SelectedMenuBackground.kt")

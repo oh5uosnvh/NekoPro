@@ -172,7 +172,8 @@ fun buildConfig(
     }
 
     val isGlobalMode = environment.routeMode == 1
-    val extraRules = if (forTest || isGlobalMode) listOf() else environment.rules()
+    val extraRules = if (forTest || isGlobalMode) listOf() else
+        environment.rules().flatMap { it.compiledAlternatives() }
     val extraProxies =
         if (forTest) mapOf() else environment.profiles(extraRules.mapNotNull { rule ->
             rule.outbound.takeIf { it > 0 && it != proxy.id }

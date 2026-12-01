@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_unified_webdav_settings">WebDAV settings</string>
+    <string name="backup_unified_server">Server URL</string>
+    <string name="backup_unified_username">Username</string>
+    <string name="backup_unified_password">Password</string>
+    <string name="backup_unified_path">Backup directory</string>
+    <string name="backup_unified_test">Test connection and directory</string>
+    <string name="backup_unified_test_success">WebDAV connection and backup directory are ready</string>
+    <string name="backup_unified_test_failed">WebDAV test failed: %1$s</string>
+    <string name="backup_unified_upload">Back up to WebDAV</string>
+    <string name="backup_unified_download">Restore from WebDAV</string>
+    <string name="backup_unified_upload_success">Backup uploaded</string>
+    <string name="backup_unified_select">Select backup (newest first)</string>
+    <string name="backup_unified_no_files">No JSON or ZIP backups found</string>
+    <string name="backup_unified_privacy">Backups are not encrypted. They may include node passwords, private DNS and WebDAV credentials. Use a trusted server and HTTPS. Raw subscription cache files are not included.</string>
+</resources>

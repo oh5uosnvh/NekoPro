@@ -1,0 +1,21 @@
+package io.nekohasekai.sagernet.widget
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import io.nekohasekai.sagernet.R
+
+/** Resolve on each popup creation, never cache colors across a day/night change. */
+object MenuAppearance {
+    fun surfaceColor(context: Context): Int {
+        val a = context.obtainStyledAttributes(intArrayOf(R.attr.colorSurface))
+        return try { a.getColor(0, Color.GRAY) } finally { a.recycle() }
+    }
+
+    fun background(context: Context): GradientDrawable = GradientDrawable().apply {
+        setColor(surfaceColor(context))
+        cornerRadius = context.resources.getDimension(R.dimen.ui_unified_popup_radius)
+        setStroke(context.resources.getDimensionPixelSize(R.dimen.card_stroke_width),
+            androidx.core.content.ContextCompat.getColor(context, R.color.card_stroke))
+    }
+}

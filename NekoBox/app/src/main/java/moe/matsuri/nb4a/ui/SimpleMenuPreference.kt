@@ -42,46 +42,54 @@ open class SimpleMenuPreference
     defStyleRes: Int = 0
 ) : DropDownPreference(context!!, attrs, defStyleAttr, defStyleRes) {
 
-    private lateinit var mAdapter: SimpleMenuAdapter
+    private lateinit var mAdapter: io.nekohasekai.sagernet.widget.ThemedChoiceAdapter
+    private var anchor: View? = null
+    private var choicePopup: io.nekohasekai.sagernet.widget.ChoiceMenuPopup? = null
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
+        choicePopup?.cancelImmediately()
         super.onBindViewHolder(holder)
-        val mSpinner = holder.itemView.findViewById<Spinner>(R.id.spinner)
-        mSpinner.layoutParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
+        anchor = holder.itemView
+        holder.itemView.findViewById<Spinner>(R.id.spinner).apply {
+            onItemSelectedListener = null // Layout is not a user selection.
+            layoutParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
+            isClickable = false
+        }
+    }
+
+    override fun onClick() {
+        val target = anchor ?: return
+        if (choicePopup != null || !target.isAttachedToWindow || !isEnabled) return
+        val values = entryValues?.map { it.toString() } ?: return
+        val previous = value
+        lateinit var popup: io.nekohasekai.sagernet.widget.ChoiceMenuPopup
+        popup = io.nekohasekai.sagernet.widget.ChoiceMenuPopup(target, mAdapter, findIndexOfValue(value)) { selected ->
+            if (choicePopup === popup) choicePopup = null
+            if (selected != null && anchor === target && target.isAttachedToWindow &&
+                isEnabled && value == previous && entryValues?.map { it.toString() } == values) {
+                values.getOrNull(selected)?.let { next ->
+                    if (next != value && callChangeListener(next)) value = next
+                }
+            }
+        }
+        choicePopup = popup
+        popup.show()
+    }
+
+    override fun onDetached() {
+        anchor = null
+        choicePopup?.cancelImmediately()
+        choicePopup = null
+        super.onDetached()
     }
 
     override fun createAdapter(): ArrayAdapter<CharSequence?> {
-        mAdapter = SimpleMenuAdapter(getContext(), R.layout.simple_menu_dropdown_item)
+        mAdapter = io.nekohasekai.sagernet.widget.ThemedChoiceAdapter(context) { findIndexOfValue(value) }
         return mAdapter
     }
 
     override fun setValue(value: String?) {
         super.setValue(value)
-        if (::mAdapter.isInitialized) {
-            mAdapter.currentPosition = entryValues.indexOf(value)
-            mAdapter.notifyDataSetChanged()
-        }
-    }
-
-    private class SimpleMenuAdapter(context: Context, resource: Int) :
-        ArrayAdapter<CharSequence?>(context, resource) {
-
-        var currentPosition = -1
-
-        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view: View = super.getDropDownView(position, convertView, parent)
-            val isSelected = position == currentPosition
-            view.setBackgroundColor(
-                ContextCompat.getColor(
-                    context,
-                    if (isSelected) R.color.surge_surface_subtle else R.color.surge_surface
-                )
-            )
-            (view as? android.widget.TextView)?.setTextColor(
-                if (isSelected) context.getColorAttr(R.attr.primaryOrTextPrimary)
-                else ContextCompat.getColor(context, R.color.surge_text_primary)
-            )
-            return view
-        }
+        if (::mAdapter.isInitialized) mAdapter.notifyDataSetChanged()
     }
 }

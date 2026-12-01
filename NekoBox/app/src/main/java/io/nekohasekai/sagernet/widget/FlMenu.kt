@@ -72,10 +72,7 @@ internal class FlMenuPopup(
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
 
-    private val night = anchor.context.resources.configuration.uiMode and
-        android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
-        android.content.res.Configuration.UI_MODE_NIGHT_YES
-    private val surfaceColor = if (night) Color.rgb(37, 38, 40) else Color.WHITE
+    private val surfaceColor = MenuAppearance.surfaceColor(anchor.context)
     private val titleColor = themeColor(android.R.attr.textColorPrimary)
     private val hintColor = themeColor(android.R.attr.textColorSecondary)
     private val accentColor = themeColor(androidx.appcompat.R.attr.colorPrimary)
@@ -83,13 +80,7 @@ internal class FlMenuPopup(
     private val selectedColor = ColorUtils.blendARGB(surfaceColor, accentColor, .10f)
     
     private val surface = FrameLayout(anchor.context).apply {
-        background = GradientDrawable().apply {
-            setColor(surfaceColor)
-            cornerRadius = dp(16).toFloat()
-            // One complete perimeter belongs to the surface, never to each page.
-            setStroke(resources.getDimensionPixelSize(R.dimen.card_stroke_width),
-                ContextCompat.getColor(context, R.color.card_stroke))
-        }
+        background = MenuAppearance.background(context)
         clipToOutline = true
         outlineProvider = ViewOutlineProvider.BACKGROUND
         setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -290,7 +281,12 @@ internal class FlMenuPopup(
             val item = level.getItem(i)
             if (!item.isVisible) continue
             any = true
-            rows.addView(row(item))
+            rows.addView(row(item), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(2)
+            })
         }
         if (!any) rows.addView(rowPlaceholder())
         val scroll = object : ScrollView(context) {
@@ -395,11 +391,11 @@ internal class FlMenuPopup(
                         setImageDrawable(drawable)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     }, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                        if (navigation) marginStart = dp(12) else marginEnd = dp(12)
+                        marginEnd = dp(12)
                     })
                 }
             }
-            if (!navigation) addIcon()
+            addIcon()
 
             val color = when {
                 !item.isEnabled -> hintColor
@@ -414,7 +410,6 @@ internal class FlMenuPopup(
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (navigation) addIcon()
 
             if (hasChildren) addView(TextView(context).apply {
                 text = "▶"
@@ -449,12 +444,14 @@ internal class FlMenuPopup(
     // ------------------------------------------------------------- page paging
 
     private fun pushPage(item: MenuItem) {
+        if (transitioning || exiting) return
         val sub = item.subMenu ?: return
         pageStack.addLast(current ?: return)
         switchPages(buildPage(sub, item.title), forward = true)
     }
 
     private fun popPage() {
+        if (transitioning || exiting) return
         // Only submenu pages carry a title; the root page never slides back.
         val current = current ?: return
         if (current.title == null) return
@@ -473,7 +470,7 @@ internal class FlMenuPopup(
         val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val direction = if (rtl) -1f else 1f
         val screen = visibleFrame()
-        val width = measureWidth(next, screen)
+        val width = startWidth // One stable width: wrapped submenu labels never reflow per frame.
         val targetHeight = pageHeight(next, (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), screen)
         val startHeight = height
         val startX = lastX
@@ -481,9 +478,17 @@ internal class FlMenuPopup(
         val startY = lastY
         val targetY = if (aboveAnchor) (startY + startHeight - targetHeight)
             .coerceAtLeast(screen.top + dp(8)) else startY
+        // Freeze each page at its OWN viewport height. A growing MATCH_PARENT outgoing
+        // ScrollView reveals previously clipped bottom rows for a frame during back/forward.
+        val innerWidth = (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
+        val pad = surface.paddingTop + surface.paddingBottom
+        from.view.layoutParams = FrameLayout.LayoutParams(innerWidth, (startHeight - pad).coerceAtLeast(1))
+        from.view.setBackgroundColor(surfaceColor)
         next.view.setBackgroundColor(surfaceColor)
-        val params = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT)
+        val params = FrameLayout.LayoutParams(innerWidth, (targetHeight - pad).coerceAtLeast(1))
+        next.view.measure(View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(params.height, View.MeasureSpec.EXACTLY))
+        next.view.layout(0, 0, innerWidth, params.height)
         if (forward) {
             next.view.translationX = direction * width
             pager.addView(next.view, params)

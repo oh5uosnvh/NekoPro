@@ -65,6 +65,9 @@ class MainActivity : ThemedActivity(),
     private lateinit var navigationMenu: Menu
     private var navigationPopup: FlMenuPopup? = null
     private var currentNavigationId = R.id.nav_configuration
+    internal val pageSlideTransition = PageSlideTransition()
+    private var navigationGeneration = 0
+    private var navigatingBack = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,7 +100,9 @@ class MainActivity : ThemedActivity(),
             } else if (activeToolbarFragment() is ConfigurationFragment) {
                 moveTaskToBack(true)
             } else {
-                displayFragmentWithId(R.id.nav_configuration)
+                navigatingBack = true
+                try { displayFragmentWithId(R.id.nav_configuration) }
+                finally { navigatingBack = false }
             }
         }
 
@@ -185,6 +190,8 @@ class MainActivity : ThemedActivity(),
 
     override fun onSaveInstanceState(outState: Bundle) {
         cancelNavigationPopup()
+        navigationGeneration++
+        pageSlideTransition.cancel()
         outState.putInt(STATE_NAV_ID, currentNavigationId)
         super.onSaveInstanceState(outState)
     }
@@ -461,9 +468,23 @@ class MainActivity : ThemedActivity(),
         }
         refreshNavMenu()
         val fm = supportFragmentManager
-        val tx = fm.beginTransaction()
+        if (fm.isStateSaved || isFinishing || isDestroyed) return
+        val outgoing = activeToolbarFragment()
+        val tx = fm.beginTransaction().setReorderingAllowed(true)
         val existingConfig = fm.findFragmentByTag(TAG_CONFIGURATION_FRAGMENT) as? ConfigurationFragment
         val existingSecondary = fm.findFragmentByTag(TAG_SECONDARY_FRAGMENT)
+        val incoming = if (fragment is ConfigurationFragment) existingConfig ?: fragment else fragment
+        if (outgoing === incoming) return
+        if (outgoing?.view != null && binding.root.isAttachedToWindow) {
+            val generation = ++navigationGeneration
+            pageSlideTransition.prepare(binding.root,
+                { generation == navigationGeneration && !fm.isStateSaved && !isFinishing },
+                { NavigationFrameGate.isPageReady(incoming.view) },
+                { it === incoming.view || it === outgoing.view })
+            val animation = if (navigatingBack) R.animator.page_slide_backward else R.animator.page_slide_forward
+            tx.setCustomAnimations(animation, animation,
+                R.animator.page_slide_backward, R.animator.page_slide_backward)
+        }
 
         if (fragment is ConfigurationFragment) {
             if (existingSecondary != null) {
@@ -614,6 +635,8 @@ class MainActivity : ThemedActivity(),
 
     override fun onStop() {
         cancelNavigationPopup()
+        navigationGeneration++
+        pageSlideTransition.cancel()
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
         super.onStop()
     }

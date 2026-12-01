@@ -16,7 +16,8 @@ import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.utils.Theme
 
-abstract class ThemedActivity : AppCompatActivity {
+abstract class ThemedActivity : AppCompatActivity,
+    androidx.preference.PreferenceFragmentCompat.OnPreferenceDisplayDialogCallback {
     constructor() : super()
     constructor(contentLayoutId: Int) : super(contentLayoutId)
 
@@ -33,6 +34,7 @@ abstract class ThemedActivity : AppCompatActivity {
         Theme.applyNightTheme()
 
         super.onCreate(savedInstanceState)
+        io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.created(this, savedInstanceState)
 
         uiMode = resources.configuration.uiMode
         if (!isDialog) {
@@ -71,7 +73,53 @@ abstract class ThemedActivity : AppCompatActivity {
         themeResId = resId
     }
 
+    override fun onPreferenceDisplayDialog(
+        caller: androidx.preference.PreferenceFragmentCompat,
+        pref: androidx.preference.Preference,
+    ): Boolean {
+        if (pref !is androidx.preference.EditTextPreference) return false
+        val manager = caller.parentFragmentManager
+        val tag = io.nekohasekai.sagernet.widget.CopyableEditTextPreferenceDialog.DIALOG_TAG
+        if (!manager.isStateSaved && manager.findFragmentByTag(tag) == null) {
+            io.nekohasekai.sagernet.widget.CopyableEditTextPreferenceDialog
+                .newInstance(pref.key, caller).show(manager, tag)
+        }
+        return true
+    }
+
+    /** Snapshot old pixels only for an explicit theme change, then draw the new theme normally. */
+    fun changeNightMode(mode: Int) {
+        val target = when (mode) {
+            1 -> Configuration.UI_MODE_NIGHT_YES
+            2 -> Configuration.UI_MODE_NIGHT_NO
+            0 -> applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            else -> if ((getSystemService(POWER_SERVICE) as android.os.PowerManager).isPowerSaveMode)
+                Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+        val snapshot = io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.begin(this, target)
+        try {
+            io.nekohasekai.sagernet.database.DataStore.nightTheme = mode
+            Theme.currentNightMode = mode
+            Theme.applyNightTheme()
+            io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.applied(this, snapshot)
+        } catch (failure: Throwable) {
+            snapshot?.finish()
+            throw failure
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.save(this, outState)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.destroyed(this)
+        super.onDestroy()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
+        io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.beforeRecreate(this, newConfig)
         super.onConfigurationChanged(newConfig)
 
         if (newConfig.uiMode != uiMode) {

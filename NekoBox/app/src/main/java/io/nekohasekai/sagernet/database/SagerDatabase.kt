@@ -17,7 +17,7 @@ import kotlinx.coroutines.asExecutor
 
 @Database(
     entities = [ProxyGroup::class, ProxyEntity::class, RuleEntity::class],
-    version = 13,
+    version = 14,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -86,11 +86,23 @@ abstract class SagerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Additive only: existing rules, profiles, group hosts and serialized v3 blobs survive.
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `builtinKey` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `sourceUrl` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `subscriptionState` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `lastUpdateError` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `cachedRuleCount` INTEGER NOT NULL DEFAULT 0")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `skippedRuleCount` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()

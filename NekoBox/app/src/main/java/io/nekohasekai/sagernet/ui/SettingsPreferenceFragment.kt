@@ -103,6 +103,15 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         preferenceManager.preferenceDataStore = DataStore.configurationStore
         DataStore.initGlobal()
         addPreferencesFromResource(R.xml.global_preferences)
+        fun alignLabels(group: PreferenceGroup) {
+            for (index in 0 until group.preferenceCount) {
+                val item = group.getPreference(index)
+                item.icon = null
+                item.isIconSpaceReserved = false
+                if (item is PreferenceGroup) alignLabels(item)
+            }
+        }
+        alignLabels(preferenceScreen)
 
         val appTheme = findPreference<ColorPickerPreference>(Key.APP_THEME)!!
         appTheme.setOnPreferenceChangeListener { _, newTheme ->
@@ -120,8 +129,7 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
 
         val nightTheme = findPreference<SimpleMenuPreference>(Key.NIGHT_THEME)!!
         nightTheme.setOnPreferenceChangeListener { _, newTheme ->
-            Theme.currentNightMode = (newTheme as String).toInt()
-            Theme.applyNightTheme()
+            (requireActivity() as ThemedActivity).changeNightMode((newTheme as String).toInt())
             true
         }
         val mixedPort = findPreference<EditTextPreference>(Key.MIXED_PORT)!!

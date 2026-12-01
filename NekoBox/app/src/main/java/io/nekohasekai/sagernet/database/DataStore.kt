@@ -30,6 +30,20 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     val configurationStore = RoomPreferenceDataStore(PublicDatabase.kvPairDao)
     val profileCacheStore = RoomPreferenceDataStore(TempDatabase.profileCacheDao)
 
+    // Preserve pre26 keys so existing installs and version-1 settings backups work unchanged.
+    var webdavServer: String?
+        get() = configurationStore.getString(Key.WEBDAV_SERVER)
+        set(value) = configurationStore.putString(Key.WEBDAV_SERVER, value)
+    var webdavUsername: String?
+        get() = configurationStore.getString(Key.WEBDAV_USERNAME)
+        set(value) = configurationStore.putString(Key.WEBDAV_USERNAME, value)
+    var webdavPassword: String?
+        get() = configurationStore.getString(Key.WEBDAV_PASSWORD)
+        set(value) = configurationStore.putString(Key.WEBDAV_PASSWORD, value)
+    var webdavPath: String?
+        get() = configurationStore.getString(Key.WEBDAV_PATH) ?: "NekoBox"
+        set(value) = configurationStore.putString(Key.WEBDAV_PATH, value)
+
     // last used, but may not be running
     var currentProfile by configurationStore.long(Key.PROFILE_CURRENT)
 
@@ -140,6 +154,19 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var showBottomBar by configurationStore.boolean(Key.SHOW_BOTTOM_BAR)
     var routeMode by configurationStore.int("routeMode") { 0 } // 0 = 智能分流 (Rule), 1 = 全局代理 (Global)
     var profileLayoutMode by configurationStore.int("profileLayoutMode") { 0 } // 0 = 单列, 1 = 双列
+
+    // Preserve pre26 integer/float settings while writing decimal values consistently.
+    var dragScrollSpeed: Float
+        get() {
+            val key = "dragScrollSpeed"
+            val value = configurationStore.getString(key, null)?.toFloatOrNull()
+                ?: configurationStore.getFloat(key, Float.NaN).takeIf { it.isFinite() }
+                ?: configurationStore.getInt(key, 5).toFloat()
+            return io.nekohasekai.sagernet.ui.DragScrollPolicy.normalize(value)
+        }
+        set(value) = configurationStore.putString(
+            "dragScrollSpeed", io.nekohasekai.sagernet.ui.DragScrollPolicy.normalize(value).toString()
+        )
 
     var allowInsecureOnRequest by configurationStore.boolean(Key.ALLOW_INSECURE_ON_REQUEST)
     var networkChangeResetConnections by configurationStore.boolean(Key.NETWORK_CHANGE_RESET_CONNECTIONS) { true }

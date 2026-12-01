@@ -45,6 +45,15 @@ open class ToolbarFragment : Fragment {
         }
     }
 
+    override fun onCreateAnimator(transit: Int, enter: Boolean, nextAnim: Int): android.animation.Animator? {
+        val page = view
+        val host = activity as? MainActivity
+        return if (page != null && host != null)
+            host.pageSlideTransition.create(page, enter, nextAnim)
+                ?: super.onCreateAnimator(transit, enter, nextAnim)
+        else super.onCreateAnimator(transit, enter, nextAnim)
+    }
+
     open fun onKeyDown(ketCode: Int, event: KeyEvent) = false
     open fun onBackPressed(): Boolean = false
 }

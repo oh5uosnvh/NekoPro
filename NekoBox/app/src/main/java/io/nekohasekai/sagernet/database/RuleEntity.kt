@@ -23,6 +23,12 @@ data class RuleEntity(
     var network: String = "",
     var source: String = "",
     var protocol: String = "",
+    @ColumnInfo(defaultValue = "") var builtinKey: String = "",
+    @ColumnInfo(defaultValue = "") var sourceUrl: String = "",
+    @ColumnInfo(defaultValue = "") var subscriptionState: String = "",
+    @ColumnInfo(defaultValue = "") var lastUpdateError: String = "",
+    @ColumnInfo(defaultValue = "0") var cachedRuleCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") var skippedRuleCount: Int = 0,
     var outbound: Long = 0,
     var packages: Set<String> = emptySet(),
 ) : Parcelable {
@@ -31,7 +37,27 @@ data class RuleEntity(
         return name.takeIf { it.isNotBlank() } ?: "Rule $id"
     }
 
+    fun hasEffectiveCriteria(): Boolean =
+        config.isNotBlank() || domains.isNotBlank() || ip.isNotBlank() ||
+            port.isNotBlank() || sourcePort.isNotBlank() || network.isNotBlank() ||
+            source.isNotBlank() || protocol.isNotBlank() || packages.isNotEmpty()
+
+    fun shouldCompile(): Boolean = !builtinKey.startsWith("remote_") ||
+        (cachedRuleCount > 0 && (domains.isNotBlank() || ip.isNotBlank()))
+
+    /** Clash payload entries are alternatives; normal user rules retain AND semantics. */
+    fun compiledAlternatives(): List<RuleEntity> {
+        if (!shouldCompile()) return emptyList()
+        if (builtinKey.startsWith("remote_") && domains.isNotBlank() && ip.isNotBlank()) {
+            return listOf(copy(ip = ""), copy(domains = ""))
+        }
+        return listOf(this)
+    }
+
     fun mkSummary(): String {
+        if (builtinKey.startsWith("remote_")) return if (cachedRuleCount > 0)
+            app.getString(R.string.route_configured_rules, cachedRuleCount)
+        else app.getString(R.string.route_waiting_update)
         var summary = ""
         if (config.isNotBlank()) summary += "[config]\n"
         if (domains.isNotBlank()) summary += "$domains\n"
@@ -72,7 +98,25 @@ data class RuleEntity(
         @Query("SELECT * from rules WHERE (packages != '') AND enabled = 1")
         fun checkVpnNeeded(): List<RuleEntity>
 
-        @Query("SELECT * FROM rules ORDER BY userOrder")
+        @Query("SELECT * FROM rules WHERE builtinKey = :key LIMIT 1")
+        fun builtin(key: String): RuleEntity?
+
+        @Query("UPDATE rules SET outbound = :outbound, config = :config WHERE id = :ruleId")
+        fun updateOutbound(ruleId: Long, outbound: Long, config: String): Int
+
+        @Query("UPDATE rules SET enabled = :enabled WHERE id = :ruleId")
+        fun updateEnabled(ruleId: Long, enabled: Boolean): Int
+
+        @Query("UPDATE rules SET userOrder = :order WHERE id = :ruleId")
+        fun updateOrder(ruleId: Long, order: Long): Int
+
+        @Query("UPDATE rules SET domains = :domains, ip = :ips, cachedRuleCount = :count, skippedRuleCount = :skipped, subscriptionState = 'ready', lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key")
+        fun updateRemoteCache(id: Long, key: String, domains: String, ips: String, count: Int, skipped: Int, diagnostic: String): Int
+
+        @Query("UPDATE rules SET subscriptionState = CASE WHEN cachedRuleCount > 0 THEN 'stale' ELSE 'waiting' END, lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key")
+        fun updateRemoteError(id: Long, key: String, diagnostic: String): Int
+
+        @Query("SELECT * FROM rules ORDER BY userOrder, id")
         fun allRules(): List<RuleEntity>
 
         @Query("SELECT * FROM rules WHERE enabled = :enabled ORDER BY userOrder")

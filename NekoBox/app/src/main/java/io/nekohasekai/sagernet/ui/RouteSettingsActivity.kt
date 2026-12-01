@@ -25,6 +25,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import io.nekohasekai.sagernet.database.DefaultRouteCatalog
+import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.RuleEntity
@@ -78,9 +84,11 @@ class RouteSettingsActivity(
 
     fun RuleEntity.serialize() {
         name = DataStore.routeName
-        config = DataStore.serverConfig
-        domains = DataStore.routeDomain
-        ip = DataStore.routeIP
+        if (!builtinKey.startsWith("remote_")) {
+            config = DataStore.serverConfig
+            domains = DataStore.routeDomain
+            ip = DataStore.routeIP
+        }
         port = DataStore.routePort
         sourcePort = DataStore.routeSourcePort
         network = DataStore.routeNetwork
@@ -174,6 +182,45 @@ class RouteSettingsActivity(
             } else {
                 true
             }
+        }
+
+        val edited = SagerDatabase.rulesDao.getById(DataStore.editingId)
+        val source = DefaultRouteCatalog.remoteItems.firstOrNull { it.key == edited?.builtinKey }
+        if (source != null) {
+            // Cached conditions are subscription-owned; editing these would race an update.
+            listOf(Key.ROUTE_DOMAIN, Key.ROUTE_IP, Key.SERVER_CONFIG).forEach { key ->
+                findPreference<Preference>(key)?.isEnabled = false
+            }
+            preferenceScreen.addPreference(Preference(requireContext()).apply {
+                title = getString(R.string.route_source_url)
+                summary = source.remoteUrl
+                isSelectable = false
+            })
+            preferenceScreen.addPreference(Preference(requireContext()).apply {
+                title = getString(R.string.route_update_one)
+                summary = edited?.lastUpdateError?.takeIf { it.isNotBlank() }
+                setOnPreferenceClickListener {
+                    isEnabled = false
+                    lifecycleScope.launch {
+                        try {
+                            val result = RemoteRouteUpdater.update(source.key)
+                            val fresh = withContext(Dispatchers.IO) {
+                                SagerDatabase.rulesDao.getById(DataStore.editingId)
+                            }
+                            // Do not reinitialize name/outbound or other unsaved editor fields.
+                            if (fresh != null) {
+                                DataStore.routeDomain = fresh.domains
+                                DataStore.routeIP = fresh.ip
+                            }
+                            summary = getString(R.string.route_configured_rules, result.count)
+                        } catch (error: Exception) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            summary = getString(R.string.route_update_error_detail)
+                        } finally { isEnabled = true }
+                    }
+                    true
+                }
+            })
         }
 
         apps.setOnPreferenceClickListener {
@@ -298,12 +345,14 @@ class RouteSettingsActivity(
 
             ProfileManager.createRule(RuleEntity().apply { serialize() })
         } else {
-            val entity = SagerDatabase.rulesDao.getById(DataStore.editingId)
-            if (entity == null) {
-                finish()
-                return
+            var saved: RuleEntity? = null
+            SagerDatabase.instance.runInTransaction {
+                saved = SagerDatabase.rulesDao.getById(editingId)?.apply {
+                    serialize()
+                    SagerDatabase.rulesDao.updateRule(this)
+                }
             }
-            ProfileManager.updateRule(entity.apply { serialize() })
+            saved?.let { fresh -> ProfileManager.ruleIterator { onUpdated(fresh) } }
         }
         finish()
 

@@ -102,6 +102,8 @@ class TopologyUiWiringTest {
         val result = (0 until elements.length).map { elements.item(it) as org.w3c.dom.Element }
             .first { it.getAttribute("android:id") == "@+id/profile_speed_result" }
         assertEquals("@+id/profile_action_row", (result.parentNode as org.w3c.dom.Element).getAttribute("android:id"))
+        assertEquals("2", result.getAttribute("android:maxLines"))
+        assertTrue(source.contains("return rates.joinToString(\"\\n\")"))
         assertTrue(xml.contains("io.nekohasekai.sagernet.widget.ServerPortTextView"))
         assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, hosts = which == 1)"))
         assertTrue(source.contains("getString(R.string.compact_doh), getString(R.string.compact_hosts)"))

@@ -1,0 +1,27 @@
+<resources>
+    <dimen name="ui_unified_popup_radius">24dp</dimen>
+    <dimen name="ui_unified_card_radius">24dp</dimen>
+    <string name="ui_unified_drag_speed">Card drag speed</string>
+    <string name="ui_unified_drag_speed_summary">%1$s / 10 · constant edge scroll speed</string>
+    <string name="ui_unified_drag_speed_error">Enter a number from 1.0 to 10.0</string>
+    <style name="Animation.UiUnified.Activity" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/ui_unified_enter_right</item>
+        <item name="android:activityOpenExitAnimation">@anim/ui_unified_exit_left</item>
+        <item name="android:activityCloseEnterAnimation">@anim/ui_unified_enter_left</item>
+        <item name="android:activityCloseExitAnimation">@anim/ui_unified_exit_right</item>
+    </style>
+    <style name="Animation.UiUnified.Dialog" parent="">
+        <item name="android:windowEnterAnimation">@anim/ui_unified_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/ui_unified_dialog_exit</item>
+    </style>
+    <style name="Widget.UiUnified.Preference" parent="Preference.Material">
+        <item name="iconSpaceReserved">false</item>
+    </style>
+    <style name="Widget.UiUnified.PreferenceCategory" parent="Preference.Category.Material">
+        <item name="iconSpaceReserved">false</item>
+    </style>
+    <style name="ThemeOverlay.UiUnified.Preferences" parent="PreferenceThemeOverlay.v14.Material">
+        <item name="preferenceStyle">@style/Widget.UiUnified.Preference</item>
+        <item name="preferenceCategoryStyle">@style/Widget.UiUnified.PreferenceCategory</item>
+    </style>
+</resources>

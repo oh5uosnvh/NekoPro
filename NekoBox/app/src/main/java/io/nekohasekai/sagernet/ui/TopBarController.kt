@@ -1017,15 +1017,8 @@ internal class TopBarController(
     private fun groupItemCard(selected: Boolean): Drawable =
         io.nekohasekai.sagernet.widget.ThemedChoiceStyle.itemCard(context, selected)
 
-    private fun roundedCard(): Drawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = context.resources.getDimension(R.dimen.popup_corner_radius)
-        setColor(themeColor(android.R.attr.colorBackground))
-        setStroke(
-            context.resources.getDimensionPixelSize(R.dimen.card_stroke_width),
-            ContextCompat.getColor(context, R.color.card_stroke),
-        )
-    }
+    private fun roundedCard(): Drawable =
+        io.nekohasekai.sagernet.widget.MenuAppearance.background(context)
 
     private fun dotDrawable(color: Int): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL

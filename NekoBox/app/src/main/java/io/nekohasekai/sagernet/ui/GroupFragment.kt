@@ -70,6 +70,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
         ) {
+            override fun interpolateOutOfBoundsScroll(
+                recyclerView: RecyclerView, viewSize: Int, viewSizeOutOfBounds: Int,
+                totalSize: Int, msSinceStartScroll: Long,
+            ): Int = GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)
+
             override fun getSwipeDirs(
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
