@@ -361,8 +361,8 @@ internal class FlMenuPopup(
             id = item.itemId
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(44)
-            setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
+            minimumHeight = dp(40)
+            setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
             isEnabled = item.isEnabled
             isFocusable = item.isEnabled
             isSelected = item.isChecked
