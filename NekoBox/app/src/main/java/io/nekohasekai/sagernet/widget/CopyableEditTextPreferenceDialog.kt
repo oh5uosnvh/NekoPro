@@ -199,7 +199,7 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
             setTextColor(src.textColors)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, src.textSize)
             typeface = src.typeface
-            isAllCaps = src.isAllCaps
+            transformationMethod = src.transformationMethod
             minWidth = src.minWidth
             minimumWidth = src.minimumWidth
             minHeight = src.minHeight
