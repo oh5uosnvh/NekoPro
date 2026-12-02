@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.format.Formatter
@@ -308,6 +309,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun setupSearchPanel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            findInput.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            replacementInput.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+        }
         fun bindOption(control: MaterialButton, label: Int) = control.apply {
             isCheckable = true
             // MaterialButton toggles in performClick; the listener makes the view clickable.
