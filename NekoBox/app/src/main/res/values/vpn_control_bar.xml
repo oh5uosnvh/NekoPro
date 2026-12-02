@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="vpn_bar_button">#0061B6</color>
-    <color name="vpn_bar_button_ink">#FFFFFF</color>
+    <!-- The toggle always uses the original night palette. -->
+    <color name="vpn_bar_button">#A4C8FF</color>
+    <color name="vpn_bar_button_ink">#00315D</color>
     <color name="vpn_bar_panel">#FFFFFF</color>
     <color name="vpn_bar_text">#191B20</color>
     <color name="vpn_bar_muted">#62656D</color>
@@ -26,7 +27,9 @@
     <!-- 76dp panel with its 14dp bottom gap and 6dp clearance for the last card. -->
     <dimen name="vpn_bar_scroll_clearance">96dp</dimen>
     <item type="id" name="vpn_bar_status" />
+    <item type="id" name="vpn_bar_status_dot" />
     <item type="id" name="vpn_bar_delay" />
+    <item type="id" name="vpn_bar_delay_indicator" />
     <item type="id" name="vpn_bar_down_arrow" />
     <item type="id" name="vpn_bar_up_arrow" />
     <item type="id" name="vpn_bar_toggle" />

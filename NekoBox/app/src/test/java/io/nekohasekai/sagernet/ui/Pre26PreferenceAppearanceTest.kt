@@ -147,11 +147,13 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("@color/pre26_inset_surface", insetInput.item("boxBackgroundColor"))
     }
 
-    @Test fun listPopupsUseTheLowerLayerSwatchAndUnifiedRadius() {
+    @Test fun listMenusShareTheNodeCardSwatchAndUnifiedRadius() {
         val styles = styles()
         val background = xml("drawable/bg_surge_popup_menu.xml")
         val fill = background.elements("solid").single()
-        assertEquals("@color/surge_canvas", fill.getAttributeNS(android, "color"))
+        assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
+        assertEquals(fill.getAttributeNS(android, "color"),
+            xml("layout/layout_profile.xml").getAttributeNS(app, "cardBackgroundColor"))
         assertEquals("@dimen/ui_unified_popup_radius",
             background.elements("corners").single().getAttributeNS(android, "radius"))
         for (theme in listOf("Theme.SagerNet", "ThemeOverlay.NekoPro.PopupMenu")) {
@@ -166,10 +168,10 @@ class Pre26PreferenceAppearanceTest {
         val picker = source("ui/TopBarController")
         assertTrue(preference.contains("findViewById<TextView>(android.R.id.title)"))
         assertTrue(preference.contains("ChoiceMenuPopup(target, title,"))
-        assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
+        assertTrue(choice.contains("MenuAppearance.background(context, ContextCompat.getColor(context, R.color.surge_canvas))"))
         assertTrue(choice.contains("showAsDropDown(anchor, horizontalOffset("))
         assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
-        assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.surge_canvas)"))
+        assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.pre26_card_surface)"))
         assertTrue(appearance.contains("getDimension(R.dimen.ui_unified_popup_radius)"))
         assertTrue(picker.contains("MenuAppearance.popupBackground(context)"))
         assertTrue(choice.contains("DialogBackdrop.acquire(anchor)"))
@@ -188,7 +190,7 @@ class Pre26PreferenceAppearanceTest {
         val outbound = views.getValue("@+id/route_outbound")
         val toggle = views.getValue("@+id/enable")
         assertEquals("@color/pre26_card_surface", card.getAttributeNS(app, "cardBackgroundColor"))
-        assertEquals("1dp", card.getAttributeNS(app, "cardElevation"))
+        assertEquals("@dimen/route_card_elevation", card.getAttributeNS(app, "cardElevation"))
         assertEquals("0dp", card.getAttributeNS(app, "strokeWidth"))
         assertEquals("bottom", (toggle.parentNode as Element).getAttributeNS(android, "gravity"))
         assertEquals("2dp", toggle.getAttributeNS(android, "layout_marginBottom"))
@@ -196,5 +198,23 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("center_vertical", outbound.getAttributeNS(android, "gravity"))
         assertEquals("12dp", outbound.getAttributeNS(android, "layout_marginBottom"))
         assertEquals("?attr/selectableItemBackgroundBorderless", outbound.getAttributeNS(android, "background"))
+    }
+
+    @Test fun singleColumnNodeSpacingAndDayShadowsMatchRouteCards() {
+        val route = xml("layout/layout_route_item.xml")
+        val profile = xml("layout/layout_profile.xml")
+        val margin = "@dimen/rule_card_vertical_margin"
+        assertEquals(margin, route.getAttributeNS(android, "layout_marginTop"))
+        assertEquals(margin, route.getAttributeNS(android, "layout_marginBottom"))
+        val bind = source("ui/ConfigurationFragment").substringAfter("override fun onBindViewHolder(holder: ConfigurationHolder, position: Int)")
+            .substringBefore("override fun onViewAttachedToWindow")
+        assertTrue(bind.contains("else R.dimen.rule_card_vertical_margin"))
+        assertTrue(bind.contains("margins.topMargin = verticalMargin"))
+        assertTrue(bind.contains("margins.bottomMargin = verticalMargin"))
+        assertEquals("@dimen/day_card_elevation", profile.getAttributeNS(app, "cardElevation"))
+        fun elevation(resource: String) = xml(resource).elements("dimen")
+            .single { it.getAttribute("name") == "day_card_elevation" }.textContent.trim()
+        assertEquals("@dimen/route_card_elevation", elevation("values/settings_cards.xml"))
+        assertEquals("0dp", elevation("values-night/settings_cards.xml"))
     }
 }

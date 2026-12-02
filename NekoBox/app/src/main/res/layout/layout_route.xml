@@ -23,7 +23,7 @@
             android:paddingStart="8dp"
             android:paddingTop="8dp"
             android:paddingEnd="8dp"
-            android:paddingBottom="96dp"
+            android:paddingBottom="@dimen/route_group_list_bottom_padding"
             android:scrollbarSize="0dp"
             app:fastScrollAutoHide="true"
             app:fastScrollThumbColor="?colorPrimary"

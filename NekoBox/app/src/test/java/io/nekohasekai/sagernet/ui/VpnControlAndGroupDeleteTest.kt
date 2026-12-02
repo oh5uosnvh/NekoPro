@@ -8,11 +8,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VpnControlAndGroupDeleteTest {
-    @Test fun ratesPromoteUnitsWithoutShowingOneThousand() {
-        assertEquals(listOf("-- kB/s", "0.0 kB/s", "0.5 kB/s", "128.4 kB/s", "999.9 kB/s", "1.0 MB/s", "19.7 MB/s", "2.5 GB/s", "9.2 EB/s"),
-            listOf(null, -1L, 512L, 128400L, 999949L, 999950L, 19711600L, 2500000000L, Long.MAX_VALUE)
-                .map { formatVpnRate(it, Locale.US).toString() })
-        assertEquals("19,7 MB/s", formatVpnRate(19711600L, Locale.FRANCE).toString())
+    @Test fun ratesTruncateToThreeDigitsAndSwitchUnitsAtExactMultiples() {
+        val samples = listOf(
+            null to "-- kB/s", -1L to "0 kB/s", 0L to "0 kB/s",
+            9L to "0 kB/s", 850L to "0.85 kB/s", 9_429L to "9.42 kB/s", 9_999L to "9.99 kB/s",
+            10_099L to "10 kB/s", 42_699L to "42.6 kB/s", 99_999L to "99.9 kB/s",
+            100_999L to "100 kB/s", 128_400L to "128 kB/s", 999_900L to "999 kB/s",
+            999_999L to "999 kB/s", 1_000_000L to "1 MB/s", 1_250_000L to "1.25 MB/s",
+            12_500_000L to "12.5 MB/s", 999_999L to "999 kB/s", 2_500_000_000L to "2.5 GB/s",
+            Long.MAX_VALUE to "9.22 EB/s",
+        )
+        for ((bytes, expected) in samples) {
+            assertEquals("$bytes B/s", expected, formatVpnRate(bytes, Locale.US).toString())
+        }
+        assertEquals("1,25 MB/s", formatVpnRate(1_250_000L, Locale.FRANCE).toString())
     }
 
     @Test fun delayThresholdsMatchTheControlBarDesign() {

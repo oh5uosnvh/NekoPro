@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 /** Animates stable pills between their old and new viewport bounds after one layout. */
 internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
     private data class Frame(val center: Float, val top: Float, val width: Int, val height: Int,
-                             val scale: Float, val alpha: Float, val fill: Float, val fromRight: Boolean) {
+                             val scale: Float, val alpha: Float) {
         val left get() = center - width / 2f
         val right get() = center + width / 2f
     }
@@ -70,30 +70,27 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
             pending = null
             pendingFrames = null
             alignSelection()
-            val selectedTab = bound[selectedId]?.view
+            val selectedTab = bound[selectedId]
+            strip.settleSelection(selectedTab?.position ?: -1)
+            val selectedView = selectedTab?.view
             val maxScroll = (strip.getChildAt(0).width - strip.width).coerceAtLeast(0)
             val clamped = scroll.coerceIn(0, maxScroll)
-            val endScroll = if (revealSelection && selectedTab != null &&
-                (selectedTab.left < clamped || selectedTab.right > clamped + strip.width)
-            ) ((selectedTab.left + selectedTab.right - strip.width) / 2).coerceIn(0, maxScroll) else clamped
+            val endScroll = if (revealSelection && selectedView != null &&
+                (selectedView.left < clamped || selectedView.right > clamped + strip.width)
+            ) ((selectedView.left + selectedView.right - strip.width) / 2).coerceIn(0, maxScroll) else clamped
 
             strip.updateLockedViewport(endScroll)
             val target = bound.mapNotNull { (id, tab) -> frame(tab)?.let { id to it } }.toMap()
             val rtl = strip.layoutDirection == View.LAYOUT_DIRECTION_RTL
             val starts = target.mapValues { (id, end) ->
-                frames[id] ?: returning[id]?.copy(fill = 0f) ?: end.copy(
-                    center = gapCenter(id, afterIds, frames, end.center, rtl), scale = 0f, alpha = 0f, fill = 0f,
+                frames[id] ?: returning[id] ?: end.copy(
+                    center = gapCenter(id, afterIds, frames, end.center, rtl), scale = 0f, alpha = 0f,
                 )
             }
             val leaving = ghosts.mapValues { (id, ghost) ->
                 val start = ghost.frame
                 start to gapCenter(id, oldOrder, target, start.center, rtl)
             }
-            val fillDirection = frames[selectedId]?.let { incoming ->
-                val outgoing = frames.entries.firstOrNull { it.key != selectedId && it.value.fill > 0f }?.value
-                if (outgoing == null) incoming.fromRight else incoming.center < outgoing.center
-            } ?: false
-
             strip.drawLeavingPills = { canvas ->
                 for (ghost in ghosts.values) {
                     val frame = ghost.frame
@@ -114,13 +111,6 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
                     pill.scaleX = mix(start.scale, 1f, progress)
                     pill.scaleY = pill.scaleX
                     pill.alpha = mix(start.alpha, 1f, progress)
-                    val fill = if (id == selectedId) 1f else 0f
-                    if (start.fill != fill || pill.selectionProgress != fill) {
-                        val fromRight = if (start.fill in 0f..1f && start.fill != 0f && start.fill != 1f) {
-                            start.fromRight
-                        } else if (id == selectedId) fillDirection else !fillDirection
-                        pill.updateProgress(mix(start.fill, fill, progress), fromRight)
-                    }
                 }
                 for ((id, pair) in leaving) {
                     val (start, center) = pair
@@ -151,7 +141,7 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
         val parent = strip.getChildAt(0)
         return Frame(parent.left + view.x + pill.left + pill.width / 2f - strip.scrollX,
             (parent.top + view.top + pill.top).toFloat(), pill.width, pill.height,
-            pill.scaleX, pill.alpha, pill.selectionProgress, pill.fillFromRight)
+            pill.scaleX, pill.alpha)
     }
 
     private fun gapCenter(id: Long, order: List<Long>, frames: Map<Long, Frame>, fallback: Float, rtl: Boolean): Float {
@@ -178,15 +168,15 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
         animator = null
         strip.drawLeavingPills = null
         ghosts = emptyMap()
-        for ((id, tab) in bound) {
+        for (tab in bound.values) {
             tab.view.translationX = 0f
             (tab.customView as? GroupTabPill)?.apply {
                 scaleX = 1f
                 scaleY = 1f
                 alpha = 1f
-                settleSelected(id == selected)
             }
         }
+        strip.settleSelection(bound[selected]?.position ?: -1)
         bound = emptyMap()
         strip.unlockViewport()
         strip.invalidate()

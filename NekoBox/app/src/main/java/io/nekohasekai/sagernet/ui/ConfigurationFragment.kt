@@ -45,6 +45,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
+import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
@@ -193,6 +194,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var groupSelectionPreDraw: OneShotPreDrawListener? = null
     private var restoringPager = false
     private var groupHeaderHeight = 0
+    private var groupCapsuleBottom = 0
     private val tabLongPressBindings = java.util.WeakHashMap<View, QuickLongPress>()
     private val groupActions = ConfigurationGroupActions(this)
     private var searchQueryText = ""
@@ -283,13 +285,20 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
         groupPillMotion = GroupPillMotion(tabLayout)
-        view.findViewById<View>(R.id.group_header_overlay).addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            val height = bottom - top
-            if (groupHeaderHeight != height) {
+        val groupHeader = view.findViewById<View>(R.id.group_header_overlay)
+        fun updateGroupHeader() {
+            val height = groupHeader.height
+            val capsuleBottom = if (tabLayout.isGone) 0 else tabLayout.bottom
+            if (groupHeaderHeight != height || groupCapsuleBottom != capsuleBottom) {
                 groupHeaderHeight = height
-                childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.applyGroupHeader(height) }
+                groupCapsuleBottom = capsuleBottom
+                childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
+                    it.applyGroupHeader(height, capsuleBottom)
+                }
             }
         }
+        groupHeader.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
+        tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
         adapter = GroupPagerAdapter()
         ProfileManager.addListener(adapter)
         GroupManager.addListener(adapter)
@@ -433,9 +442,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val tab = tabLayout.getTabAt(current) ?: return@doOnPreDraw
             if (!tab.isSelected) tabLayout.selectTab(tab, false)
             tabLayout.setScrollPosition(current, 0f, true)
-            for (index in 0 until tabLayout.tabCount) {
-                (tabLayout.getTabAt(index)?.customView as? GroupTabPill)?.settleSelected(index == current)
-            }
+            tabLayout.settleSelection(current)
             val id = adapter.groupList[current].id
             if (groupSelection.complete(id)) onGroupPageSettled(current)
         }
@@ -509,6 +516,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (::groupPager.isInitialized) pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
         pageTransition = null
         groupHeaderHeight = 0
+        groupCapsuleBottom = 0
         if (::tabLayout.isInitialized) tabLayout.clearOnTabSelectedListeners()
         tabLongPressBindings.values.forEach { it.unbind() }
         tabLongPressBindings.clear()
@@ -1824,7 +1832,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     motion?.finish()
                     replaceGroups(groups)
                     align()
-                    for ((id, tab) in groupTabs) (tab.customView as? GroupTabPill)?.settleSelected(id == selectedId)
+                    tabLayout.settleSelection(position)
                 }
                 if (selectedId != null) {
                     groupSelection.pendingId?.let(groupSelection::complete)
@@ -2000,10 +2008,11 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         private var baseCardTopPadding = 0
 
-        fun applyGroupHeader(height: Int) {
+        fun applyGroupHeader(height: Int, capsuleBottom: Int) {
             if (!::configurationListView.isInitialized) return
             val list = configurationListView
             list.setPaddingRelative(list.paddingStart, baseCardTopPadding + height, list.paddingEnd, list.paddingBottom)
+            (list as ConfigurationNodeList).setGroupCapsuleBottom(capsuleBottom)
         }
 
         fun checkOrderMenu() {
@@ -2098,7 +2107,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0))
             ViewCompat.requestApplyInsets(list)
             baseCardTopPadding = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
-            applyGroupHeader((parentFragment as? ConfigurationFragment)?.groupHeaderHeight ?: 0)
+            val parent = parentFragment as? ConfigurationFragment
+            applyGroupHeader(parent?.groupHeaderHeight ?: 0, parent?.groupCapsuleBottom ?: 0)
             applyLayoutMode()
             adapter = ConfigurationAdapter()
             ProfileManager.addListener(adapter!!)
@@ -2243,6 +2253,17 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onBindViewHolder(holder: ConfigurationHolder, position: Int) {
+                val item = holder.itemView
+                val margins = item.layoutParams as RecyclerView.LayoutParams
+                val verticalMargin = item.resources.getDimensionPixelSize(
+                    if (layoutManager is GridLayoutManager) R.dimen.profile_grid_card_margin
+                    else R.dimen.rule_card_vertical_margin,
+                )
+                if (margins.topMargin != verticalMargin || margins.bottomMargin != verticalMargin) {
+                    margins.topMargin = verticalMargin
+                    margins.bottomMargin = verticalMargin
+                    item.layoutParams = margins
+                }
                 val row = configurationList[configurationIdList[position]]
                 if (row == null) {
                     holder.waitForProfile()

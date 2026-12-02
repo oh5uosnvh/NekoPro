@@ -8,9 +8,14 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
-import android.text.TextUtils
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextPaint
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
@@ -18,6 +23,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
@@ -47,9 +53,31 @@ class VpnControlBar @JvmOverloads constructor(
         cornerRadius = dp(radius).toFloat()
     }
 
-    private val statusDot = View(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    private val statusDot = View(context).apply {
+        id = R.id.vpn_bar_status_dot
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     private val status = label(14f, R.color.vpn_bar_text, Gravity.END, bold = true).apply { id = R.id.vpn_bar_status }
     private val latency = label(14f, R.color.vpn_bar_muted, Gravity.END, bold = true).apply { id = R.id.vpn_bar_delay }
+    private val latencySpinner = DottedLatencyDrawable().apply { setTint(color(R.color.vpn_bar_muted)) }
+    private val latencyIndicator = object : ImageView(context) {
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (spinnerDrawnAt == null) {
+                spinnerDrawnAt = SystemClock.uptimeMillis()
+                scheduleLatencyResult()
+            }
+        }
+    }.apply {
+        id = R.id.vpn_bar_delay_indicator
+        contentDescription = context.getString(R.string.vpn_bar_latency_checking)
+        setImageDrawable(latencySpinner)
+        visibility = INVISIBLE
+    }
+    private val latencySlot = FrameLayout(context).apply {
+        addView(latency, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
+        addView(latencyIndicator, LayoutParams(dp(16), dp(16), Gravity.END or Gravity.CENTER_VERTICAL))
+    }
     private val down = RateRow("\u25bc", R.id.vpn_bar_down_arrow)
     private val up = RateRow("\u25b2", R.id.vpn_bar_up_arrow)
     private val toggle = VpnToggle(context)
@@ -61,9 +89,8 @@ class VpnControlBar @JvmOverloads constructor(
             addView(status, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginStart = dp(6) })
         }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(latency, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        addView(latencySlot, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(4)
-            marginEnd = dp(14)
         })
     }
     private val rates = LinearLayout(context).apply {
@@ -91,6 +118,17 @@ class VpnControlBar @JvmOverloads constructor(
     private var canTest = false
     private var layoutTextSize = 0f
     private val fitPaint = TextPaint()
+    private val latencyHandler = Handler(Looper.getMainLooper())
+    private var spinnerDrawnAt: Long? = null
+    private var pendingLatency: LatencyResult? = null
+    private val showLatencyResult = Runnable {
+        pendingLatency?.let { result ->
+            stopLatencyIndicator()
+            updateLatencyText(result.ms, result.failed)
+        }
+    }
+
+    private data class LatencyResult(val ms: Int?, val failed: Boolean)
 
     init {
         clipChildren = false
@@ -114,7 +152,14 @@ class VpnControlBar @JvmOverloads constructor(
         val rateSp = if (compact) 11 else 13
         val side = ((panelWidth - 2 * padding - dp(60)) / 2).coerceAtLeast(0)
         status.fit(statusSp, side - dp(8) - dp(6))
-        latency.fit(statusSp, side - dp(14))
+        fitPaint.set(latency.paint)
+        fitPaint.textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, statusSp, resources.displayMetrics,
+        )
+        val metrics = fitPaint.fontMetricsInt
+        val slotHeight = maxOf(dp(16), metrics.descent - metrics.ascent)
+        if (latencySlot.minimumHeight != slotHeight) latencySlot.minimumHeight = slotHeight
+        latency.fit(statusSp, side)
         if (layoutTextSize != statusSp || rateLayoutWidth != side) {
             layoutTextSize = statusSp
             rateLayoutWidth = side
@@ -190,18 +235,60 @@ class VpnControlBar @JvmOverloads constructor(
         panel.isClickable = canTest && panel.hasOnClickListeners()
         panel.isFocusable = panel.isClickable
         if (!next.connected) {
-            renderLatency(null)
+            stopLatencyIndicator()
+            updateLatencyText(null, failed = false)
             renderSpeed(null, null)
         }
     }
 
     fun renderLatency(ms: Int?, checking: Boolean = false, failed: Boolean = false) {
-        val band = vpnLatencyBand(ms)
-        val readout = when {
-            checking -> context.getString(R.string.vpn_bar_latency_checking)
-            failed -> context.getString(R.string.vpn_bar_latency_failed)
-            else -> context.getString(R.string.vpn_bar_latency, if (band == 0) "--" else ms.toString())
+        if (checking) {
+            // A replacement test supersedes any result still waiting for display.
+            latencyHandler.removeCallbacks(showLatencyResult)
+            pendingLatency = null
+            latency.visibility = INVISIBLE
+            latencyIndicator.visibility = VISIBLE
+            updateLatencyAnimation()
+        } else if (latencyIndicator.visibility == VISIBLE) {
+            pendingLatency = LatencyResult(ms, failed)
+            scheduleLatencyResult()
+        } else {
+            updateLatencyText(ms, failed)
         }
+    }
+
+    private fun scheduleLatencyResult() {
+        val drawnAt = spinnerDrawnAt ?: return
+        if (pendingLatency == null) return
+        latencyHandler.removeCallbacks(showLatencyResult)
+        val deadline = drawnAt + 150L
+        if (SystemClock.uptimeMillis() >= deadline) showLatencyResult.run()
+        else latencyHandler.postAtTime(showLatencyResult, deadline)
+    }
+
+    private fun stopLatencyIndicator() {
+        latencyHandler.removeCallbacks(showLatencyResult)
+        pendingLatency = null
+        spinnerDrawnAt = null
+        latencySpinner.stop()
+        latencyIndicator.visibility = INVISIBLE
+        latency.visibility = VISIBLE
+    }
+
+    private fun updateLatencyAnimation() {
+        if (latencyIndicator.visibility == VISIBLE && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
+            latencySpinner.start()
+        } else {
+            latencySpinner.stop()
+            latencyHandler.removeCallbacks(showLatencyResult)
+            spinnerDrawnAt = null
+        }
+    }
+
+    private fun updateLatencyText(ms: Int?, failed: Boolean) {
+        val band = vpnLatencyBand(ms)
+        val readout = if (failed) context.getString(R.string.vpn_bar_latency_failed)
+        else context.getString(R.string.vpn_bar_latency, if (band == 0) "--" else ms.toString())
         if (latency.text != readout) {
             latency.text = readout
             // The fixed-width TextView can update its text without remeasuring the bar.
@@ -222,43 +309,40 @@ class VpnControlBar @JvmOverloads constructor(
 
     private inner class RateRow(symbol: String, arrowId: Int) : LinearLayout(this@VpnControlBar.context) {
         private val arrow = label(13f, R.color.vpn_bar_text, Gravity.CENTER).apply { id = arrowId; text = symbol }
-        private val value = label(13f, R.color.vpn_bar_text, Gravity.END)
-        private val unit = label(12f, R.color.vpn_bar_muted, Gravity.START)
+        private val readout = label(13f, R.color.vpn_bar_text, Gravity.START).apply {
+            textDirection = TEXT_DIRECTION_LTR
+        }
+        private val unitColor = color(R.color.vpn_bar_muted)
+        private var displayedRate: VpnRate? = null
 
         init {
             layoutDirection = LAYOUT_DIRECTION_LTR
             addView(arrow, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT))
-            addView(value, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
-            addView(unit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
-            listOf(arrow, value, unit).forEach { it.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+            addView(readout, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(8)
+            })
+            arrow.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            readout.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         fun resize(size: Int, width: Int) {
-            // HTML grid: 1em triangle, 5ch right-aligned value, and max-content unit.
-            // Reserve the widest unit across both rows so live updates cannot move the triangles.
-            val columnGap = dp(4)
-            val budget = (width - 2 * columnGap).coerceAtLeast(0)
-            val widestUnit = "MB/s"
-            arrow.setTextSize(size.toFloat())
-            value.setTextSize(size.toFloat())
-            unit.setTextSize(size * .92f)
-            val arrowWidth = ceil(arrow.textSize).toInt()
-            val valueWidth = ceil(value.paint.measureText("00000")).toInt()
-            val unitWidth = ceil(unit.paint.measureText(widestUnit)).toInt()
-            val total = arrowWidth + valueWidth + unitWidth
-            val scale = (budget.toFloat() / total).coerceAtMost(1f)
-            arrow.layoutParams.width = (arrowWidth * scale).toInt()
-            value.layoutParams.width = (valueWidth * scale).toInt()
-            unit.layoutParams.width = (unitWidth * scale).toInt()
-            arrow.fit(size.toFloat(), arrow.layoutParams.width, "▼")
-            value.fit(size.toFloat(), value.layoutParams.width, formatVpnRate(999_900L).value)
-            unit.fit(size * .92f, unit.layoutParams.width, widestUnit)
+            val rateSp = size.toFloat()
+            arrow.setTextSize(rateSp)
+            val widestArrow = maxOf(arrow.paint.measureText("▼"), arrow.paint.measureText("▲"))
+            val arrowWidth = ceil(widestArrow.toDouble()).toInt()
+            arrow.layoutParams.width = arrowWidth
+            // Fit the widest reading once so both rows keep the same type size during live updates.
+            readout.fit(rateSp, width - arrowWidth - dp(8), "${formatVpnRate(9_990L).value} MB/s")
         }
 
         fun update(bytes: Long?, description: Int) {
             val rate = formatVpnRate(bytes)
-            if (value.text != rate.value) value.text = rate.value
-            if (unit.text != rate.unit) unit.text = rate.unit
+            if (displayedRate != rate) {
+                displayedRate = rate
+                readout.text = SpannableString(rate.toString()).apply {
+                    setSpan(ForegroundColorSpan(unitColor), rate.value.length + 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             val descriptionText = context.getString(description, rate)
             if (contentDescription != descriptionText) contentDescription = descriptionText
         }
@@ -290,21 +374,31 @@ class VpnControlBar @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         renderDotAnimation(breathe)
+        updateLatencyAnimation()
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (ready) renderDotAnimation(breathe)
+        if (ready) {
+            renderDotAnimation(breathe)
+            updateLatencyAnimation()
+        }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (ready) renderDotAnimation(breathe)
+        if (ready) {
+            renderDotAnimation(breathe)
+            updateLatencyAnimation()
+        }
     }
 
     override fun onDetachedFromWindow() {
         dotAnimator?.cancel()
         dotAnimator = null
+        latencySpinner.stop()
+        latencyHandler.removeCallbacks(showLatencyResult)
+        spinnerDrawnAt = null
         super.onDetachedFromWindow()
     }
 }

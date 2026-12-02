@@ -12,10 +12,13 @@
         android:layout_height="wrap_content" />
 
     <androidx.core.widget.NestedScrollView
+        android:id="@+id/about_scroll"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:clipToPadding="false"
-        android:paddingBottom="48dp">
+        android:paddingBottom="48dp"
+        android:scrollbarSize="4dp"
+        android:scrollbarThumbVertical="@drawable/scrollbar_thumb_primary">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -26,14 +29,14 @@
                 android:id="@+id/title_card"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
+                android:layout_marginStart="@dimen/settings_card_inset"
                 android:layout_marginTop="12dp"
-                android:layout_marginEnd="12dp"
+                android:layout_marginEnd="@dimen/settings_card_inset"
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="@color/pre26_card_surface"
                 app:cardCornerRadius="@dimen/ui_unified_card_radius"
-                app:cardElevation="0dp"
+                app:cardElevation="@dimen/day_card_elevation"
                 app:strokeWidth="0dp">
 
                 <LinearLayout

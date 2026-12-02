@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.ui
 
 import android.animation.ValueAnimator
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -64,7 +66,7 @@ class SearchScopeController {
             setText(textRes)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
-            isSingleLine = true
+            setSingleLine(true)
             setPadding(dp(ctx, 8), 0, dp(ctx, 8), 0)
             setTextColor(themeColor(ctx))
             background = pill(ctx)
@@ -100,6 +102,12 @@ class SearchScopeController {
             )
             onScopeChanged(scope)
         }.apply {
+            val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+            background = pill(ctx).apply {
+                setStroke(resources.getDimensionPixelSize(R.dimen.card_stroke_width),
+                    if (night) Color.WHITE else Color.BLACK)
+            }
             ViewCompat.setElevation(this, 2f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,

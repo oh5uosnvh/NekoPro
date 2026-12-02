@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 
 /** Anchored form preference dialog. Its host backdrop follows the visible popup motion.
@@ -25,7 +26,7 @@ internal class ChoiceMenuPopup(
     private var onClosed: ((Int?) -> Unit)?,
 ) : PopupWindow(anchor.context), View.OnAttachStateChangeListener {
     private val surface = FrameLayout(anchor.context).apply {
-        background = MenuAppearance.popupBackground(context)
+        background = MenuAppearance.background(context, ContextCompat.getColor(context, R.color.surge_canvas))
         setPadding(0, ThemedChoiceStyle.dp(context, 6), 0, ThemedChoiceStyle.dp(context, 6))
         clipToOutline = true
         layoutDirection = anchor.layoutDirection

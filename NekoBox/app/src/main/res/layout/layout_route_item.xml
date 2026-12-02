@@ -5,10 +5,13 @@
     android:id="@+id/content"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="4dp"
+    android:layout_marginStart="4dp"
+    android:layout_marginTop="@dimen/rule_card_vertical_margin"
+    android:layout_marginEnd="4dp"
+    android:layout_marginBottom="@dimen/rule_card_vertical_margin"
     app:cardBackgroundColor="@color/pre26_card_surface"
     app:cardCornerRadius="@dimen/ui_unified_card_radius"
-    app:cardElevation="1dp"
+    app:cardElevation="@dimen/route_card_elevation"
     app:strokeWidth="0dp">
 
     <LinearLayout

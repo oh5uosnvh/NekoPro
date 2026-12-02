@@ -60,7 +60,7 @@
                 android:layout_marginBottom="4dp"
                 app:cardBackgroundColor="@color/pre26_inset_surface"
                 app:cardCornerRadius="@dimen/ui_unified_card_radius"
-                app:cardElevation="0dp"
+                app:cardElevation="@dimen/day_card_elevation"
                 app:strokeWidth="0dp">
 
                 <LinearLayout

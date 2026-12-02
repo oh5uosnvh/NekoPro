@@ -1,11 +1,16 @@
 package io.nekohasekai.sagernet.ui
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -28,8 +33,8 @@ class VpnControlBarInstrumentedTest {
         bar.renderState(BaseService.State.Connected)
         for (width in listOf(320, 360, 412, 600)) {
             var arrowX: Int? = null
-            val arrowDown = bar.findViewById<View>(R.id.vpn_bar_down_arrow)
-            val arrowUp = bar.findViewById<View>(R.id.vpn_bar_up_arrow)
+            val arrowDown = bar.findViewById<TextView>(R.id.vpn_bar_down_arrow)
+            val arrowUp = bar.findViewById<TextView>(R.id.vpn_bar_up_arrow)
             for ((bytes, unit) in listOf(null to "kB/s", 0L to "kB/s", 487200L to "kB/s",
                 999949L to "kB/s", 1000000L to "MB/s", 19711600L to "MB/s", 60500000L to "MB/s",
                 2500000000L to "GB/s", Long.MAX_VALUE to "EB/s")) {
@@ -41,33 +46,126 @@ class VpnControlBarInstrumentedTest {
                 arrowX?.let { assertEquals(it, downX) }
                 arrowX = downX
                 val row = arrowDown.parent as ViewGroup
-                val value = row.getChildAt(1) as TextView
-                val unitLabel = row.getChildAt(2) as TextView
-                assertEquals(unit, unitLabel.text.toString())
-                val columnGap = (4 * bar.resources.displayMetrics.density).roundToInt()
-                assertEquals(columnGap, value.left - arrowDown.right)
-                assertEquals(columnGap, unitLabel.left - value.right)
-                assertEquals(0, row.left)
+                val rate = row.getChildAt(1) as TextView
+                val upRate = (arrowUp.parent as ViewGroup).getChildAt(1) as TextView
+                assertEquals("▼", arrowDown.text.toString())
+                assertEquals("▲", arrowUp.text.toString())
+                assertEquals(unit, rate.text.toString().substringAfter(' '))
+                assertEquals(leftOf(rate, bar), leftOf(upRate, bar))
+                val gap = (8 * bar.resources.displayMetrics.density).roundToInt()
+                val netGap = rate.left + rate.layout.getLineLeft(0) - arrowDown.left - arrowDown.layout.getLineRight(0)
+                assertTrue(abs(netGap - gap) <= 2)
                 val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
                 assertTrue(leftOf(row, bar) + row.width <= leftOf(toggle, bar))
-                assertTrue("$width dp: ${value.text} ${unitLabel.text} must fit", listOf(value, unitLabel).all {
-                    it.layout.lineCount == 1 && it.layout.getEllipsisCount(0) == 0 &&
-                        it.paint.measureText(it.text.toString()) <= it.width + 1
-                })
+                assertTrue("$width dp: ${rate.text} must fit", rate.layout.lineCount == 1 &&
+                    rate.layout.getEllipsisCount(0) == 0 && rate.paint.measureText(rate.text.toString()) <= rate.width + 1)
                 val status = bar.findViewById<TextView>(R.id.vpn_bar_status)
                 assertTrue(leftOf(status, bar) >= leftOf(toggle, bar) + toggle.width)
-                val delay = bar.findViewById<TextView>(R.id.vpn_bar_delay)
-                val statusEnd = leftOf(status, bar) + status.layout.getLineRight(0)
-                val delayEnd = leftOf(delay, bar) + delay.layout.getLineRight(0)
-                assertTrue("延迟单位与状态末字的右边缘应对齐", abs(statusEnd - delayEnd) <= 2)
             }
             val delay = bar.findViewById<TextView>(R.id.vpn_bar_delay)
+            val dot = bar.findViewById<View>(R.id.vpn_bar_status_dot)
             for (ms in listOf(1287, 28765, 76)) {
                 bar.renderLatency(ms)
                 layout(bar, width)
                 assertEquals("$ms ms", delay.text.toString())
                 assertEquals("$width dp: $ms ms must fit", 0, delay.layout.getEllipsisCount(0))
+                val dotEnd = leftOf(dot, bar) + dot.width
+                val delayEnd = leftOf(delay, bar) + delay.layout.getLineRight(0)
+                assertTrue("$ms ms should end at the right edge of the status dot", abs(dotEnd - delayEnd) <= 2)
             }
+        }
+    }
+
+    @Test fun toggleDrawsTheSameNightColorsInBothModes() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                val config = Configuration(context.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                }
+                val bar = VpnControlBar(context.createConfigurationContext(config))
+                layout(bar, 360)
+                val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
+                val bitmap = Bitmap.createBitmap(toggle.width, toggle.height, Bitmap.Config.ARGB_8888)
+                try {
+                    toggle.draw(Canvas(bitmap))
+                    assertEquals(0xffa4c8ff.toInt(), bitmap.getPixel(toggle.width / 4, toggle.height / 2))
+                    assertEquals(0xff00315d.toInt(), bitmap.getPixel(toggle.width / 2, toggle.height / 2))
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+    }
+
+    @Test fun latencyWaitsForBothTheFirstDrawAndTheResult() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var bar: VpnControlBar
+        lateinit var delay: TextView
+        lateinit var indicator: ImageView
+        var indicatorVisibleAt100ms = false
+        instrumentation.runOnMainSync {
+            bar = VpnControlBar(instrumentation.targetContext)
+            bar.renderState(BaseService.State.Connected)
+            bar.renderLatency(120)
+            layout(bar, 360)
+            delay = bar.findViewById(R.id.vpn_bar_delay)
+            indicator = bar.findViewById(R.id.vpn_bar_delay_indicator)
+            val dot = bar.findViewById<View>(R.id.vpn_bar_status_dot)
+            val slot = delay.parent as View
+            val slotTop = topOf(slot, bar)
+            val slotHeight = slot.height
+            bar.onTest {
+                bar.renderLatency(null, checking = true)
+                bar.renderLatency(60)
+            }
+            bar.findViewById<View>(R.id.vpn_bar_readouts).performClick()
+            layout(bar, 360)
+            assertEquals(View.INVISIBLE, delay.visibility)
+            assertEquals(View.VISIBLE, indicator.visibility)
+            assertEquals(slotTop, topOf(slot, bar))
+            assertEquals(slotHeight, slot.height)
+            assertEquals(leftOf(dot, bar) + dot.width, leftOf(indicator, bar) + indicator.width)
+            drawIndicator(indicator)
+            assertEquals(View.INVISIBLE, delay.visibility)
+            Handler(Looper.getMainLooper()).postDelayed({
+                indicatorVisibleAt100ms = indicator.visibility == View.VISIBLE && delay.visibility == View.INVISIBLE
+            }, 100L)
+        }
+        SystemClock.sleep(200)
+        instrumentation.runOnMainSync {
+            assertTrue(indicatorVisibleAt100ms)
+            assertEquals("60 ms", delay.text.toString())
+            assertEquals(View.VISIBLE, delay.visibility)
+            assertEquals(View.INVISIBLE, indicator.visibility)
+            bar.renderLatency(null, checking = true)
+            drawIndicator(indicator)
+        }
+        SystemClock.sleep(400)
+        instrumentation.runOnMainSync {
+            assertEquals(View.VISIBLE, indicator.visibility)
+            bar.renderLatency(400)
+            assertEquals("400 ms", delay.text.toString())
+            assertEquals(View.VISIBLE, delay.visibility)
+            assertEquals(View.INVISIBLE, indicator.visibility)
+            bar.renderLatency(null, checking = true)
+            drawIndicator(indicator)
+            bar.renderLatency(70)
+            bar.renderState(BaseService.State.Stopped)
+            assertEquals("-- ms", delay.text.toString())
+            assertEquals(View.INVISIBLE, indicator.visibility)
+        }
+        SystemClock.sleep(200)
+        instrumentation.runOnMainSync { assertEquals("-- ms", delay.text.toString()) }
+    }
+
+    private fun drawIndicator(indicator: ImageView) {
+        val bitmap = Bitmap.createBitmap(indicator.width, indicator.height, Bitmap.Config.ARGB_8888)
+        try {
+            indicator.draw(Canvas(bitmap))
+        } finally {
+            bitmap.recycle()
         }
     }
 

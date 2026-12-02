@@ -5,12 +5,12 @@
     android:id="@+id/content"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="2dp"
+    android:layout_margin="@dimen/profile_grid_card_margin"
     android:clickable="true"
     android:focusable="true"
     app:cardBackgroundColor="@color/pre26_card_surface"
     app:cardCornerRadius="@dimen/profile_card_corner_radius"
-    app:cardElevation="0dp"
+    app:cardElevation="@dimen/day_card_elevation"
     app:strokeColor="?attr/colorPrimary"
     app:strokeWidth="0dp">
 

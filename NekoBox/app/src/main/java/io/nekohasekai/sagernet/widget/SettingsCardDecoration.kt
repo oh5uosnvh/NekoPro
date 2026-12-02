@@ -18,6 +18,7 @@ internal class SettingsCardStyle(context: Context) {
     val gap = context.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
     val contentPadding = context.resources.getDimensionPixelSize(R.dimen.settings_card_content_padding)
     val fill = ContextCompat.getColor(context, R.color.pre26_card_surface)
+    val elevation = context.resources.getDimension(R.dimen.day_card_elevation)
     val radius = context.resources.getDimension(R.dimen.ui_unified_card_radius)
 }
 
@@ -34,6 +35,8 @@ internal class SettingsCardDecoration(
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = this@SettingsCardDecoration.style.fill
     }
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shadowBounds = RectF()
     private val bounds = RectF()
     private val slots = android.util.SparseIntArray()
     // Reused; capacity depends on attached rows only, not the full adapter size.
@@ -64,7 +67,7 @@ internal class SettingsCardDecoration(
         slots.clear()
         val clipTop = if (parent.clipToPadding) parent.paddingTop.toFloat() else 0f
         val clipBottom = (parent.height - if (parent.clipToPadding) parent.paddingBottom else 0).toFloat()
-        val extension = style.radius + 1f
+        val extension = style.radius + style.elevation * 3f + 1f
         var used = 0
         // RecyclerView attaches visible rows (and a small layout cache). Stable grouping IDs
         // are constant-time lookups; no getItem/list-wide walk or per-frame path allocations.
@@ -101,8 +104,24 @@ internal class SettingsCardDecoration(
         for (i in 0 until used) {
             if (bottoms[i] <= clipTop || tops[i] >= clipBottom || right <= left) continue
             bounds.set(left, tops[i], right, bottoms[i])
+            drawShadow(canvas)
             canvas.drawRoundRect(bounds, style.radius, style.radius, fill)
         }
         canvas.restoreToCount(saved)
+    }
+
+    private fun drawShadow(canvas: Canvas) {
+        val elevation = style.elevation
+        if (elevation == 0f) return
+        // Decoration cards span several row views. Paint their shared soft outline under
+        // the fill, with a slight downwards offset like the lifted route card.
+        for (layer in 3 downTo 1) {
+            val spread = elevation * layer * 0.5f
+            shadowBounds.set(bounds)
+            shadowBounds.inset(-spread, -spread)
+            shadowBounds.offset(0f, elevation * 0.5f)
+            shadow.color = if (layer == 3) 0x04000000 else 0x08000000
+            canvas.drawRoundRect(shadowBounds, style.radius + spread, style.radius + spread, shadow)
+        }
     }
 }

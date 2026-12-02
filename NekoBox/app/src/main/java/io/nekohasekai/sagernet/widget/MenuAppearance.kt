@@ -14,7 +14,7 @@ object MenuAppearance {
     }
 
     fun popupSurfaceColor(context: Context): Int =
-        ContextCompat.getColor(context, R.color.surge_canvas)
+        ContextCompat.getColor(context, R.color.pre26_card_surface)
 
     fun popupBackground(context: Context): GradientDrawable = background(context, popupSurfaceColor(context))
 

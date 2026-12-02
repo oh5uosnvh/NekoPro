@@ -10,22 +10,17 @@ import android.graphics.drawable.BitmapDrawable
 import android.view.View
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.viewpager2.widget.ViewPager2
-import com.google.android.material.tabs.TabLayout
-import io.nekohasekai.sagernet.widget.GroupTabPill
+import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import kotlin.math.roundToInt
 
 /**
- * Every pill click — adjacent or distant — runs one staged timeline: the target pill
- * centres, then injects its fill from the edge over 400 ms while the cards perform one
- * rigid pure translation with zero cross-fade — the old page (bitmap snapshot) slides
- * out toward the target side and the new page slides in from the opposite edge, exactly
- * one pager width apart so their seam never opens. Both finish together with the pill
- * injection. The snapshot lives in pager.overlay and stays on top, so no blank frame is
- * ever exposed. Manual swipes still use the real pager scroll with live pill progress.
+ * Clicks retarget the single indicator immediately. The pager keeps its staged,
+ * seam-free card slide, finishing the in-flight page before opening a queued one.
+ * Manual swipes interpolate the same indicator using the pager's offset.
  */
 internal class GroupPageTransition(
     private val pager: ViewPager2,
-    private val tabs: TabLayout,
+    private val tabs: GroupPillTabLayout,
     private val ids: () -> List<Long>,
     private val onSettled: (Int) -> Unit,
     private val ignoreAutomaticCallbacks: () -> Boolean,
@@ -35,16 +30,12 @@ internal class GroupPageTransition(
     private var desired: Long? = null
     private var slide: ValueAnimator? = null
     private var centre: ObjectAnimator? = null
-    private var oldPill: GroupTabPill? = null
-    private var nextPill: GroupTabPill? = null
     private var outgoing: BitmapDrawable? = null
-    private var lastSwipePosition = -1
     private var readyFrames = 0
     private var closed = false
     var clicking = false
         private set
 
-    private fun pill(position: Int) = tabs.getTabAt(position)?.customView as? GroupTabPill
     private fun contentLayer(): View? = pager.getChildAt(0)
 
     private fun resetCardLayer() {
@@ -64,13 +55,12 @@ internal class GroupPageTransition(
     }
 
     fun request(groupId: Long) {
+        val target = ids().indexOf(groupId)
+        if (target < 0) return
+        if (pager.scrollState != ViewPager2.SCROLL_STATE_DRAGGING) {
+            tabs.animateSelection(target, CARD_SLIDE_MS)
+        }
         desired = groupId
-        // Rapid adjacent clicking must retarget the LIVE settle scroll instead of
-        // queueing until IDLE — queueing made every tap land one beat late and kept
-        // the pager churning without ever feeling selected. ViewPager2 redirects a
-        // settle smoothly when setCurrentItem is called mid-animation. An active
-        // user DRAG cannot be redirected (ViewPager2 forbids it) — those taps stay
-        // queued via desired and fire from the IDLE callback.
         if (!clicking && pager.scrollState != ViewPager2.SCROLL_STATE_DRAGGING) beginClick()
     }
 
@@ -78,28 +68,21 @@ internal class GroupPageTransition(
         val groupId = desired ?: return
         val target = ids().indexOf(groupId)
         if (target < 0) { desired = null; return }
-        if (target == pager.currentItem) { desired = null; settlePills(target); return }
-        // Every pill click — adjacent or distant — runs the SAME staged timeline:
-        // centre + 400 ms edge injection + one rigid pure translation, all ending
-        // together. The former adjacent special case scrolled the real pager, whose
-        // two visible pages relaid out every frame and stalled mid-range taps while
-        // distant jumps looked perfectly smooth. Instant-switch + snapshot keeps the
-        // motion cost identical everywhere.
-        clicking = true
+        tabs.animateSelection(target, CARD_SLIDE_MS)
         desired = null
-        oldPill = pill(pager.currentItem)
-        nextPill = pill(target)
+        if (target == pager.currentItem) {
+            tabs.manualCentering = false
+            return
+        }
+        clicking = true
         readyFrames = 0
         centreTab(target) { startSelection(target) }
     }
 
-    /** Pill injection and the card translation start together and end together. */
     private fun startSelection(target: Int) {
         if (closed || !clicking) return
         val toRight = target > pager.currentItem
         val visualRight = toRight xor (pager.layoutDirection == View.LAYOUT_DIRECTION_RTL)
-        oldPill?.updateProgress(1f, visualRight)
-        nextPill?.updateProgress(0f, !visualRight)
         beginCardSlide(target, visualRight)
     }
 
@@ -142,8 +125,6 @@ internal class GroupPageTransition(
                 val drift = (direction * width * progress).roundToInt()
                 outgoing?.setBounds(drift, 0, width + drift, height)
                 content?.translationX = slideFrom + drift
-                oldPill?.updateProgress(1f - progress, toRight)
-                nextPill?.updateProgress(progress, !toRight)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
@@ -159,7 +140,12 @@ internal class GroupPageTransition(
 
     private fun finishSelection(target: Int) {
         clicking = false
-        settlePills(target)
+        val tab = tabs.getTabAt(target)
+        if (tab != null && !tab.isSelected) tabs.selectTab(tab, false)
+        for (position in 0 until tabs.tabCount) {
+            tabs.getTabAt(position)?.view?.isSelected = position == target
+        }
+        tabs.manualCentering = false
         onSettled(target)
         if (desired != null) beginClick()
     }
@@ -178,7 +164,7 @@ internal class GroupPageTransition(
     }
 
     private fun centreTab(position: Int, after: () -> Unit = {}) {
-        (tabs as? io.nekohasekai.sagernet.widget.GroupPillTabLayout)?.manualCentering = true
+        tabs.manualCentering = true
         val tab = tabs.getTabAt(position)?.view
         if (tab == null || tabs.width == 0) { after(); return }
         val content = tabs.getChildAt(0)
@@ -195,29 +181,17 @@ internal class GroupPageTransition(
         }
     }
 
-    private fun settlePills(position: Int) {
-        for (index in 0 until tabs.tabCount) pill(index)?.settleSelected(index == position)
-    }
-
     override fun onPageScrolled(position: Int, offset: Float, pixels: Int) {
         if (clicking || ignoreAutomaticCallbacks()) return
-        if (lastSwipePosition != position) {
-            if (lastSwipePosition >= 0) {
-                pill(lastSwipePosition)?.updateProgress(0f, false)
-                pill(lastSwipePosition + 1)?.updateProgress(0f, false)
-            }
-            lastSwipePosition = position
-        }
-        val rtl = pager.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        pill(position)?.updateProgress(1f - offset, !rtl)
-        pill(position + 1)?.updateProgress(offset, rtl)
+        tabs.followSwipe(position, offset)
     }
 
     override fun onPageSelected(position: Int) {
         if (!clicking && !ignoreAutomaticCallbacks() && position == pager.currentItem &&
             pager.scrollState == ViewPager2.SCROLL_STATE_IDLE
         ) {
-            settlePills(position); onSettled(position)
+            tabs.settleSelection(position)
+            onSettled(position)
         }
     }
 
@@ -225,24 +199,23 @@ internal class GroupPageTransition(
         if (state == ViewPager2.SCROLL_STATE_DRAGGING) onDragStarted()
         if (ignoreAutomaticCallbacks()) return
         if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
-            (tabs as? io.nekohasekai.sagernet.widget.GroupPillTabLayout)?.manualCentering = false
+            tabs.manualCentering = false
             if (clicking) {
                 clicking = false
                 desired = null
                 cancelMotion()
-                settlePills(pager.currentItem)
+                tabs.settleSelection(pager.currentItem)
             }
         }
         if (state == ViewPager2.SCROLL_STATE_IDLE && !clicking) {
-            settlePills(pager.currentItem); onSettled(pager.currentItem)
-            if (desired != null) beginClick()
+            onSettled(pager.currentItem)
+            if (desired != null) beginClick() else tabs.settleSelection(pager.currentItem)
         }
     }
 
     fun close() {
         closed = true; desired = null; clicking = false; cancelMotion()
-        (tabs as? io.nekohasekai.sagernet.widget.GroupPillTabLayout)?.manualCentering = false
-        oldPill = null; nextPill = null
+        tabs.manualCentering = false
     }
 
     private companion object {

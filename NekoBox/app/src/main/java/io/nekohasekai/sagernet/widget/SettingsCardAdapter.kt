@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
@@ -188,8 +190,27 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
         holder.setDividerAllowedBelow(false)
         val heading = preference is PreferenceCategory
         ViewCompat.setAccessibilityHeading(holder.itemView, heading)
-        if (heading && preference.icon == null) {
-            holder.findViewById(android.R.id.icon)?.visibility = View.GONE
+        val icon = holder.findViewById(android.R.id.icon)
+        if (heading) {
+            if (preference.icon == null) icon?.visibility = View.GONE
+        } else {
+            val row = holder.itemView
+            val iconFrame = icon?.parent as? LinearLayout
+            if (iconFrame?.parent === row) {
+                // AndroidX reserves 56dp for a standard 24dp icon. Halve the 32dp
+                // clearance while retaining the full slot for rows reserving icon space.
+                val inset = row.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
+                val gap = row.resources.getDimensionPixelSize(R.dimen.settings_preference_icon_gap)
+                val slot = (24 * row.resources.displayMetrics.density + 0.5f).toInt()
+                iconFrame.minimumWidth = slot + gap
+                iconFrame.setPaddingRelative(0, iconFrame.paddingTop, gap, iconFrame.paddingBottom)
+                row.setPaddingRelative(inset, row.paddingTop, inset, row.paddingBottom)
+                (holder.findViewById(android.R.id.title) as? TextView)?.apply {
+                    setSingleLine(false)
+                    ellipsize = null
+                    textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                }
+            }
         }
     }
 
