@@ -200,7 +200,7 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("?attr/selectableItemBackgroundBorderless", outbound.getAttributeNS(android, "background"))
     }
 
-    @Test fun singleColumnNodeSpacingAndDayShadowsMatchRouteCards() {
+    @Test fun singleAndDualColumnNodeSpacingAndDayShadowsMatchRouteCards() {
         val route = xml("layout/layout_route_item.xml")
         val profile = xml("layout/layout_profile.xml")
         val margin = "@dimen/rule_card_vertical_margin"
@@ -208,7 +208,8 @@ class Pre26PreferenceAppearanceTest {
         assertEquals(margin, route.getAttributeNS(android, "layout_marginBottom"))
         val bind = source("ui/ConfigurationFragment").substringAfter("override fun onBindViewHolder(holder: ConfigurationHolder, position: Int)")
             .substringBefore("override fun onViewAttachedToWindow")
-        assertTrue(bind.contains("else R.dimen.rule_card_vertical_margin"))
+        assertTrue(Regex("getDimensionPixelSize\\(\\s*(?://[^\\n]*\\n\\s*)*R\\.dimen\\.rule_card_vertical_margin,?\\s*\\)").containsMatchIn(bind))
+        assertFalse(bind.contains("profile_grid_card_margin"))
         assertTrue(bind.contains("margins.topMargin = verticalMargin"))
         assertTrue(bind.contains("margins.bottomMargin = verticalMargin"))
         assertEquals("@dimen/day_card_elevation", profile.getAttributeNS(app, "cardElevation"))
