@@ -118,9 +118,6 @@ internal class ConfigEditorSearch(private val query: Query) {
     }
 
     private val regex = if (query.regex && query.text.isNotEmpty()) compileRegex() else null
-    private val foldedLiteral = if (!query.regex && !query.caseSensitive && query.text.isNotEmpty()) {
-        Pattern.compile(query.text, Pattern.LITERAL or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
-    } else null
 
     private class CompiledRegex(val pattern: Pattern, val hasWordBoundaries: Boolean = false)
 
@@ -143,7 +140,7 @@ internal class ConfigEditorSearch(private val query: Query) {
     }
 
     fun findAll(text: String, checkActive: () -> Unit = {}): Matches =
-        Matches(if (regex == null && foldedLiteral == null) query.text.length else 0).also { matches ->
+        Matches(if (regex == null) query.text.length else 0).also { matches ->
             visit(text, checkActive) { start, end, _ ->
                 matches.add(start, end)
                 true
@@ -213,28 +210,51 @@ internal class ConfigEditorSearch(private val query: Query) {
                 if (!splitsSurrogate(text, start) && !splitsSurrogate(text, end) &&
                     (regex.hasWordBoundaries || isWordMatch(text, start, end)) && !onMatch(start, end, matcher)) break
             }
-        } else if (foldedLiteral != null) {
-            val matcher = foldedLiteral.matcher(text)
-            var next = 0
-            while (next < text.length) {
+        } else if (!query.caseSensitive && query.text.all { it.code < 128 }) {
+            // Horspool skips most positions without allocating a lowercased document.
+            val needle = query.text.map(::foldAscii).toIntArray()
+            val last = needle.lastIndex
+            val shifts = IntArray(128) { needle.size }
+            for (index in 0 until last) shifts[needle[index]] = last - index
+            val finalStart = text.length - needle.size
+            var start = 0
+            while (start <= finalStart) {
                 checkActive()
-                val stop = minOf(text.length, next + 32_768)
-                // Keep cancellation points without copying the document or splitting matches at chunk boundaries.
-                val limit = minOf(text.length.toLong(), stop.toLong() + query.text.length * 3L).toInt()
-                matcher.region(next, limit)
-                while (matcher.find()) {
-                    val start = matcher.start()
-                    if (start >= stop) break
-                    val end = matcher.end()
+                val stop = minOf(finalStart + 1, start + 8192)
+                while (start < stop) {
+                    val trailing = foldAscii(text[start + last])
+                    if (trailing == needle[last]) {
+                        var index = last - 1
+                        while (index >= 0 && foldAscii(text[start + index]) == needle[index]) index--
+                        val end = start + needle.size
+                        if (index < 0 && isWordMatch(text, start, end)) {
+                            if (!onMatch(start, end, null)) return
+                            start = end
+                            continue
+                        }
+                    }
+                    start += if (trailing < 128) shifts[trailing] else needle.size
+                }
+            }
+        } else if (!query.caseSensitive) {
+            val finalStart = text.length - query.text.length
+            var next = 0
+            while (next <= finalStart) {
+                checkActive()
+                val stop = minOf(finalStart + 1, next + 8192)
+                val part = text.substring(next, stop + query.text.length - 1)
+                var from = 0
+                while (from < stop - next) {
+                    val match = part.indexOf(query.text, from, ignoreCase = true)
+                    if (match < 0) break
+                    val start = next + match
+                    val end = start + query.text.length
                     if (isWordMatch(text, start, end)) {
                         if (!onMatch(start, end, null)) return
-                        next = end
-                    } else {
-                        matcher.region(start + Character.charCount(text.codePointAt(start)), limit)
-                    }
+                        from = match + query.text.length
+                    } else from = match + 1
                 }
-                next = maxOf(stop, next)
-                if (splitsSurrogate(text, next)) next++
+                next += maxOf(stop - next, from)
             }
         } else {
             // String.indexOf uses the runtime's optimized case-sensitive search.
@@ -252,6 +272,12 @@ internal class ConfigEditorSearch(private val query: Query) {
             }
         }
         checkActive()
+    }
+
+    private fun foldAscii(char: Char): Int = when (char) {
+        in 'A'..'Z' -> char.code + 32
+        in '\u0000'..'\u007f' -> char.code
+        else -> char.uppercaseChar().lowercaseChar().code
     }
 
     // Some regex runtimes (including the JVM) can poll during a backtracking step. Android's

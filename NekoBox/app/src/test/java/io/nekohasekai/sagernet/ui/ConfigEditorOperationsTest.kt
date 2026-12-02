@@ -88,6 +88,22 @@ class ConfigEditorOperationsTest {
     }
 
     @Test
+    fun asciiSearchAgreesWithUnicodeCaseInsensitiveStringSearch() {
+        val text = "\u212Ak \u0130i\u0131 \u017Fs AAAAA a-b".repeat(1000)
+        for (query in listOf("k", "ik", "i", "s", "ss", "aaa", "a-B", "zz")) {
+            val expected = mutableListOf<Match>()
+            var offset = 0
+            while (true) {
+                val start = text.indexOf(query, offset, ignoreCase = true)
+                if (start < 0) break
+                offset = start + query.length
+                expected += Match(start, offset)
+            }
+            assertEquals(expected, ConfigEditorSearch(Query(query)).findAll(text).asList())
+        }
+    }
+
+    @Test
     fun largeDocumentsFindTailAndReplaceDenseMatches() {
         for (lines in listOf(30_000, 70_000)) {
             val line = "  - DOMAIN-SUFFIX,example.test,PROXY\r\n"
