@@ -2,7 +2,7 @@ package io.nekohasekai.sagernet.database
 
 import android.os.Binder
 import androidx.preference.PreferenceDataStore
-import io.nekohasekai.sagernet.CONNECTION_TEST_URL
+import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.IPv6Mode
 import io.nekohasekai.sagernet.Key
@@ -236,8 +236,23 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     val persistAcrossReboot by configurationStore.boolean(Key.PERSIST_ACROSS_REBOOT) { false }
 
     var appendHttpProxy by configurationStore.boolean(Key.APPEND_HTTP_PROXY)
-    var connectionTestURL by configurationStore.string(Key.CONNECTION_TEST_URL) { CONNECTION_TEST_URL }
-    var connectionTestConcurrent by configurationStore.int("connectionTestConcurrent") { 5 }
+    internal val connectionTestAddress: LatencySettings.Address
+        get() = LatencySettings.readAddress(
+            configurationStore.getString(Key.CONNECTION_TEST_URL),
+            configurationStore.getString(Key.CONNECTION_TEST_CUSTOM_URL),
+        )
+    internal fun saveConnectionTestAddress(address: LatencySettings.Address) {
+        configurationStore.putString(Key.CONNECTION_TEST_CUSTOM_URL, LatencySettings.explicitCustomMarker(address))
+        configurationStore.putString(Key.CONNECTION_TEST_URL, address.url)
+    }
+
+    val connectionTestURL: String get() = connectionTestAddress.url
+    val connectionTestTimeoutMs: Int
+        get() = LatencySettings.timeout(configurationStore.getString(Key.CONNECTION_TEST_TIMEOUT))
+    private var storedTestConcurrency by configurationStore.int("connectionTestConcurrent") { LatencySettings.DEFAULT_CONCURRENCY }
+    var connectionTestConcurrent: Int
+        get() = LatencySettings.concurrency(storedTestConcurrency)
+        set(value) { storedTestConcurrency = LatencySettings.concurrency(value) }
     var alwaysShowAddress by configurationStore.boolean(Key.ALWAYS_SHOW_ADDRESS)
 
     /** Legacy address masking is retained for other settings, not the topology menu. */

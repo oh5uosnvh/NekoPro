@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet
 
-const val CONNECTION_TEST_URL = "http://cp.cloudflare.com/"
 
 object Key {
 
@@ -49,6 +48,8 @@ object Key {
     const val APPEND_HTTP_PROXY = "appendHttpProxy"
 
     const val CONNECTION_TEST_URL = "connectionTestURL"
+    const val CONNECTION_TEST_CUSTOM_URL = "connectionTestExplicitCustomURL"
+    const val CONNECTION_TEST_TIMEOUT = "connectionTestTimeoutMs"
 
     const val NETWORK_CHANGE_RESET_CONNECTIONS = "networkChangeResetConnections"
     const val WAKE_RESET_CONNECTIONS = "wakeResetConnections"

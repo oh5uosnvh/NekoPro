@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="default_connection_test_timeout" translatable="false">3500</string>
+    <string name="latency_timeout_title">Test timeout (ms)</string>
+    <string name="latency_timeout_invalid">Enter a timeout between 1 and %1$d ms.</string>
+    <string name="latency_custom_url">Custom test URL</string>
+    <string name="latency_custom_url_invalid">Enter a valid HTTP or HTTPS URL.</string>
+</resources>

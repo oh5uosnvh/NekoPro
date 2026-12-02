@@ -22,6 +22,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.IdRes
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import androidx.preference.PreferenceDataStore
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationView
@@ -59,7 +63,11 @@ import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import moe.matsuri.nb4a.utils.Util
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ThemedActivity(),
     SagerConnection.Callback,
@@ -74,6 +82,9 @@ class MainActivity : ThemedActivity(),
     private var navigationGeneration = 0
     private var navigatingBack = false
     private var pendingConfigurationGroupId = 0L
+    private var renderedServiceState = BaseService.State.Idle
+    private var controlLatencyTest: Job? = null
+    private var vpnStartPending = false
     private val createGroup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             openConfigurationAt(result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID, 0L) ?: 0L)
@@ -88,7 +99,11 @@ class MainActivity : ThemedActivity(),
         super.onCreate(savedInstanceState)
 
         binding = LayoutMainBinding.inflate(layoutInflater)
-        binding.fab.initProgress(binding.fabProgress)
+        val controlBarPadding = binding.vpnControlBar.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.vpnControlBar) { view, insets ->
+            view.updatePadding(bottom = controlBarPadding + insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+            insets
+        }
         navigationMenu = PopupMenu(this, binding.root).apply {
             inflate(R.menu.main_drawer_menu)
         }.menu
@@ -122,12 +137,23 @@ class MainActivity : ThemedActivity(),
             }
         }
 
-        binding.fab.setOnClickListener {
-            if (DataStore.serviceState.canStop) SagerNet.stopService() else connect.launch(
-                null
-            )
+        binding.vpnControlBar.onToggle {
+            val state = DataStore.serviceState
+            if (state.canStop) {
+                SagerNet.stopService()
+            } else if (!vpnStartPending && state != BaseService.State.Stopping) {
+                vpnStartPending = true
+                binding.vpnControlBar.renderState(state, pendingStart = true)
+                try {
+                    connect.launch(null)
+                } catch (e: RuntimeException) {
+                    vpnStartPending = false
+                    binding.vpnControlBar.renderState(state, failed = true)
+                    snackbar(getString(R.string.vpn_error, e.readableMessage)).show()
+                }
+            }
         }
-        binding.stats.setOnClickListener { if (DataStore.serviceState.connected) binding.stats.testConnection() }
+        binding.vpnControlBar.onTest { testControlLatency(isManual = true) }
 
         setContentView(binding.root)
         changeState(BaseService.State.Idle)
@@ -236,13 +262,6 @@ class MainActivity : ThemedActivity(),
                 importProfile(uri)
             }
         }
-    }
-
-    fun urlTest(): Int {
-        if (!DataStore.serviceState.connected || connection.service == null) {
-            error("not started")
-        }
-        return connection.service!!.urlTest()
     }
 
     suspend fun importSubscription(uri: Uri) {
@@ -491,21 +510,8 @@ class MainActivity : ThemedActivity(),
 
 
     private fun updateBottomBarVisibility(fragment: androidx.fragment.app.Fragment) {
-        if (fragment is AboutFragment) {
-            binding.stats.allowShow = false
-            binding.stats.performHide()
-            binding.fab.hide()
-        } else if (fragment is ConfigurationFragment || DataStore.showBottomBar) {
-            binding.stats.allowShow = true
-            if (DataStore.serviceState == BaseService.State.Connected) {
-                binding.stats.performShow()
-            }
-            binding.fab.show()
-        } else {
-            binding.stats.allowShow = false
-            binding.stats.performHide()
-            binding.fab.hide()
-        }
+        binding.vpnControlBar.isVisible = fragment !is AboutFragment &&
+            (fragment is ConfigurationFragment || DataStore.showBottomBar)
     }
 
     @SuppressLint("CommitTransaction")
@@ -592,31 +598,55 @@ class MainActivity : ThemedActivity(),
     private fun changeState(
         state: BaseService.State,
         msg: String? = null,
-        animate: Boolean = false,
     ) {
-        val previousState = DataStore.serviceState
+        val previousState = renderedServiceState
+        renderedServiceState = state
         DataStore.serviceState = state
 
-        binding.fab.changeState(state, previousState, animate)
-        binding.stats.changeState(state)
+        if (state != previousState || msg != null) vpnStartPending = false
+        if (!state.connected) {
+            controlLatencyTest?.cancel()
+            controlLatencyTest = null
+        }
+        binding.vpnControlBar.renderState(state, failed = !state.started && msg != null, pendingStart = vpnStartPending)
         (activeToolbarFragment() as? WebviewFragment)
             ?.onProxyServiceStateChanged(state)
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
             retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
+            testControlLatency()
         }
         if (msg != null) snackbar(getString(R.string.vpn_error, msg)).show()
     }
 
+    private fun testControlLatency(isManual: Boolean = false) {
+        if (!renderedServiceState.connected || !DataStore.serviceState.connected || controlLatencyTest?.isActive == true) return
+        val service = connection.service ?: return
+        binding.vpnControlBar.renderLatency(null, checking = true)
+        controlLatencyTest = lifecycleScope.launch {
+            try {
+                val elapsed = withContext(Dispatchers.IO) { service.urlTest() }
+                if (DataStore.serviceState.connected) binding.vpnControlBar.renderLatency(elapsed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (DataStore.serviceState.connected) {
+                    binding.vpnControlBar.renderLatency(null, failed = true)
+                    if (isManual) snackbar(getString(R.string.connection_test_error, e.readableMessage)).show()
+                }
+            }
+        }
+    }
+
     override fun snackbarInternal(text: CharSequence): Snackbar {
         return Snackbar.make(binding.coordinator, text, Snackbar.LENGTH_LONG).apply {
-            if (binding.fab.isShown) {
-                anchorView = binding.fab
+            if (binding.vpnControlBar.isShown) {
+                anchorView = binding.vpnControlBar
             }
         }
     }
 
     override fun stateChanged(state: BaseService.State, profileName: String?, msg: String?) {
-        changeState(state, msg, true)
+        changeState(state, msg)
     }
 
     val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
@@ -628,25 +658,31 @@ class MainActivity : ThemedActivity(),
         }
     )
 
-    override fun onServiceDisconnected() = changeState(BaseService.State.Idle)
+    override fun onServiceDisconnected() {
+        vpnStartPending = false
+        changeState(BaseService.State.Idle)
+    }
     override fun onBinderDied() {
         connection.disconnect(this)
         connection.connect(this, this)
     }
 
     private val connect = registerForActivityResult(VpnRequestActivity.StartService()) {
-        if (it) snackbar(R.string.vpn_permission_denied).show()
+        if (it) {
+            vpnStartPending = false
+            binding.vpnControlBar.renderState(renderedServiceState)
+            snackbar(R.string.vpn_permission_denied).show()
+        }
     }
 
     // may NOT called when app is in background
     // ONLY do UI update here, write DB in bg process
     override fun cbSpeedUpdate(stats: SpeedDisplayData) {
-        binding.stats.updateSpeed(
-            txRateProxy = stats.txRateProxy,
-            rxRateProxy = stats.rxRateProxy,
-            txRateDirect = stats.txRateDirect,
-            rxRateDirect = stats.rxRateDirect,
-        )
+        if (!renderedServiceState.connected || !DataStore.serviceState.connected) return
+        val direct = DataStore.showDirectSpeed && stats.txRateProxy + stats.rxRateProxy < 2048L &&
+            stats.txRateDirect + stats.rxRateDirect >= 4096L
+        if (direct) binding.vpnControlBar.renderSpeed(stats.txRateDirect, stats.rxRateDirect, direct = true)
+        else binding.vpnControlBar.renderSpeed(stats.txRateProxy, stats.rxRateProxy)
     }
 
     override fun cbTrafficUpdate(data: TrafficData) {
@@ -662,6 +698,11 @@ class MainActivity : ThemedActivity(),
         runOnUiThread {
             if (DataStore.serviceState.connected) {
                 retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
+                if (old != id) {
+                    controlLatencyTest?.cancel()
+                    controlLatencyTest = null
+                    testControlLatency()
+                }
             }
         }
         runOnDefaultDispatcher {
@@ -673,6 +714,7 @@ class MainActivity : ThemedActivity(),
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         when (key) {
             Key.SERVICE_MODE -> onBinderDied()
+            Key.SHOW_BOTTOM_BAR -> runOnUiThread { activeToolbarFragment()?.let(::updateBottomBarVisibility) }
             Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                 if (DataStore.serviceState.canStop) {
                     snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {

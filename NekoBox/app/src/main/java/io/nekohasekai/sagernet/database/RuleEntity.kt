@@ -42,22 +42,25 @@ data class RuleEntity(
             port.isNotBlank() || sourcePort.isNotBlank() || network.isNotBlank() ||
             source.isNotBlank() || protocol.isNotBlank() || packages.isNotEmpty()
 
-    fun shouldCompile(): Boolean = !builtinKey.startsWith("remote_") ||
+    internal val hasCatalogSource: Boolean get() = builtinKey.startsWith("remote_")
+    internal val hasDownloadedCriteria: Boolean
+        get() = cachedRuleCount > 0 && (hasCatalogSource || sourceUrl.isNotBlank())
+
+    fun shouldCompile(): Boolean = !hasCatalogSource ||
         (cachedRuleCount > 0 && (domains.isNotBlank() || ip.isNotBlank()))
 
     /** Clash payload entries are alternatives; normal user rules retain AND semantics. */
     fun compiledAlternatives(): List<RuleEntity> {
         if (!shouldCompile()) return emptyList()
-        if (builtinKey.startsWith("remote_") && domains.isNotBlank() && ip.isNotBlank()) {
+        if (hasDownloadedCriteria && domains.isNotBlank() && ip.isNotBlank()) {
             return listOf(copy(ip = ""), copy(domains = ""))
         }
         return listOf(this)
     }
 
     fun mkSummary(): String {
-        if (builtinKey.startsWith("remote_")) return if (cachedRuleCount > 0)
-            app.getString(R.string.route_configured_rules, cachedRuleCount)
-        else app.getString(R.string.route_waiting_update)
+        if (hasDownloadedCriteria) return app.getString(R.string.route_configured_rules, cachedRuleCount)
+        if (hasCatalogSource) return app.getString(R.string.route_waiting_update)
         var summary = ""
         if (config.isNotBlank()) summary += "[config]\n"
         if (domains.isNotBlank()) summary += "$domains\n"
@@ -110,11 +113,11 @@ data class RuleEntity(
         @Query("UPDATE rules SET userOrder = :order WHERE id = :ruleId")
         fun updateOrder(ruleId: Long, order: Long): Int
 
-        @Query("UPDATE rules SET domains = :domains, ip = :ips, cachedRuleCount = :count, skippedRuleCount = :skipped, subscriptionState = 'ready', lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key")
-        fun updateRemoteCache(id: Long, key: String, domains: String, ips: String, count: Int, skipped: Int, diagnostic: String): Int
+        @Query("UPDATE rules SET domains = :domains, ip = :ips, cachedRuleCount = :count, skippedRuleCount = :skipped, subscriptionState = 'ready', lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key AND sourceUrl = :sourceUrl")
+        fun updateRemoteCache(id: Long, key: String, sourceUrl: String, domains: String, ips: String, count: Int, skipped: Int, diagnostic: String): Int
 
-        @Query("UPDATE rules SET subscriptionState = CASE WHEN cachedRuleCount > 0 THEN 'stale' ELSE 'waiting' END, lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key")
-        fun updateRemoteError(id: Long, key: String, diagnostic: String): Int
+        @Query("UPDATE rules SET subscriptionState = CASE WHEN cachedRuleCount > 0 THEN 'stale' ELSE 'waiting' END, lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key AND sourceUrl = :sourceUrl")
+        fun updateRemoteError(id: Long, key: String, sourceUrl: String, diagnostic: String): Int
 
         @Query("SELECT * FROM rules ORDER BY userOrder, id")
         fun allRules(): List<RuleEntity>

@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.group
 
-import io.nekohasekai.sagernet.widget.formatBinaryByteRate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -137,11 +136,4 @@ class SubscriptionConfigStoreTest {
         ))
     }
 
-    @Test
-    fun formatsBinaryByteRatesConsistently() {
-        assertEquals("0 B/s", formatBinaryByteRate(0L))
-        assertEquals("512 B/s", formatBinaryByteRate(512L))
-        assertEquals("1.0 KB/s", formatBinaryByteRate(1024L))
-        assertEquals("10.00 MB/s", formatBinaryByteRate(10L * 1024L * 1024L))
-    }
 }

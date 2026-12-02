@@ -15,16 +15,22 @@ const UrlTestStandard_RTT = 0
 const UrlTestStandard_Handshake = 1
 const UrlTestStandard_FisrtHandshake = 2
 
-var errNoRedir = errors.New("no redir")
-
 func UrlTest(client *http.Client, link string, timeout int32, standard int) (int32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
+	defer cancel()
+	return UrlTestContext(ctx, client, link, standard)
+}
+
+// UrlTestContext measures response headers without following redirects. The
+// caller's context limits both requests together, including dial, DNS, and TLS.
+func UrlTestContext(ctx context.Context, client *http.Client, link string, standard int) (int32, error) {
 	if client == nil {
 		return 0, fmt.Errorf("no client")
 	}
 	defer client.CloseIdleConnections()
 
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return errNoRedir
+		return http.ErrUseLastResponse
 	}
 
 	var time_start time.Time
@@ -44,9 +50,6 @@ func UrlTest(client *http.Client, link string, timeout int32, standard int) (int
 	default:
 		return 0, errors.New("unknown urltest standard")
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Millisecond)
-	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "GET", link, nil)
 	if err != nil {
@@ -70,11 +73,7 @@ func UrlTest(client *http.Client, link string, timeout int32, standard int) (int
 		time_start = time.Now()
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, errNoRedir) {
-				err = nil
-			} else {
-				return 0, err
-			}
+			return 0, err
 		}
 		resp.Body.Close()
 	}

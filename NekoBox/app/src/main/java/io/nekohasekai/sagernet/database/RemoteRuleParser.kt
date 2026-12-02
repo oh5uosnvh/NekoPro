@@ -5,20 +5,20 @@ import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
-/** Parses the allow-listed built-in Clash payload without making one bad line fatal. */
+/** Parses a Clash payload without making one bad line fatal. */
 internal object RemoteRuleParser {
     const val MAX_BYTES = 4 * 1024 * 1024
 
     fun parse(text: String): RemoteRouteUpdater.Result {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "built-in rule file too large" }
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "rule file too large" }
         val options = LoaderOptions().apply {
             maxAliasesForCollections = 0
             codePointLimit = MAX_BYTES
         }
         val root = Yaml(SafeConstructor(options)).load<Any?>(text) as? Map<*, *>
-            ?: error("built-in rule document is not YAML")
+            ?: error("rule document is not YAML")
         val payload = root["payload"] as? List<*>
-            ?: error("built-in rule document has no payload")
+            ?: error("rule document has no payload")
         val domains = linkedSetOf<String>()
         val ips = linkedSetOf<String>()
         val reasons = linkedSetOf<String>()
@@ -92,14 +92,14 @@ internal object RemoteRuleParser {
                 "DOMAIN-KEYWORD" -> addDomain(value, "keyword")
                 "IP-CIDR", "IP-CIDR6" -> addIp(value)
                 else -> {
-                    skip("unsupported $kind")
+                    skip("unsupported record type")
                     true
                 }
             }
             if (!ok) skip("invalid $kind")
         }
         require(domains.isNotEmpty() || ips.isNotEmpty()) {
-            "built-in rule document has no usable rules"
+            "rule document has no usable rules"
         }
         return RemoteRouteUpdater.Result(
             domains.size + ips.size,

@@ -4,8 +4,8 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ktx.app
 
 /**
- * The only built-in route resources. Keep this list authoritative: reset and updates
- * must never discover arbitrary rule providers, and ProxyMedia is intentionally absent.
+ * The only built-in route resources. Reset and batch updates enumerate this catalog.
+ * An editor can override the URL of a catalog item without changing its identity.
  */
 object DefaultRouteCatalog {
     data class Item(
@@ -56,6 +56,8 @@ object DefaultRouteCatalog {
     )
 
     val remoteItems: List<Item> get() = items.filter { it.remoteUrl != null }
+
+    internal fun defaultSourceUrl(key: String): String = items.firstOrNull { it.key == key }?.remoteUrl.orEmpty()
 
     fun defaults(index: Int, item: Item, name: String = item.name): RuleEntity = RuleEntity(
         name = name,

@@ -11,9 +11,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.preference.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.switchmaterial.SwitchMaterial
+import com.google.android.material.textfield.TextInputLayout
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.preference.EditTextPreferenceModifiers
 import io.nekohasekai.sagernet.ktx.*
@@ -96,10 +99,88 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         true
     }
 
+    private fun configureLatencyPreferences() {
+        val address = findPreference<Preference>(Key.CONNECTION_TEST_URL)!!
+        address.summaryProvider = Preference.SummaryProvider<Preference> { DataStore.connectionTestURL }
+        address.setOnPreferenceClickListener {
+            showLatencyAddressDialog(address)
+            true
+        }
+        val timeout = findPreference<EditTextPreference>(Key.CONNECTION_TEST_TIMEOUT)!!
+        timeout.summaryProvider = Preference.SummaryProvider<EditTextPreference> {
+            LatencySettings.timeout(it.text).toString()
+        }
+        timeout.setOnBindEditTextListener {
+            it.inputType = EditorInfo.TYPE_CLASS_NUMBER
+            it.setText(DataStore.connectionTestTimeoutMs.toString())
+            it.selectAll()
+        }
+        timeout.setOnPreferenceChangeListener { _, value ->
+            val parsed = (value as? String)?.toIntOrNull()
+            val valid = parsed != null && parsed in 1..LatencySettings.MAX_TIMEOUT_MS
+            if (!valid) Toast.makeText(
+                requireContext(), getString(R.string.latency_timeout_invalid, LatencySettings.MAX_TIMEOUT_MS),
+                Toast.LENGTH_SHORT,
+            ).show()
+            valid
+        }
+    }
+
+    private fun showLatencyAddressDialog(preference: Preference) {
+        val builder = MaterialAlertDialogBuilder(requireContext())
+        val content = android.view.LayoutInflater.from(builder.context).inflate(R.layout.layout_latency_address_dialog, null)
+        val cloudflare = content.findViewById<SwitchMaterial>(R.id.latency_cloudflare)
+        val gstatic = content.findViewById<SwitchMaterial>(R.id.latency_gstatic)
+        val custom = content.findViewById<EditText>(R.id.latency_custom_url)
+        val customLayout = content.findViewById<TextInputLayout>(R.id.latency_custom_layout)
+        val concurrency = content.findViewById<EditText>(R.id.latency_concurrency)
+        val initial = DataStore.connectionTestAddress
+        cloudflare.text = LatencySettings.Preset.CLOUDFLARE.origin
+        gstatic.text = LatencySettings.Preset.GSTATIC.origin
+        cloudflare.isChecked = initial.preset == LatencySettings.Preset.CLOUDFLARE
+        gstatic.isChecked = initial.preset == LatencySettings.Preset.GSTATIC
+        custom.setText(initial.custom)
+        concurrency.setText(DataStore.connectionTestConcurrent.toString())
+        fun updateCustomField() {
+            customLayout.isEnabled = !cloudflare.isChecked && !gstatic.isChecked
+            customLayout.error = null
+        }
+        cloudflare.setOnCheckedChangeListener { _, checked ->
+            if (checked) gstatic.isChecked = false
+            updateCustomField()
+        }
+        gstatic.setOnCheckedChangeListener { _, checked ->
+            if (checked) cloudflare.isChecked = false
+            updateCustomField()
+        }
+        updateCustomField()
+
+        val dialog = builder.setTitle(R.string.connection_test_url).setView(content)
+            .setPositiveButton(R.string.save, null).setNegativeButton(android.R.string.cancel, null).show()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val preset = when {
+                cloudflare.isChecked -> LatencySettings.Preset.CLOUDFLARE
+                gstatic.isChecked -> LatencySettings.Preset.GSTATIC
+                else -> null
+            }
+            val selected = LatencySettings.addressOnSave(preset, custom.text.toString())
+            if (selected == null) {
+                customLayout.error = getString(R.string.latency_custom_url_invalid)
+                return@setOnClickListener
+            }
+            DataStore.saveConnectionTestAddress(selected)
+            DataStore.connectionTestConcurrent = concurrency.text.toString().trim().toIntOrNull()
+                ?: LatencySettings.DEFAULT_CONCURRENCY
+            preference.summaryProvider = Preference.SummaryProvider<Preference> { DataStore.connectionTestURL }
+            dialog.dismiss()
+        }
+    }
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         preferenceManager.preferenceDataStore = DataStore.configurationStore
         DataStore.initGlobal()
         addPreferencesFromResource(R.xml.global_preferences)
+        configureLatencyPreferences()
 
         val appTheme = findPreference<ColorPickerPreference>(Key.APP_THEME)!!
         appTheme.setOnPreferenceChangeListener { _, newTheme ->

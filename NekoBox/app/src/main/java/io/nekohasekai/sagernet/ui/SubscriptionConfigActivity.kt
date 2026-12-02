@@ -19,6 +19,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.TooltipCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.MenuItemCompat
 import androidx.core.view.WindowInsetsCompat
@@ -46,14 +47,19 @@ import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
+import io.github.rosemoe.sora.widget.style.builtin.HandleStyleDrop
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
+import java.util.regex.PatternSyntaxException
 
 /**
  * FlClash-inspired viewer and editor for a subscription group's locally persisted raw
@@ -75,7 +81,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var hasUnsavedEdits = false
     private var documentVersion = 0L
     private var searchJob: Job? = null
+    private var searchRequest = 0L
     private var cachedSearchText: Pair<Long, String>? = null
+    private var searchResults: SearchResults? = null
+    private var presentedMatch: Int? = null
+    private var pendingReplacement = false
     private var isBusy: Boolean = false
     private var canFetch = false
     private var ready = false
@@ -86,6 +96,22 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var originalDocument: Content? = null
     private lateinit var findInput: EditText
     private lateinit var replacementInput: EditText
+    private lateinit var matchCase: MaterialButton
+    private lateinit var wholeWord: MaterialButton
+    private lateinit var regex: MaterialButton
+
+    private enum class SearchAction { COUNT, NEXT, PREVIOUS, REPLACE, REPLACE_ALL }
+
+    private data class SearchResults(
+        val engine: ConfigEditorSearch,
+        val text: String,
+        val matches: ConfigEditorSearch.Matches,
+    )
+
+    private sealed interface SearchEdit {
+        data class Single(val match: ConfigEditorSearch.Match, val replacement: String) : SearchEdit
+        data class Snapshot(val document: Content) : SearchEdit
+    }
 
     class UnsavedChangesDialogFragment : AlertDialogFragment<Empty, Empty>() {
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
@@ -146,15 +172,28 @@ class SubscriptionConfigActivity : ThemedActivity() {
             val scheme = if (isNight) SchemeDarcula() else EditorColorScheme()
             scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, getColour(R.color.pre26_card_canvas))
             scheme.setColor(EditorColorScheme.TEXT_NORMAL, getColour(R.color.surge_text_primary))
+            scheme.setColor(EditorColorScheme.SELECTION_INSERT, getColour(R.color.surge_text_primary))
+            scheme.setColor(EditorColorScheme.SELECTION_HANDLE, getColour(R.color.surge_text_primary))
             setColorScheme(scheme)
+            setCursorWidth(dp2px(2).toFloat())
+            setCursorAnimationEnabled(false)
+            setCursorBlinkPeriod(0)
+            setSelectionHandleStyle(HandleStyleDrop(this@SubscriptionConfigActivity))
             subscribeAlways(ContentChangeEvent::class.java) { change ->
                 documentVersion++
                 cachedSearchText = null
+                invalidateSearch()
                 if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT && !change.isCausedByUndoManager) {
                     nextDocuments.clear()
                 }
                 if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
                 invalidateOptionsMenu()
+            }
+            subscribeAlways(SelectionChangeEvent::class.java) { event ->
+                if (event.cause != SelectionChangeEvent.CAUSE_SEARCH) {
+                    presentedMatch = null
+                    searchResults?.matches?.let(::updateMatchStatus)
+                }
             }
         }
 
@@ -223,16 +262,19 @@ class SubscriptionConfigActivity : ThemedActivity() {
         invalidateOptionsMenu()
     }
 
-    private fun selectOffsets(start: Int, end: Int = start) {
+    private fun selectOffsets(start: Int, end: Int = start, search: Boolean = false) {
         val editor = binding.editor
         val indexer = editor.text.indexer
         val left = indexer.getCharPosition(start)
-        if (start == end) editor.setSelection(left.line, left.column, false)
+        val leftColumn = left.column.coerceAtMost(editor.text.getColumnCount(left.line))
+        val cause = if (search) SelectionChangeEvent.CAUSE_SEARCH else SelectionChangeEvent.CAUSE_KEYBOARD_OR_CODE
+        if (start == end) editor.setSelection(left.line, leftColumn, false, cause)
         else {
             val right = indexer.getCharPosition(end)
-            editor.setSelectionRegion(left.line, left.column, right.line, right.column, false)
+            val rightColumn = right.column.coerceAtMost(editor.text.getColumnCount(right.line))
+            editor.setSelectionRegion(left.line, leftColumn, right.line, rightColumn, false, cause)
         }
-        editor.ensurePositionVisible(left.line, left.column, true)
+        editor.ensurePositionVisible(left.line, leftColumn, true)
     }
 
     private fun setupSearchPanel() {
@@ -254,6 +296,18 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 isAllCaps = false
                 setOnClickListener { action() }
             }
+        fun bindOption(control: MaterialButton, label: Int) = control.apply {
+            isCheckable = true
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(getColour(R.color.surge_text_primary), getColour(R.color.surge_text_secondary)),
+            ))
+            TooltipCompat.setTooltipText(this, getString(label))
+            addOnCheckedChangeListener { button, checked ->
+                button.paint.isFakeBoldText = checked
+                invalidateSearch()
+            }
+        }
         findInput = field(R.string.subscription_config_find)
         findInput.id = R.id.config_find_input
         replacementInput = field(R.string.subscription_config_replacement)
@@ -261,19 +315,29 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val panel = binding.searchPanel
         panel.addView(LinearLayout(this).apply {
             addView(findInput)
-            addView(button(R.string.subscription_config_previous_match, "↑") { find(backwards = true) })
-            addView(button(R.string.subscription_config_next_match, "↓") { find() })
+            addView(button(R.string.subscription_config_previous_match, "↑") { runSearch(SearchAction.PREVIOUS) })
+            addView(button(R.string.subscription_config_next_match, "↓") { runSearch(SearchAction.NEXT) })
             addView(button(R.string.subscription_config_close_search, "×") { showSearchPanel(false) })
-        })
+        }, 0)
         panel.addView(LinearLayout(this).apply {
             addView(replacementInput)
-            addView(button(R.string.subscription_config_replace) { replace(all = false) })
-            addView(button(R.string.subscription_config_replace_all) { replace(all = true) })
+            addView(button(R.string.subscription_config_replace) { runSearch(SearchAction.REPLACE) })
+            addView(button(R.string.subscription_config_replace_all) { runSearch(SearchAction.REPLACE_ALL) })
         })
-        findInput.addTextChangedListener { searchJob?.cancel(); findInput.error = null }
+        matchCase = bindOption(binding.searchMatchCase, R.string.config_editor_match_case)
+        wholeWord = bindOption(binding.searchWholeWord, R.string.config_editor_whole_word)
+        regex = bindOption(binding.searchRegex, R.string.config_editor_regex)
+        findInput.addTextChangedListener { invalidateSearch() }
+        replacementInput.addTextChangedListener {
+            replacementInput.error = null
+            if (pendingReplacement) {
+                cancelSearch()
+                if (searchResults == null) runSearch(SearchAction.COUNT)
+            }
+        }
         findInput.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
-            find()
+            runSearch(SearchAction.NEXT)
             true
         }
     }
@@ -281,6 +345,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun showSearchPanel(show: Boolean) {
         if (show && (!ready || isBusy)) return
         binding.searchPanel.isVisible = show
+        invalidateSearch()
+        if (!show) cachedSearchText = null
         val keyboard = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (show) {
             findInput.requestFocus()
@@ -291,81 +357,157 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
-    private fun find(backwards: Boolean = false, from: Int? = null) {
-        if (!ready || isBusy) return
+    private fun cancelSearch() {
+        searchRequest++
+        searchJob?.cancel()
+        searchJob = null
+        pendingReplacement = false
+    }
+
+    private fun invalidateSearch() {
+        cancelSearch()
+        searchResults = null
+        presentedMatch = null
+        if (!::findInput.isInitialized) return
+        findInput.error = null
+        replacementInput.error = null
+        runSearch(SearchAction.COUNT)
+    }
+
+    private fun updateMatchStatus(matches: ConfigEditorSearch.Matches) {
+        val cursor = binding.editor.cursor
+        val current = presentedMatch ?: matches.selected(cursor.left, cursor.right)
+        val label = if (current == null) getString(R.string.config_editor_match_total, matches.size)
+        else getString(R.string.config_editor_match_position, current + 1, matches.size)
+        if (binding.searchMatchCount.text != label) binding.searchMatchCount.text = label
+    }
+
+    private fun showMatch(matches: ConfigEditorSearch.Matches, index: Int) {
+        val match = matches[index]
+        binding.editor.requestFocus()
+        selectOffsets(match.start, match.end, search = true)
+        presentedMatch = index
+        updateMatchStatus(matches)
+    }
+
+    private fun runSearch(action: SearchAction, from: Int? = null) {
+        if (!ready || isBusy || !binding.searchPanel.isVisible) return
+        val query = ConfigEditorSearch.Query(findInput.text.toString(), matchCase.isChecked, wholeWord.isChecked, regex.isChecked)
+        if (query.text.isEmpty()) {
+            binding.searchMatchCount.text = getString(R.string.config_editor_match_total, 0)
+            return
+        }
         val editor = binding.editor
         val document = editor.text
-        val query = findInput.text.toString()
-        if (query.isEmpty()) return
-        val start = from ?: if (backwards) editor.cursor.left - 1 else editor.cursor.right
+        val start = editor.cursor.left
+        val end = editor.cursor.right
         val version = documentVersion
-        val cached = cachedSearchText?.takeIf { it.first == version }?.second
-        searchJob?.cancel()
+        val selected = presentedMatch
+        val cachedText = cachedSearchText?.takeIf { it.first == version }?.second
+        val cachedResults = searchResults
+        val isReplacement = action == SearchAction.REPLACE || action == SearchAction.REPLACE_ALL
+        val replacement = if (isReplacement) replacementInput.text.toString() else ""
+        cancelSearch()
+        val request = searchRequest
+        pendingReplacement = isReplacement
+        if (cachedResults == null) binding.searchMatchCount.setText(R.string.config_editor_search_pending)
+        if (isReplacement) replacementInput.error = null
+
+        fun isCurrent() = request == searchRequest && version == documentVersion &&
+            !isBusy && !isFinishing && !isDestroyed && binding.searchPanel.isVisible
+
         searchJob = lifecycleScope.launch {
-            val (text, match) = withContext(Dispatchers.Default) {
-                val snapshot = cached ?: document.toString()
-                snapshot to ConfigEditorSearch.match(snapshot, query, start, backwards)
-            }
-            if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
-            cachedSearchText = version to text
-            if (match < 0) findInput.error = getString(R.string.subscription_config_no_matches)
-            else {
+            try {
+                if (action == SearchAction.COUNT) delay(90)
+                val results = cachedResults ?: withContext(Dispatchers.Default) {
+                    val engine = ConfigEditorSearch(query)
+                    val text = cachedText ?: document.toString()
+                    SearchResults(engine, text, engine.findAll(text) { ensureActive() })
+                }
+                if (!isCurrent()) return@launch
+                searchResults = results
+                cachedSearchText = version to results.text
                 findInput.error = null
-                selectOffsets(match, match + query.length)
+                val matches = results.matches
+                updateMatchStatus(matches)
+                if (action == SearchAction.COUNT || matches.size == 0) return@launch
+                val backwards = action == SearchAction.PREVIOUS
+                val activeMatch = selected ?: matches.selected(start, end)
+                val sameSelection = { editor.cursor.left == start && editor.cursor.right == end }
+                val index = if (action == SearchAction.REPLACE && activeMatch != null) activeMatch
+                else matches.navigate(from ?: if (backwards) start else end, backwards, activeMatch.takeIf { from == null }) ?: return@launch
+                if (!isReplacement) {
+                    if (from != null || sameSelection()) showMatch(matches, index)
+                    return@launch
+                }
+                val match = matches[index]
+                val edit = withContext(Dispatchers.Default) {
+                    prepareReplacement(results, match, replacement, action == SearchAction.REPLACE_ALL) { ensureActive() }
+                }
+                if (!isCurrent() || (action == SearchAction.REPLACE && !sameSelection())) return@launch
+                when (edit) {
+                    is SearchEdit.Single -> document.replace(edit.match.start, edit.match.end, edit.replacement)
+                    is SearchEdit.Snapshot -> {
+                        val caret = editor.cursor.left
+                        replaceDocument(edit.document)
+                        if (action == SearchAction.REPLACE_ALL) selectOffsets(caret.coerceAtMost(edit.document.length))
+                    }
+                    null -> Unit // Identical replacement. Keep the undo history untouched.
+                }
+                if (action == SearchAction.REPLACE) {
+                    val originalWidth = match.end - match.start
+                    val replacementWidth = when (edit) {
+                        is SearchEdit.Single -> edit.replacement.length
+                        is SearchEdit.Snapshot -> originalWidth + edit.document.length - results.text.length
+                        null -> originalWidth
+                    }
+                    val nextOffset = match.start + replacementWidth + if (originalWidth == 0) 1 else 0
+                    runSearch(SearchAction.NEXT, from = nextOffset)
+                }
+            } catch (_: PatternSyntaxException) {
+                if (isCurrent()) {
+                    binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
+                    findInput.error = getString(R.string.config_editor_invalid_regex)
+                }
+            } catch (_: StackOverflowError) {
+                if (isCurrent()) {
+                    binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
+                    findInput.error = getString(R.string.config_editor_complex_regex)
+                }
+            } catch (_: ConfigEditorSearch.InvalidReplacement) {
+                if (isCurrent()) replacementInput.error = getString(R.string.config_editor_invalid_replacement)
+            } catch (_: ConfigEditorSearch.OutputTooLarge) {
+                if (isCurrent()) replacementInput.error = getString(R.string.subscription_config_too_large)
+            } finally {
+                if (request == searchRequest) pendingReplacement = false
             }
         }
     }
 
-    private fun replace(all: Boolean) {
-        if (!ready || isBusy) return
-        val editor = binding.editor
-        val document = editor.text
-        val query = findInput.text.toString()
-        if (query.isEmpty()) return
-        val replacement = replacementInput.text.toString()
+    private fun prepareReplacement(
+        results: SearchResults, match: ConfigEditorSearch.Match, replacement: String, all: Boolean,
+        checkActive: () -> Unit,
+    ): SearchEdit? {
+        val text = results.text
         val limit = SubscriptionConfigFileStore.MAX_CONFIG_BYTES
-        val start = editor.cursor.left
-        val end = editor.cursor.right
-        val version = documentVersion
-        val cached = cachedSearchText?.takeIf { it.first == version }?.second
-        searchJob?.cancel()
-        searchJob = lifecycleScope.launch {
-            try {
-                if (all) {
-                    val result = withContext(Dispatchers.Default) {
-                        val source = cached ?: document.toString()
-                        val output = ConfigEditorSearch.replaceAll(source, query, replacement, limit)
-                        require(output == null || output.encodeToByteArray().size <= limit)
-                        when {
-                            output == null -> false to null
-                            output == source -> true to null
-                            else -> true to Content(output, true)
-                        }
-                    }
-                    if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
-                    if (!result.first) findInput.error = getString(R.string.subscription_config_no_matches)
-                    result.second?.let { updated ->
-                        replaceDocument(updated)
-                        selectOffsets(start.coerceAtMost(updated.length))
-                    }
-                } else {
-                    val match = withContext(Dispatchers.Default) {
-                        val source = cached ?: document.toString()
-                        if (end - start == query.length && ConfigEditorSearch.matchesAt(source, query, start)) start
-                        else ConfigEditorSearch.match(source, query, end, backwards = false)
-                    }
-                    if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
-                    if (match < 0) findInput.error = getString(R.string.subscription_config_no_matches)
-                    else {
-                        require(document.length.toLong() - query.length + replacement.length <= limit)
-                        document.replace(match, match + query.length, replacement)
-                        find(from = match + replacement.length)
-                    }
-                }
-            } catch (_: IllegalArgumentException) {
-                replacementInput.error = getString(R.string.subscription_config_too_large)
-            }
+        if (all) {
+            val output = results.engine.replaceAll(text, replacement, limit, results.matches, checkActive) ?: return null
+            if (output == text) return null
+            if (output.encodeToByteArray().size > limit) throw ConfigEditorSearch.OutputTooLarge()
+            checkActive()
+            return SearchEdit.Snapshot(Content(output, true))
         }
+        val value = results.engine.replacementAt(text, match, replacement, limit, checkActive)
+        if (match.end - match.start == value.length && text.regionMatches(match.start, value, 0, value.length)) return null
+        val bytes = text.encodeToByteArray(0, match.start).size + value.encodeToByteArray().size +
+            text.encodeToByteArray(match.end, text.length).size
+        if (bytes > limit) throw ConfigEditorSearch.OutputTooLarge()
+        checkActive()
+        // Sora's per-range editing consumes a complete CRLF if either endpoint falls inside it.
+        fun splitsCrLf(offset: Int) = offset in 1 until text.length && text[offset - 1] == '\r' && text[offset] == '\n'
+        return if (splitsCrLf(match.start) || splitsCrLf(match.end)) {
+            SearchEdit.Snapshot(Content(text.replaceRange(match.start, match.end, value), true))
+        } else SearchEdit.Single(match, value)
     }
 
     private fun updateActions() {
@@ -374,6 +516,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val editable = ready && !isBusy
         binding.actionTab.isEnabled = editable
         binding.btnExtractDns.isEnabled = editable
+        if (!editable) {
+            cancelSearch()
+            binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
+        } else if (binding.searchPanel.isVisible) invalidateSearch()
         invalidateOptionsMenu()
     }
 
@@ -665,7 +811,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
-        searchJob?.cancel()
+        cancelSearch()
         if (::binding.isInitialized) binding.editor.release()
         previousDocuments.clear()
         nextDocuments.clear()

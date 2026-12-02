@@ -190,7 +190,7 @@
     <string name="ws_path">WebSocket 路径</string>
     <string name="http_host">HTTP 主机</string>
     <string name="http_path">HTTP 路径</string>
-    <string name="show_bottom_bar">像 SagerNet 一样显示底栏</string>
+    <string name="show_bottom_bar">在其他页面显示 VPN 控制条</string>
     <string name="utls_fingerprint">uTLS 指纹</string>
     <string name="anytls_certificate_sha256">叶证书指纹（SHA-256）</string>
     <string name="anytls_certificate_sha256_hint">每行输入一个叶证书指纹，支持十六进制（可用冒号分隔）或带填充的标准 Base64。留空则关闭指纹固定。</string>

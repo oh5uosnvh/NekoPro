@@ -13,7 +13,6 @@
     <string name="route_configured_rules">已配置 %d 条规则</string>
     <string name="route_rules_settings">路由规则设置</string>
     <string name="route_rules_settings_summary">内置链接会下载 Clash 规则列表，并缓存校验后的规则供路由使用。</string>
-    <string name="route_update_one">更新此源</string>
     <string name="route_rule_missing">内置路由尚未初始化</string>
     <string name="route_updating">更新中…</string>
     <string name="route_update_finished">更新完成</string>
@@ -40,5 +39,9 @@
     <string name="route_unified_menu">路由操作</string>
     <string name="route_quick_choose">更改出站：%s</string>
     <string name="route_quick_save_failed">无法保存出站，请检查所选节点或自定义规则动作。</string>
-    <string name="route_source_url">内置规则链接</string>
+    <string name="route_rule_url">规则链接</string>
+    <string name="route_rule_url_help">确认链接后，点右上角的应用按钮，即可下载或刷新 Clash 规则列表。列表会替换域名和目标 IP 条目。清空链接将恢复默认来源（如有）。没有默认来源的路由会将现有条目保留为手动条件。</string>
+    <string name="route_rule_url_invalid">请输入有效的 HTTPS 规则链接。</string>
+    <string name="route_rule_download_failed">无法下载可用的 Clash 规则列表，已保留原路由。</string>
+    <string name="route_edit_save_failed">无法保存路由。</string>
 </resources>

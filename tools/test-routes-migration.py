@@ -30,6 +30,17 @@ for e in v13['entities']:
     cols=','.join('`'+f['columnName']+'`' for f in e['fields'])
     assert db.execute('SELECT '+cols+' FROM '+e['tableName']).fetchall()==old[e['tableName']]
 assert db.execute('SELECT builtinKey,sourceUrl,subscriptionState,lastUpdateError,cachedRuleCount,skippedRuleCount FROM rules').fetchone()==('','','','',0,0)
+rule_source=(app/'src/main/java/io/nekohasekai/sagernet/database/RuleEntity.kt').read_text()
+queries={method:sql for sql,method in re.findall(r'@Query\("([^"\n]+)"\)\s+fun (updateRemote\w+)',rule_source)}
+db.execute("UPDATE rules SET builtinKey='remote_google', sourceUrl='https://rules.example/new.yaml' WHERE id=7")
+params=dict(id=7, key='remote_google', sourceUrl='https://rules.example/old.yaml',
+            domains='full:rules.example', ips='', count=1, skipped=0, diagnostic='fixture')
+before=db.execute('SELECT * FROM rules WHERE id=7').fetchone()
+for query in queries.values(): assert db.execute(query, params).rowcount==0
+assert db.execute('SELECT * FROM rules WHERE id=7').fetchone()==before
+params['sourceUrl']='https://rules.example/new.yaml'
+assert db.execute(queries['updateRemoteCache'], params).rowcount==1
+assert db.execute('SELECT domains, subscriptionState, cachedRuleCount, userOrder FROM rules').fetchone()==('full:rules.example','ready',1,1)
 for e in v14['entities']:
     actual={row[1]:(row[2],bool(row[3]),row[4]) for row in db.execute('PRAGMA table_info('+e['tableName']+')')}
     expected={f['columnName']:(f['affinity'],f['notNull'],f.get('defaultValue')) for f in e['fields']}
@@ -45,6 +56,24 @@ for lang in ['values','values-zh-rCN']:
                 seen[key]=file
 menu=ET.parse(app/'src/main/res/menu/route_unified.xml').getroot()
 assert len(list(menu))==1
+android='{http://schemas.android.com/apk/res/android}'
+attrs='{http://schemas.android.com/apk/res-auto}'
+assert menu[0].get(android+'icon')=='@drawable/ic_route_menu_add'
+res=app/'src/main/res'
+preferences=ET.parse(res/'xml/route_preferences.xml').getroot()
+keys=[node.get(attrs+'key') for node in preferences]
+assert keys[keys.index('serverConfig') + 1]=='routeRuleUrl'
+assert 'routeRemoteSource' not in keys and 'routeRemoteUpdate' not in keys
+warning=ET.parse(res/'layout/layout_empty_route.xml').getroot()
+assert warning.get(attrs+'cardCornerRadius')=='@dimen/ui_unified_card_radius'
+assert warning.find('.//TextView').get(android+'textStyle')=='normal'
+backup={node.get(android+'id'):node for node in ET.parse(res/'layout/backup_unified.xml').iter()
+        if node.get(android+'id')}
+for key in ['webdav_settings', 'backup_to_webdav', 'restore_from_webdav']:
+    button=backup['@+id/'+key]
+    for attr in ['style', android+'layout_height', attrs+'cornerRadius', attrs+'backgroundTint']:
+        assert button.get(attr)==backup['@+id/action_import_file'].get(attr), (key, attr)
+print('PASS: URL field position, removed footer, route warning/menu, WebDAV button style')
 fragment=(app/'src/main/java/io/nekohasekai/sagernet/ui/RouteFragment.kt').read_text()
 assert 'GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)' in fragment
 assert 'R.menu.route_unified' in fragment and 'rulesDao.reset()' not in fragment

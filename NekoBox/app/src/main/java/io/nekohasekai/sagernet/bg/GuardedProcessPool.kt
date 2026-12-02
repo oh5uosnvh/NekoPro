@@ -121,6 +121,7 @@ class GuardedProcessPool(private val onFatal: suspend (IOException) -> Unit) : C
      * Spawns and supervises an external plugin process unless this pool has already been
      * closed or cancelled. Thread-safe against concurrent [close] calls from test cancellation.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun start(
         cmd: List<String>,
         env: MutableMap<String, String> = mutableMapOf(),
@@ -136,7 +137,9 @@ class GuardedProcessPool(private val onFatal: suspend (IOException) -> Unit) : C
             if (isClosed || !isActive) {
                 false
             } else {
-                launch { guard.looper(onRestartCallback) }
+                // The process is already running. Let its guard enter cleanup
+                // even if the pool is cancelled before this dispatch runs.
+                launch(start = CoroutineStart.ATOMIC) { guard.looper(onRestartCallback) }
                 processCount += 1
                 true
             }
@@ -147,12 +150,19 @@ class GuardedProcessPool(private val onFatal: suspend (IOException) -> Unit) : C
         }
     }
 
-    /** Marks the pool closed, cancels all supervisor coroutines, and joins cleanup on [scope]. */
-    fun close(scope: CoroutineScope) {
+    private fun stop(): Job {
         synchronized(stateLock) {
             isClosed = true
             cancel()
         }
-        coroutineContext[Job]!!.also { job -> scope.launch { job.cancelAndJoin() } }
+        return coroutineContext[Job]!!
     }
+
+    /** Marks the pool closed, cancels all supervisor coroutines, and joins cleanup on [scope]. */
+    fun close(scope: CoroutineScope) {
+        val job = stop()
+        scope.launch { job.join() }
+    }
+
+    suspend fun closeAndJoin() = stop().join()
 }

@@ -135,4 +135,19 @@ class DefaultRouteStoreTest {
         store.ensure()
         assertEquals(expected, store.rows[ads.id])
     }
+
+    @Test fun resetRestoresCatalogUrlWithoutAssigningOverrideCacheToIt() {
+        val store = Store(emptyList()); store.ensure()
+        val remote = store.rows.values.single { it.builtinKey == "remote_google" }
+        val originalUrl = remote.sourceUrl
+        remote.sourceUrl = "https://rules.example/google.yaml"
+        remote.domains = "full:override.example"
+        remote.cachedRuleCount = 1
+        assertEquals(remote, store.ensure().single { it.id == remote.id })
+        val reset = store.ensure(reset = true).single { it.id == remote.id }
+        assertEquals(originalUrl, reset.sourceUrl)
+        assertEquals("remote_google", reset.builtinKey)
+        assertEquals(0, reset.cachedRuleCount)
+        assertFalse(reset.shouldCompile())
+    }
 }

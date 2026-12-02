@@ -1,25 +1,112 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.ui.ConfigEditorSearch.Match
+import io.nekohasekai.sagernet.ui.ConfigEditorSearch.Query
+import java.util.concurrent.CancellationException
+import java.util.regex.PatternSyntaxException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ConfigEditorOperationsTest {
     @Test
     fun searchWrapsBothWaysAndMatchesLiteralText() {
         val value = "β[a]\r\n[a]"
-        assertEquals(6, ConfigEditorSearch.match(value, "[a]", 4, backwards = false))
-        assertEquals(1, ConfigEditorSearch.match(value, "[a]", 9, backwards = false))
-        assertEquals(6, ConfigEditorSearch.match(value, "[a]", 0, backwards = true))
-        assertEquals(1, ConfigEditorSearch.match(value, "[a]", 5, backwards = true))
-        assertEquals(-1, ConfigEditorSearch.match(value, "[A]", 0, backwards = false))
-        assertEquals(-1, ConfigEditorSearch.match(value, "", 0, backwards = false))
+        val matches = ConfigEditorSearch(Query("[a]")).findAll(value)
+        assertEquals(listOf(Match(1, 4), Match(6, 9)), matches.asList())
+        assertEquals(1, matches.navigate(4, backwards = false))
+        assertEquals(0, matches.navigate(9, backwards = false))
+        assertEquals(1, matches.navigate(0, backwards = true))
+        assertEquals(0, matches.navigate(5, backwards = true))
+        assertEquals(2, ConfigEditorSearch(Query("[A]")).findAll(value).size)
+        assertEquals(0, ConfigEditorSearch(Query("[A]", caseSensitive = true)).findAll(value).size)
+        assertEquals(0, ConfigEditorSearch(Query("", regex = true)).findAll(value).size)
+    }
+
+    @Test
+    fun wholeWordHonorsUnicodeMarksAndRegexAlternatives() {
+        val text = "βCat cat CAT cat_ cat\u0301 (cat) კატა"
+        val words = ConfigEditorSearch(Query("cat", wholeWord = true)).findAll(text)
+        assertEquals(listOf("cat", "CAT", "cat"), words.asList().map { text.substring(it.start, it.end) })
+        val engine = ConfigEditorSearch(Query("(ca|cat)", wholeWord = true, regex = true))
+        assertEquals(listOf(Match(0, 3)), engine.findAll("cat cart").asList())
+        assertEquals("[cat] cart", engine.replaceAll("cat cart", "[\$1]", 20))
+    }
+
+    @Test
+    fun regexSupportsMultilineMatchesZeroWidthAndNumberedCaptures() {
+        val text = "a\r\nb\r\nb"
+        val engine = ConfigEditorSearch(Query("^(?=(b))", regex = true))
+        val matches = engine.findAll(text)
+        assertEquals(listOf(Match(3, 3), Match(6, 6)), matches.asList())
+        assertNull(matches.selected(3, 3))
+        assertEquals(0, matches.navigate(3, backwards = false))
+        assertEquals(1, matches.navigate(3, backwards = false, current = 0))
+        assertEquals(1, matches.navigate(3, backwards = true, current = 0))
+        assertEquals("<b>", engine.replacementAt(text, matches[1], "<\$1>", 30))
+        assertEquals("a\r\n<b>b\r\n<b>b", engine.replaceAll(text, "<\$1>", 30))
+        val multiline = ConfigEditorSearch(Query("a\\R(b)", regex = true))
+        assertEquals("b\r\nb", multiline.replaceAll(text, "\$1", 30))
+    }
+
+    @Test
+    fun invalidPatternAndInvalidReplacementAreDistinct() {
+        assertThrows(PatternSyntaxException::class.java) { ConfigEditorSearch(Query("[", regex = true)) }
+        val search = ConfigEditorSearch(Query("(a)(b)?", regex = true))
+        assertThrows(ConfigEditorSearch.InvalidReplacement::class.java) { search.replaceAll("a", "\$3", 20) }
+        assertThrows(ConfigEditorSearch.InvalidReplacement::class.java) { search.replaceAll("a", "\\", 20) }
+        assertEquals("a-a--\$1", search.replaceAll("a", "\$0-\$1-\$2-\\\$1", 20))
+        assertThrows(ConfigEditorSearch.OutputTooLarge::class.java) { search.replaceAll("aa", "\$0\$0", 3) }
+    }
+
+    @Test
+    fun regexCaseToggleAndCancellationDuringJvmScan() {
+        val text = "Élan élan"
+        assertEquals(2, ConfigEditorSearch(Query("é[a-z]+", regex = true)).findAll(text).size)
+        assertEquals(1, ConfigEditorSearch(Query("é[a-z]+", regex = true, caseSensitive = true)).findAll(text).size)
+        var checks = 0
+        assertThrows(CancellationException::class.java) {
+            ConfigEditorSearch(Query("[z]+", regex = true)).findAll("a".repeat(100_000)) {
+                if (++checks == 3) throw CancellationException()
+            }
+        }
+    }
+
+    @Test
+    fun missingLiteralSearchCanBeCancelledAndMatchesAcrossChunkBoundaries() {
+        val text = "x".repeat(8191) + "aaAA"
+        val engine = ConfigEditorSearch(Query("aa"))
+        assertEquals(listOf(Match(8191, 8193), Match(8193, 8195)), engine.findAll(text).asList())
+        var checks = 0
+        assertThrows(CancellationException::class.java) {
+            ConfigEditorSearch(Query("missing")).findAll("x".repeat(300_000)) {
+                if (++checks == 4) throw CancellationException()
+            }
+        }
+        assertEquals(4, checks)
+    }
+
+    @Test
+    fun largeDocumentsFindTailAndReplaceDenseMatches() {
+        for (lines in listOf(30_000, 70_000)) {
+            val line = "  - DOMAIN-SUFFIX,example.test,PROXY\r\n"
+            val text = line.repeat(lines) + "tailMarker"
+            val tailMatches = ConfigEditorSearch(Query("tailmarker")).findAll(text)
+            assertEquals(Match(text.length - 10, text.length), tailMatches[0])
+            val engine = ConfigEditorSearch(Query("PROXY", caseSensitive = true, wholeWord = true))
+            val matches = engine.findAll(text)
+            assertEquals(lines, matches.size)
+            assertEquals(lines - 1, matches.navigate(0, backwards = true))
+            assertEquals(line.replace("PROXY", "DIRECT").repeat(lines) + "tailMarker",
+                engine.replaceAll(text, "DIRECT", 8 * 1024 * 1024, matches))
+        }
     }
 
     @Test
     fun replaceAllIsLiteralNonOverlappingAndOneUndoStep() {
         val original = "\uFEFFaaa\r\n# keep\r\n"
-        val updated = checkNotNull(ConfigEditorSearch.replaceAll(original, "aa", "$", 30))
+        val updated = checkNotNull(ConfigEditorSearch(Query("aa")).replaceAll(original, "$", 30))
         assertEquals("\uFEFF\$a\r\n# keep\r\n", updated)
         val history = ConfigEditHistory()
         val replace = ConfigEditHistory.Change(0, original, updated)
@@ -29,11 +116,13 @@ class ConfigEditorOperationsTest {
         history.undo()
         history.record(ConfigEditHistory.Change(1, "a", "b"))
         assertNull(history.redo())
-        assertNull(ConfigEditorSearch.replaceAll(original, "missing", "", 30))
+        assertNull(ConfigEditorSearch(Query("missing")).replaceAll(original, "", 30))
     }
 
-    @Test(expected = IllegalArgumentException::class)
+    @Test(expected = ConfigEditorSearch.OutputTooLarge::class)
     fun replacementExpansionIsBounded() {
-        ConfigEditorSearch.replaceAll("aaaa", "a", "1234", 10)
+        ConfigEditorSearch(Query("a")).replaceAll("aaaa", "1234", 10)
     }
+
+    private fun ConfigEditorSearch.Matches.asList() = List(size) { this[it] }
 }

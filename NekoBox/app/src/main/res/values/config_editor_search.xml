@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="config_editor_glyph_case" translatable="false">Cc</string>
+    <string name="config_editor_glyph_word" translatable="false">W</string>
+    <string name="config_editor_glyph_regex" translatable="false">.*</string>
+    <string name="config_editor_match_case">Match case</string>
+    <string name="config_editor_whole_word">Match whole word</string>
+    <string name="config_editor_regex">Use regular expression</string>
+    <string name="config_editor_match_total">Matches: %1$d</string>
+    <string name="config_editor_match_position">%1$d / %2$d</string>
+    <string name="config_editor_search_pending">Counting…</string>
+    <string name="config_editor_search_unavailable">Matches: —</string>
+    <string name="config_editor_invalid_regex">Invalid regular expression</string>
+    <string name="config_editor_complex_regex">Regular expression is too complex</string>
+    <string name="config_editor_invalid_replacement">Invalid replacement. Use $0 or a numbered capture such as $1.</string>
+
+    <style name="Widget.NekoPro.ConfigEditor.SearchOption" parent="Widget.MaterialComponents.Button.TextButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+</resources>

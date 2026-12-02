@@ -11,6 +11,12 @@
         app:key="serverConfig"
         app:title="@string/custom_config"
         app:useSimpleSummaryProvider="true" />
+    <EditTextPreference
+        app:dialogMessage="@string/route_rule_url_help"
+        app:icon="@drawable/ic_baseline_link_24"
+        app:key="routeRuleUrl"
+        app:title="@string/route_rule_url"
+        app:useSimpleSummaryProvider="true" />
     <PreferenceCategory app:title="@string/cag_route">
         <io.nekohasekai.sagernet.widget.AppListPreference
             app:icon="@drawable/ic_baseline_legend_toggle_24"
@@ -61,15 +67,4 @@
             app:title="outbound"
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
-    <Preference
-        app:isPreferenceVisible="false"
-        app:key="routeRemoteSource"
-        app:persistent="false"
-        app:selectable="false"
-        app:title="@string/route_source_url" />
-    <Preference
-        app:isPreferenceVisible="false"
-        app:key="routeRemoteUpdate"
-        app:persistent="false"
-        app:title="@string/route_update_one" />
 </PreferenceScreen>

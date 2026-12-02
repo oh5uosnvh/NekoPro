@@ -14,6 +14,7 @@ import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,6 +42,89 @@ class SubscriptionConfigPerformanceTest {
     @Test fun yaml() = benchmark(Format.YAML)
     @Test fun json() = benchmark(Format.JSON)
     @Test fun plain() = benchmark(Format.PLAIN)
+
+    @Test
+    fun searchOptionsUseLatestDocumentAndReplaceAllRemainsUndoable() {
+        val original = "CAT cat cat_\r\ndog cat"
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor search", type = GroupType.SUBSCRIPTION))
+        try {
+            SubscriptionConfigStore.save(id, original, "editor-test")
+            val intent = SubscriptionConfigActivity.intent(app, id)
+            ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
+                lateinit var editor: CodeEditor
+                lateinit var panel: ViewGroup
+                lateinit var query: EditText
+                lateinit var replacement: EditText
+                lateinit var count: TextView
+                frame(scenario, "ready for search", { editor.isEditable && editor.text.toString() == original }) { activity ->
+                    editor = activity.findViewById(R.id.editor)
+                    panel = activity.findViewById(R.id.search_panel)
+                    query = panel.findViewById(R.id.config_find_input)
+                    replacement = panel.findViewById(R.id.config_replacement_input)
+                    count = panel.findViewById(R.id.search_match_count)
+                }
+                fun total(value: Int) = count.text.toString() == app.getString(R.string.config_editor_match_total, value)
+                fun position(current: Int, value: Int) =
+                    count.text.toString() == app.getString(R.string.config_editor_match_position, current, value)
+
+                frame(scenario, "default case-insensitive count", { total(4) }) { activity ->
+                    val find = activity.findViewById<Toolbar>(R.id.toolbar).menu.findItem(R.id.action_config_search)
+                    assertTrue(activity.onOptionsItemSelected(find))
+                    query.setText("cat")
+                    editor.requestFocus()
+                    activity.getSystemService(InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(editor.windowToken, 0)
+                }
+                frame(scenario, "whole words with case sensitivity", { total(2) }) {
+                    click(panel, R.string.config_editor_match_case)
+                    click(panel, R.string.config_editor_whole_word)
+                }
+                frame(scenario, "previous wraps", { position(2, 2) && editor.selection() == (18 to 21) }) {
+                    click(panel, R.string.subscription_config_previous_match)
+                }
+                frame(scenario, "next wraps", { position(1, 2) && editor.selection() == (4 to 7) }) {
+                    click(panel, R.string.subscription_config_next_match)
+                }
+                frame(scenario, "regex syntax error", { query.error != null }) {
+                    click(panel, R.string.config_editor_regex)
+                    query.setText("[")
+                }
+                frame(scenario, "single regex replacement", { editor.text.toString() == "CAT [cat] cat_\r\ndog cat" }) {
+                    query.setText("(cat)")
+                    replacement.setText("[\$1]")
+                    click(panel, R.string.subscription_config_replace)
+                }
+                val updated = "CAT [cat] cat_\r\ndog cat!"
+                frame(scenario, "replacement on the old document is dropped", { total(0) && editor.text.toString() == updated }) {
+                    replacement.setText("obsolete")
+                    click(panel, R.string.subscription_config_replace_all)
+                    val text = editor.text
+                    val lastLine = text.lineCount - 1
+                    text.insert(lastLine, text.getColumnCount(lastLine), "!")
+                    query.setText("missing")
+                }
+                frame(scenario, "replace all on current document", { editor.text.toString() == "CAT [new] cat_\r\ndog new!" }) {
+                    query.setText("cat")
+                    replacement.setText("new")
+                    click(panel, R.string.subscription_config_replace_all)
+                }
+                frame(scenario, "undo replace all", { editor.text.toString() == updated }) { activity ->
+                    val undo = requireNotNull(activity.findViewById<View>(R.id.action_editor_undo))
+                    assertTrue(undo.isEnabled && undo.performClick())
+                }
+                frame(scenario, "redo replace all", { editor.text.toString() == "CAT [new] cat_\r\ndog new!" }) { activity ->
+                    val redo = requireNotNull(activity.findViewById<View>(R.id.action_editor_redo))
+                    assertTrue(redo.isEnabled && redo.performClick())
+                }
+            }
+        } finally {
+            try {
+                SubscriptionConfigStore.delete(id)
+            } finally {
+                SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+            }
+        }
+    }
 
     private fun benchmark(format: Format) {
         for (lines in listOf(30_000, 70_000)) {

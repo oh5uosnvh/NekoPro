@@ -133,7 +133,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[adapter.PlatformInterface](ctx, boxPlatformInterfaceInstance)
+	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{})
 
 	// parse options
 	options, err := decodeLegacyDNSConfig(ctx, config)
@@ -183,7 +183,7 @@ func NewTestSingBoxInstance(config string, localTransport LocalDNSTransport) (b 
 		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[adapter.PlatformInterface](ctx, boxPlatformInterfaceInstance)
+	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{})
 	// never let a temporary test instance take over the process-global
 	// mihomo protect/DNS hooks from the main instance
 	ctx = mihomo_adapter.ContextWithTestInstance(ctx)
@@ -331,45 +331,50 @@ func (b *BoxInstance) SelectOutbound(tag string) bool {
 }
 
 func UrlTest(i *BoxInstance, link string, timeout int32) (latency int32, err error) {
+	return UrlTestCancellable(i, link, timeout, nil)
+}
+
+func UrlTestCancellable(i *BoxInstance, link string, timeout int32, cancellation *LatencyCancellation) (latency int32, err error) {
 	defer device.DeferPanicToError("box.UrlTest", func(err_ error) { err = err_ })
-	var connectionTracker adapter.ConnectionTracker
 	timeoutDur := time.Duration(timeout) * time.Millisecond
 	if timeoutDur <= 0 {
-		timeoutDur = 5 * time.Second
+		timeoutDur = 3500 * time.Millisecond
 	}
-	// test i
+	ctx, cancel := cancellation.withTimeout(timeoutDur)
+	defer cancel()
+	if i == nil {
+		mainInstanceAccess.RLock()
+		i = mainInstance
+		mainInstanceAccess.RUnlock()
+	}
+	var instance *box.Box
+	var connectionTracker adapter.ConnectionTracker
 	if i != nil {
+		instance = i.Box
 		if svc := i.statsService.Load(); svc != nil {
 			connectionTracker = svc
 		}
-		client := createProxyHttpClient(i.Box, connectionTracker, timeoutDur)
-		defer client.CloseIdleConnections()
-		return speedtest.UrlTest(client, link, timeout, speedtest.UrlTestStandard_RTT)
 	}
-	// test direct
-	mainInstanceAccess.RLock()
-	instance := mainInstance
-	mainInstanceAccess.RUnlock()
-	if instance == nil {
-		client := createProxyHttpClient(nil, nil, timeoutDur)
-		defer client.CloseIdleConnections()
-		return speedtest.UrlTest(client, link, timeout, speedtest.UrlTestStandard_RTT)
-	}
-	// test mainInstance
-	if svc := instance.statsService.Load(); svc != nil {
-		connectionTracker = svc
-	}
-	client := createProxyHttpClient(instance.Box, connectionTracker, timeoutDur)
-	defer client.CloseIdleConnections()
-	return speedtest.UrlTest(client, link, timeout, speedtest.UrlTestStandard_RTT)
+	client := createProxyHttpClient(ctx, instance, connectionTracker, timeoutDur)
+	return speedtest.UrlTestContext(ctx, client, link, speedtest.UrlTestStandard_RTT)
 }
 
-func createProxyHttpClient(instance *box.Box, tracker adapter.ConnectionTracker, timeout time.Duration) *http.Client {
+func createProxyHttpClient(probeCtx context.Context, instance *box.Box, tracker adapter.ConnectionTracker, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// net/http can detach its dial from request cancellation for reuse.
+			// This transport is private to one probe, so also bind dials to its budget.
+			deadline, _ := probeCtx.Deadline()
+			ctx, cancel := context.WithDeadline(ctx, deadline)
+			defer cancel()
+			stop := context.AfterFunc(probeCtx, cancel)
+			defer stop()
+			if err := probeCtx.Err(); err != nil {
+				return nil, err
+			}
 			if instance == nil {
 				var d net.Dialer
 				return d.DialContext(ctx, network, addr)

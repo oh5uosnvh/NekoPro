@@ -178,7 +178,7 @@ class BaseService {
             }
             try {
                 return Libcore.urlTest(
-                    proxy.box, DataStore.connectionTestURL, 3000
+                    proxy.box, DataStore.connectionTestURL, DataStore.connectionTestTimeoutMs
                 )
             } catch (e: Exception) {
                 error(Protocols.genFriendlyMsg(e.readableMessage))

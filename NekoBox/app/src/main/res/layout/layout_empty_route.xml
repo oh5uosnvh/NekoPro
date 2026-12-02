@@ -5,6 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="4dp"
+    app:cardCornerRadius="@dimen/ui_unified_card_radius"
     app:cardElevation="2dp">
 
     <LinearLayout
@@ -17,7 +18,7 @@
             android:layout_height="wrap_content"
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:attr/textColorPrimary"
-            android:textStyle="bold"
+            android:textStyle="normal"
             android:text="@string/route_warn"/>
     </LinearLayout>
 

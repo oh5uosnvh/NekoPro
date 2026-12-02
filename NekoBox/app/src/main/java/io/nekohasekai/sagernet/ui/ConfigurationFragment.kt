@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.KeyEvent
@@ -50,6 +49,8 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.bg.proto.LatencyBatch
+import io.nekohasekai.sagernet.bg.proto.TcpLatencyTest
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
@@ -66,13 +67,11 @@ import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
-import io.nekohasekai.sagernet.ipinfo.IpInfoStore
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
 import io.nekohasekai.sagernet.ktx.alert
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.getColour
-import io.nekohasekai.sagernet.ktx.isIpAddress
 import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
@@ -110,8 +109,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -121,13 +118,8 @@ import moe.matsuri.nb4a.proxy.anytls.AnyTLSSettingsActivity
 import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSSettingsActivity
 import moe.matsuri.nb4a.ui.ConnectionTestNotification
-import okhttp3.internal.closeQuietly
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.net.UnknownHostException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
@@ -1402,14 +1394,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         val test = TestDialog(testToken)
         activeLatencyDialog = test
         latencyOverlay()?.running(0, 0, 0)
-        val testJobs = java.util.Collections.synchronizedList(mutableListOf<Job>())
-        val groupDns = group.effectiveNodeDnsList()
+        val tcpTest = TcpLatencyTest(group.effectiveNodeDnsList(), group.requiresNodeDnsAdoption(), DataStore.connectionTestTimeoutMs)
+        val concurrency = DataStore.connectionTestConcurrent
 
         var mainJob: Job? = null
         val handle = ActiveTestHandle(token = testToken, dialog = null) {
             test.dialogStatus.set(2)
             mainJob?.cancel()
-            synchronized(testJobs) { testJobs.toList() }.forEach { it.cancel() }
         }
         activeTestHandle = handle
 
@@ -1454,99 +1445,35 @@ class ConfigurationFragment @JvmOverloads constructor(
                         latencyOverlay()?.running(0, profilesList.size, 0)
                     }
                 }
-                val profiles = ConcurrentLinkedQueue(profilesList)
-                val workerCount = minOf(DataStore.connectionTestConcurrent.coerceIn(1, 16), profilesList.size)
-                repeat(workerCount) {
-                    testJobs.add(launch(Dispatchers.IO) {
-                        while (isActive && DataStore.isTestTokenActive(testToken)) {
-                            val profile = profiles.poll() ?: break
-
-                            profile.status = 0
-                            var address = profile.requireBean().serverAddress.orEmpty()
-                            if (!address.isIpAddress()) {
-                                // Honor group-level DNS when configured; otherwise resolve via
-                                // underlyingNetwork with FakeIP rejection to avoid TUN poisoning.
-                                val resolved = if (groupDns.isNotEmpty() || !group.requiresNodeDnsAdoption()) {
-                                    runCatching { IpInfoStore.resolveEntry(address, groupDns) }.getOrNull()
-                                } else {
-                                    null
-                                }
-                                if (resolved != null) {
-                                    address = resolved
-                                }
-                            }
-                            if (!isActive || !DataStore.isTestTokenActive(testToken)) break
-                            if (!address.isIpAddress()) {
-                                profile.status = 2
-                                profile.error = app.getString(R.string.connection_test_domain_not_found)
-                                test.update(profile)
-                                continue
-                            }
-                            try {
-                                if (icmpPing) {
-                                    // ICMP ping disabled in favor of TCPing/URLTest.
-                                } else {
-                                    val socket =
-                                        SagerNet.underlyingNetwork?.socketFactory?.createSocket()
-                                            ?: Socket()
-                                    try {
-                                        socket.soTimeout = 3000
-                                        socket.bind(InetSocketAddress(0))
-                                        val start = SystemClock.elapsedRealtime()
-                                        socket.connect(
-                                            InetSocketAddress(
-                                                address, profile.requireBean().serverPort!!
-                                            ), 3000
-                                        )
-                                        if (!isActive || !DataStore.isTestTokenActive(testToken)) break
-                                        profile.status = 1
-                                        profile.ping = (SystemClock.elapsedRealtime() - start).toInt()
-                                        test.update(profile)
-                                    } finally {
-                                        socket.closeQuietly()
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                if (!isActive || !DataStore.isTestTokenActive(testToken)) break
-                                val message = Protocols.sanitizeErrorMessage(e.readableMessage)
-
-                                if (icmpPing) {
-                                    profile.status = 2
-                                    profile.error = app.getString(R.string.connection_test_unreachable)
-                                } else {
-                                    profile.status = 2
-                                    when {
-                                        !message.contains("failed:") -> profile.error =
-                                            app.getString(R.string.connection_test_timeout)
-
-                                        else -> when {
-                                            message.contains("ECONNREFUSED") -> {
-                                                profile.error =
-                                                    app.getString(R.string.connection_test_refused)
-                                            }
-
-                                            message.contains("ENETUNREACH") -> {
-                                                profile.error =
-                                                    app.getString(R.string.connection_test_unreachable)
-                                            }
-
-                                            else -> {
-                                                profile.status = 3
-                                                profile.error = message
-                                            }
-                                        }
-                                    }
-                                }
-                                test.update(profile)
+                LatencyBatch.run(profilesList, concurrency, { DataStore.isTestTokenActive(testToken) }) { profile ->
+                    try {
+                        if (icmpPing) return@run // ICMP is disabled in favor of TCP/URL tests.
+                        val bean = profile.requireBean()
+                        profile.ping = tcpTest.doTest(bean.serverAddress.orEmpty(), bean.serverPort!!)
+                        profile.status = 1
+                        profile.error = ""
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: TcpLatencyTest.NameNotResolved) {
+                        profile.status = 2
+                        profile.error = app.getString(R.string.connection_test_domain_not_found)
+                    } catch (e: Exception) {
+                        val message = Protocols.sanitizeErrorMessage(e.readableMessage)
+                        profile.status = 2
+                        profile.error = when {
+                            e is SocketTimeoutException -> app.getString(R.string.connection_test_timeout)
+                            message.contains("ECONNREFUSED") -> app.getString(R.string.connection_test_refused)
+                            message.contains("ENETUNREACH") -> app.getString(R.string.connection_test_unreachable)
+                            else -> {
+                                profile.status = 3
+                                message
                             }
                         }
-                    })
+                    }
+                    test.update(profile)
                 }
-
-                synchronized(testJobs) { testJobs.toList() }.joinAll()
             } finally {
                 withContext(NonCancellable) {
-                    synchronized(testJobs) { testJobs.toList() }.joinAll()
                     // Persist results only if this test token was NOT superseded by a forced newer run.
                     if (DataStore.isTestTokenActive(testToken)) {
                         try { persistLatencyResults(test, testToken) } catch (e: Exception) { Logs.w(e) }
@@ -1588,13 +1515,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         val test = TestDialog(testToken)
         activeLatencyDialog = test
         latencyOverlay()?.running(0, 0, 0)
-        val testJobs = java.util.Collections.synchronizedList(mutableListOf<Job>())
+        val urlTest = UrlTest()
+        val concurrency = DataStore.connectionTestConcurrent
 
         var mainJob: Job? = null
         val handle = ActiveTestHandle(token = testToken, dialog = null) {
             test.dialogStatus.set(2)
             mainJob?.cancel()
-            synchronized(testJobs) { testJobs.toList() }.forEach { it.cancel() }
         }
         activeTestHandle = handle
 
@@ -1633,38 +1560,24 @@ class ConfigurationFragment @JvmOverloads constructor(
                         latencyOverlay()?.running(0, profilesList.size, 0)
                     }
                 }
-                val profiles = ConcurrentLinkedQueue(profilesList)
-                val workerCount = minOf(DataStore.connectionTestConcurrent.coerceIn(1, 16), profilesList.size)
-                repeat(workerCount) {
-                    testJobs.add(launch(Dispatchers.IO) {
-                        val urlTest = UrlTest() // note: this is NOT in bg process
-                        while (isActive && DataStore.isTestTokenActive(testToken)) {
-                            val profile = profiles.poll() ?: break
-                            profile.status = 0
-
-                            try {
-                                val result = urlTest.doTest(profile)
-                                profile.status = 1
-                                profile.ping = result
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: PluginManager.PluginNotFoundException) {
-                                profile.status = 2
-                                profile.error = Protocols.sanitizeErrorMessage(e.readableMessage)
-                            } catch (e: Exception) {
-                                profile.status = 3
-                                profile.error = Protocols.sanitizeErrorMessage(e.readableMessage)
-                            }
-
-                            test.update(profile)
-                        }
-                    })
+                LatencyBatch.run(profilesList, concurrency, { DataStore.isTestTokenActive(testToken) }) { profile ->
+                    try {
+                        profile.ping = urlTest.doTest(profile)
+                        profile.status = 1
+                        profile.error = ""
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: PluginManager.PluginNotFoundException) {
+                        profile.status = 2
+                        profile.error = Protocols.sanitizeErrorMessage(e.readableMessage)
+                    } catch (e: Exception) {
+                        profile.status = 3
+                        profile.error = Protocols.sanitizeErrorMessage(e.readableMessage)
+                    }
+                    test.update(profile)
                 }
-
-                synchronized(testJobs) { testJobs.toList() }.joinAll()
             } finally {
                 withContext(NonCancellable) {
-                    synchronized(testJobs) { testJobs.toList() }.joinAll()
                     // Only write back results when this run still owns the active token;
                     // superseded runs must never overwrite newer test results in Room.
                     if (DataStore.isTestTokenActive(testToken)) {
@@ -1782,16 +1695,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (view == null || adapter !== this@GroupPagerAdapter) return@post
                 val index = groupList.indexOfFirst { it.id == groupId }
                 if (index < 0) return@post
-                if (groupSelection.pendingId != null) {
-                    groupFragments.remove(groupId)
-                    reload()
-                    return@post
-                }
-                resetPageTransition()
-                groupList.removeAt(index)
+                val current = groupSelection.pendingId ?: if (select) groupList.getOrNull(groupPager.currentItem)?.id
+                    else DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
+                io.nekohasekai.sagernet.database.groupAfterRemoval(groupList.map { it.id }, groupId, current ?: -1L)
+                    ?.let(groupSelection::request)
                 groupFragments.remove(groupId)
-                notifyItemRemoved(index)
-                tabLayout.isGone = groupList.isEmpty()
+                reload()
             }
         }
 
@@ -2519,12 +2428,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (proxyEntity.status == 1) {
                     val pingText = getString(R.string.available, proxyEntity.ping)
                     profileStatus.text = pingText
-                    val latencyColorRes = when {
-                        proxyEntity.ping <= 150 -> R.color.surge_green
-                        proxyEntity.ping <= 350 -> R.color.surge_amber
-                        else -> R.color.surge_red
-                    }
-                    profileStatus.setTextColor(requireContext().getColour(latencyColorRes))
+                    profileStatus.setTextColor(requireContext().getColour(R.color.surge_green))
                 } else if (proxyEntity.status > 1) {
                     profileStatus.setTextColor(requireContext().getColour(R.color.surge_red))
                     val rawError = proxyEntity.error.orEmpty()

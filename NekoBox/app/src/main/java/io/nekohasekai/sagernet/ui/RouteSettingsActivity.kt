@@ -5,6 +5,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.os.Parcelable
+import android.text.InputType
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -15,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceDataStore
@@ -25,8 +27,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
-import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.nekohasekai.sagernet.database.DefaultRouteCatalog
@@ -64,6 +67,7 @@ class RouteSettingsActivity(
 
     fun RuleEntity.init() {
         DataStore.routeName = name
+        ruleUrl = sourceUrl.ifBlank { DefaultRouteCatalog.defaultSourceUrl(builtinKey) }
         DataStore.serverConfig = config
         DataStore.routeDomain = domains
         DataStore.routeIP = ip
@@ -84,8 +88,10 @@ class RouteSettingsActivity(
 
     fun RuleEntity.serialize() {
         name = DataStore.routeName
-        if (!builtinKey.startsWith("remote_")) {
+        if (!hasCatalogSource) {
             config = DataStore.serverConfig
+        }
+        if (!hasCatalogSource && (!hasDownloadedCriteria || ruleUrl.isBlank())) {
             domains = DataStore.routeDomain
             ip = DataStore.routeIP
         }
@@ -108,6 +114,12 @@ class RouteSettingsActivity(
     }
 
     private lateinit var editConfigPreference: EditConfigPreference
+    private lateinit var ruleUrlPreference: EditTextPreference
+    private var refreshRuleUrl = false
+    private var saveJob: Job? = null
+    private var ruleUrl: String
+        get() = DataStore.profileCacheStore.getString(RULE_URL_KEY).orEmpty()
+        set(value) = DataStore.profileCacheStore.putString(RULE_URL_KEY, value)
 
     private fun hasRuleContent(): Boolean {
         return DataStore.routeDomain.isNotBlank() ||
@@ -122,52 +134,38 @@ class RouteSettingsActivity(
     }
 
     fun needSave(): Boolean {
-        return DataStore.dirty || (DataStore.editingId == 0L && hasRuleContent())
+        return refreshRuleUrl || DataStore.dirty || (DataStore.editingId == 0L && hasRuleContent())
     }
 
     fun PreferenceFragmentCompat.createPreferences(rootKey: String?) {
         setPreferencesFromResource(R.xml.route_preferences, rootKey)
 
         editConfigPreference = findPreference(Key.SERVER_CONFIG)!!
-        val editingId = DataStore.editingId
-        val edited = SagerDatabase.rulesDao.getById(editingId) ?: return
-        val source = DefaultRouteCatalog.remoteItems.firstOrNull { it.key == edited.builtinKey } ?: return
+        val edited = SagerDatabase.rulesDao.getById(DataStore.editingId)
+        fun updateCriteriaAvailability(url: String) {
+            val ownsCriteria = edited?.hasCatalogSource == true ||
+                (edited?.hasDownloadedCriteria == true && url.isNotBlank())
+            findPreference<Preference>(Key.ROUTE_DOMAIN)?.isEnabled = !ownsCriteria
+            findPreference<Preference>(Key.ROUTE_IP)?.isEnabled = !ownsCriteria
+            editConfigPreference.isEnabled = edited?.hasCatalogSource != true
+        }
 
-        // Bind to the preference screen once, before the view's adapter is attached.
-        // Cached criteria are subscription-owned and editing them could race an update.
-        listOf(Key.ROUTE_DOMAIN, Key.ROUTE_IP, Key.SERVER_CONFIG).forEach { key ->
-            findPreference<Preference>(key)?.isEnabled = false
-        }
-        findPreference<Preference>("routeRemoteSource")!!.apply {
-            summary = source.remoteUrl
-            isVisible = true
-        }
-        val scope = lifecycleScope
-        findPreference<Preference>("routeRemoteUpdate")!!.apply {
-            summary = edited.lastUpdateError.takeIf { it.isNotBlank() }
-            isVisible = true
-            setOnPreferenceClickListener {
-                if (!isEnabled || DataStore.editingId != editingId) return@setOnPreferenceClickListener true
-                isEnabled = false
-                scope.launch {
-                    try {
-                        val result = RemoteRouteUpdater.update(source.key)
-                        val fresh = withContext(Dispatchers.IO) {
-                            SagerDatabase.rulesDao.getById(editingId)
-                        }
-                        // Keep unsaved editor fields and avoid writing into a different editor.
-                        if (fresh != null && fresh.builtinKey == source.key && DataStore.editingId == editingId) {
-                            DataStore.routeDomain = fresh.domains
-                            DataStore.routeIP = fresh.ip
-                        }
-                        summary = getString(R.string.route_configured_rules, result.count)
-                    } catch (error: Exception) {
-                        if (error is kotlinx.coroutines.CancellationException) throw error
-                        summary = getString(R.string.route_update_error_detail)
-                    } finally {
-                        isEnabled = true
-                    }
+        updateCriteriaAvailability(ruleUrl)
+        ruleUrlPreference = findPreference(RULE_URL_KEY)!!
+        ruleUrlPreference.apply {
+            setOnBindEditTextListener {
+                it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                it.setSingleLine(true)
+            }
+            setOnPreferenceChangeListener { _, value ->
+                val url = value.toString().trim()
+                if (url.isNotEmpty() && !RemoteRouteUpdater.isValidSourceUrl(url)) {
+                    Toast.makeText(requireContext(), R.string.route_rule_url_invalid, Toast.LENGTH_LONG).show()
+                    return@setOnPreferenceChangeListener false
                 }
+                // Confirming an unchanged URL explicitly requests a refresh on Apply.
+                refreshRuleUrl = true
+                updateCriteriaAvailability(url)
                 true
             }
         }
@@ -241,9 +239,7 @@ class RouteSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.unsaved_changes_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
-                runOnDefaultDispatcher {
-                    (requireActivity() as RouteSettingsActivity).saveAndExit()
-                }
+                (requireActivity() as RouteSettingsActivity).requestSave()
             }
             setNegativeButton(R.string.no) { _, _ ->
                 requireActivity().finish()
@@ -270,9 +266,12 @@ class RouteSettingsActivity(
     companion object {
         const val EXTRA_ROUTE_ID = "id"
         const val EXTRA_PACKAGE_NAME = "pkg"
+        private const val RULE_URL_KEY = "routeRuleUrl"
+        private const val REFRESH_RULE_URL = "refreshRuleUrl"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        refreshRuleUrl = savedInstanceState?.getBoolean(REFRESH_RULE_URL) ?: false
         super.onCreate(savedInstanceState)
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
@@ -281,7 +280,7 @@ class RouteSettingsActivity(
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
 
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null || childFragment() == null) {
             val editingId = intent.getLongExtra(EXTRA_ROUTE_ID, 0L)
             DataStore.editingId = editingId
             runOnDefaultDispatcher {
@@ -318,42 +317,95 @@ class RouteSettingsActivity(
 
     }
 
-    suspend fun saveAndExit() {
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(REFRESH_RULE_URL, refreshRuleUrl)
+        super.onSaveInstanceState(outState)
+    }
 
-        if (DataStore.editingId == 0L && !hasRuleContent()) {
-            onMainDispatcher {
-                if (!isFinishing && !isDestroyed) {
-                    MaterialAlertDialogBuilder(this@RouteSettingsActivity).setTitle(R.string.empty_route)
-                        .setMessage(R.string.empty_route_notice)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show()
-                }
+    private fun requestSave() {
+        if (!::ruleUrlPreference.isInitialized || saveJob?.isActive == true) return
+        saveJob = lifecycleScope.launch {
+            try {
+                saveAndExit()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                Toast.makeText(this@RouteSettingsActivity, R.string.route_edit_save_failed, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    private suspend fun saveAndExit() {
+        val editingId = DataStore.editingId
+        if (editingId != intent.getLongExtra(EXTRA_ROUTE_ID, 0L)) return
+        val enteredUrl = ruleUrl.trim()
+        if (editingId == 0L && enteredUrl.isEmpty() && !hasRuleContent()) {
+            MaterialAlertDialogBuilder(this).setTitle(R.string.empty_route)
+                .setMessage(R.string.empty_route_notice)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
             return
         }
-
         if (!needSave()) {
             finish()
             return
         }
 
-        val editingId = DataStore.editingId
-        if (editingId == 0L) {
-            if (intent.hasExtra(EXTRA_PACKAGE_NAME)) {
-                setResult(RESULT_OK, Intent())
-            }
-
-            ProfileManager.createRule(RuleEntity().apply { serialize() })
-        } else {
-            var saved: RuleEntity? = null
-            SagerDatabase.instance.runInTransaction {
-                saved = SagerDatabase.rulesDao.getById(editingId)?.apply {
-                    serialize()
-                    SagerDatabase.rulesDao.updateRule(this)
-                }
-            }
-            saved?.let { fresh -> ProfileManager.ruleIterator { onUpdated(fresh) } }
+        val original = if (editingId == 0L) null else withContext(Dispatchers.IO) {
+            checkNotNull(SagerDatabase.rulesDao.getById(editingId))
         }
+        val defaultUrl = DefaultRouteCatalog.defaultSourceUrl(original?.builtinKey.orEmpty())
+        val effectiveUrl = enteredUrl.ifBlank { defaultUrl }
+        val oldUrl = original?.sourceUrl.orEmpty().ifBlank { defaultUrl }
+        val needsDownload = effectiveUrl.isNotEmpty() && (refreshRuleUrl || effectiveUrl != oldUrl)
+        val result = if (needsDownload) {
+            val dialog = MaterialAlertDialogBuilder(this).setMessage(R.string.route_updating)
+                .setNegativeButton(android.R.string.cancel) { _, _ -> saveJob?.cancel() }
+                .setOnCancelListener { saveJob?.cancel() }
+                .show()
+            try {
+                RemoteRouteUpdater.download(effectiveUrl)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                MaterialAlertDialogBuilder(this).setMessage(R.string.route_rule_download_failed)
+                    .setPositiveButton(android.R.string.ok, null).show()
+                return
+            } finally {
+                dialog.dismiss()
+            }
+        } else null
+
+        check(DataStore.editingId == editingId && !isFinishing)
+        fun RuleEntity.saveDraft() {
+            serialize()
+            if (result != null) {
+                RemoteRouteUpdater.applyResult(this, effectiveUrl, result)
+            } else if (effectiveUrl.isEmpty() && sourceUrl.isNotEmpty()) {
+                // Detach a non-catalog list, keeping its criteria as ordinary editable fields.
+                sourceUrl = ""
+                cachedRuleCount = 0
+                skippedRuleCount = 0
+                subscriptionState = ""
+                lastUpdateError = ""
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            if (original == null) {
+                ProfileManager.createRule(RuleEntity().apply { saveDraft() })
+            } else {
+                lateinit var saved: RuleEntity
+                SagerDatabase.instance.runInTransaction {
+                    saved = checkNotNull(SagerDatabase.rulesDao.getById(editingId))
+                    check(saved.builtinKey == original.builtinKey && saved.sourceUrl == original.sourceUrl)
+                    saved.saveDraft()
+                    SagerDatabase.rulesDao.updateRule(saved)
+                }
+                ProfileManager.ruleIterator { onUpdated(saved) }
+            }
+        }
+        if (editingId == 0L && intent.hasExtra(EXTRA_PACKAGE_NAME)) setResult(RESULT_OK, Intent())
         finish()
 
     }
@@ -374,12 +426,14 @@ class RouteSettingsActivity(
     }
 
     override fun onBackPressed() {
+        if (saveJob?.isActive == true) return
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else super.onBackPressed()
     }
 
     override fun onSupportNavigateUp(): Boolean {
+        if (saveJob?.isActive == true) return true
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else if (!super.onSupportNavigateUp()) {
@@ -429,27 +483,31 @@ class RouteSettingsActivity(
             }
         }
 
-        override fun onOptionsItemSelected(item: MenuItem) = when (item.itemId) {
-            R.id.action_delete -> {
-                if (DataStore.editingId == 0L) {
-                    requireActivity().finish()
-                } else {
-                    DeleteConfirmationDialogFragment().apply {
-                        arg(ProfileIdArg(DataStore.editingId))
-                        key()
-                    }.show(parentFragmentManager, null)
-                }
-                true
-            }
+        override fun onOptionsItemSelected(item: MenuItem): Boolean {
+            if (activity?.saveJob?.isActive == true &&
+                (item.itemId == R.id.action_delete || item.itemId == R.id.action_apply)
+            ) return true
 
-            R.id.action_apply -> {
-                runOnDefaultDispatcher {
-                    activity?.saveAndExit()
+            return when (item.itemId) {
+                R.id.action_delete -> {
+                    if (DataStore.editingId == 0L) {
+                        requireActivity().finish()
+                    } else {
+                        DeleteConfirmationDialogFragment().apply {
+                            arg(ProfileIdArg(DataStore.editingId))
+                            key()
+                        }.show(parentFragmentManager, null)
+                    }
+                    true
                 }
-                true
-            }
 
-            else -> false
+                R.id.action_apply -> {
+                    activity?.requestSave()
+                    true
+                }
+
+                else -> false
+            }
         }
 
         override fun onDisplayPreferenceDialog(preference: Preference) {

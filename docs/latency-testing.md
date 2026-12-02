@@ -1,0 +1,16 @@
+# Latency testing
+
+The Connection Test URL dialog offers two mutually exclusive presets.
+
+| Switch label | Effective URL |
+| --- | --- |
+| `http://cp.cloudflare.com` | `http://cp.cloudflare.com/generate_204` |
+| `http://www.gstatic.com` | `http://www.gstatic.com/generate_204` |
+
+Both switches off uses the custom HTTP or HTTPS URL as entered. Saving with both switches off and an empty field selects Cloudflare. An empty stored value or the old Cloudflare root default also selects Cloudflare. Other legacy URLs keep their original scheme, host, path and query.
+
+The URLs use `/generate_204` to request a small response suitable for measuring latency. The HTTP test keeps the existing two-GET RTT measurement, timing the last sample from writing request headers to receiving the first response byte. Redirects are not followed. Any received HTTP status still counts as a latency sample, including for custom URLs.
+
+Test timeout is separately editable in milliseconds, defaults to 3500, and accepts 1–60,000. A URL probe uses one deadline for both requests, including outbound DNS, dialing, TLS and response headers. The timeout starts after the local test instance and any external plugin are ready. The VPN controls use the same timeout and test address. TCP probes use the configured budget for DNS and TCP connect together, and display the connect time. On Android versions below 10, the platform's blocking system resolver can delay cleanup beyond the configured budget. The worker retains its slot until that lookup returns and skips connecting if the deadline has elapsed.
+
+The concurrency setting limits active profiles to 1–64, with 5 as the default. Batch cancellation stops taking profiles and signals active requests. A replacement batch waits for the cancelled workers to release their resources.

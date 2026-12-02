@@ -32,10 +32,8 @@ import io.nekohasekai.sagernet.SagerNet
  *
  * 1. **闪退**：订阅链接用的是 [LinkOrContentPreference]，它的
  *    `OnBindEditTextListener` 里要
- *    `findViewById<TextInputLayout>(R.id.input_layout)` 并操作它显示校验错误；
- *    URL 测试用的是 `moe.matsuri.nb4a.ui.UrlTestPreference`，要
- *    `concurrent_layout` / `timeout_layout` / `edit_concurrent` / `edit_timeout`。
- *    这些视图都长在各自的 dialogLayout 里 —— 换成通用布局就会
+ *    `findViewById<TextInputLayout>(R.id.input_layout)` 并操作它显示校验错误。
+ *    这个视图长在自定义 dialogLayout 里，换成通用布局就会
  *    `NullPointerException: TextInputLayout.setError(...) on a null object reference`。
  *
  * 2. **按钮消失**：按钮由 `AlertController.installContent()` 创建，而它要等
@@ -43,7 +41,7 @@ import io.nekohasekai.sagernet.SagerNet
  *    `onCreateDialog()` 里 `getButton()` 只会拿到 null，然后整段静默跳过。
  *
  * 结论：[androidx.preference.DialogPreference.getDialogLayoutResource] 是
- * **按偏好定制**的（订阅链接、URL 测试各有一套），不能统一替换。
+ * **按偏好定制**的，不能统一替换。
  * 所以这里完全不碰布局，需要什么就在现场处理什么：
  *
  * | 问题 | 现场处理 |

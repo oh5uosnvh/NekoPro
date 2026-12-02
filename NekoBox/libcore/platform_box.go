@@ -24,14 +24,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var boxPlatformInterfaceInstance adapter.PlatformInterface = &boxPlatformInterfaceWrapper{}
+type boxPlatformInterfaceWrapper struct{}
 
-type boxPlatformInterfaceWrapper struct {
-	networkManager adapter.NetworkManager
-}
-
-func (w *boxPlatformInterfaceWrapper) Initialize(networkManager adapter.NetworkManager) error {
-	w.networkManager = networkManager
+func (w *boxPlatformInterfaceWrapper) Initialize(adapter.NetworkManager) error {
 	return nil
 }
 

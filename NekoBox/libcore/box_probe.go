@@ -210,6 +210,14 @@ func (b *BoxInstance) FetchHttpsJson(targetUrl string, userAgent string, maxByte
 //
 // Returns the resolved IP string, or an error when resolution fails or returns only unusable addresses.
 func (b *BoxInstance) LookupDomainWithTag(domain string, transportTag string, timeoutMs int32) (resolved string, err error) {
+	return b.lookupDomainWithTag(domain, transportTag, normalizeProbeTimeout(timeoutMs, defaultDNSLookupTimer), nil)
+}
+
+func (b *BoxInstance) LookupDomainWithTagCancellable(domain string, transportTag string, timeoutMs int32, cancellation *LatencyCancellation) (string, error) {
+	return b.lookupDomainWithTag(domain, transportTag, time.Duration(timeoutMs)*time.Millisecond, cancellation)
+}
+
+func (b *BoxInstance) lookupDomainWithTag(domain string, transportTag string, timeout time.Duration, cancellation *LatencyCancellation) (resolved string, err error) {
 	defer device.DeferPanicToError("box.LookupDomainWithTag", func(panicErr error) { err = panicErr })
 
 	if b == nil || b.dnsRouter == nil || b.dnsTransportManager == nil {
@@ -237,8 +245,7 @@ func (b *BoxInstance) LookupDomainWithTag(domain string, transportTag string, ti
 		transport = b.dnsTransportManager.Default()
 	}
 
-	timeout := normalizeProbeTimeout(timeoutMs, defaultDNSLookupTimer)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := cancellation.withTimeout(timeout)
 	defer cancel()
 
 	addrs, err := b.dnsRouter.Lookup(ctx, cleanDomain, adapter.DNSQueryOptions{

@@ -144,7 +144,8 @@ object DefaultRouteStore {
                     val restored = DefaultRouteCatalog.defaults(index, item, nameOf(item)).copy(
                         id = old.id, userOrder = resetStart + index,
                     )
-                    if (item.remoteUrl != null) {
+                    // A cache from an overridden source does not belong to the restored default.
+                    if (item.remoteUrl != null && old.sourceUrl.ifBlank { item.remoteUrl } == item.remoteUrl) {
                         restored.domains = old.domains
                         restored.ip = old.ip
                         restored.cachedRuleCount = old.cachedRuleCount

@@ -118,20 +118,26 @@ object DurableDeleteManager {
     }
 
     internal suspend fun removeGroup(groupId: Long): DeleteUndoBatch? = withContext(Dispatchers.IO + NonCancellable) {
-        val batch = lockGroup(groupId) {
+        val removed = lockGroup(groupId) {
             transaction { db, store ->
                 prune(store)
                 val group = db.groupDao().getById(groupId) ?: return@transaction null
                 if (group.ungrouped) return@transaction null
                 val ids = store.ids("SELECT id FROM proxy_entities WHERE groupId = ?", groupId)
                 if (eligible(db, store, ids, activeIds(), removingGroup = groupId).size != ids.size) return@transaction null
-                store.removeGroup(groupId)
+                val groups = db.groupDao().allGroups()
+                val visible = groups.filterNot {
+                    groups.size > 1 && it.ungrouped && db.proxyDao().countByGroup(it.id) == 0L
+                }.map { it.id }
+                val fallback = groupAfterRemoval(visible, groupId, groupId)
+                store.removeGroup(groupId) to fallback
             }
         }
-        batch?.also {
-            // Repair the browsing pointer if the current tab was deleted. A selected profile
-            // was already protected above, so its pointer never needs a preference rollback.
-            if (DataStore.selectedGroup == groupId) DataStore.currentGroup()
+        removed?.first?.also {
+            if (DataStore.selectedGroup == groupId) {
+                val fallback = removed.second
+                if (fallback == null) DataStore.currentGroup() else DataStore.selectedGroup = fallback
+            }
             GroupManager.iterator { groupRemoved(groupId) }
             SubscriptionUpdater.reconfigureUpdater()
         }
