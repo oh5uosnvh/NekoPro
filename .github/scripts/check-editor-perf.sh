@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
 mkdir -p "$evidence"
 log="$evidence/editor-perf.log"
-start=$(adb shell date '+%m-%d %H:%M:%S.000' | tr -d '\r')
+start=$(adb shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')
 class=io.nekohasekai.sagernet.ui.SubscriptionConfigPerformanceTest
 if [[ -n ${1:-} ]]; then class="$class,$1"; fi
 
