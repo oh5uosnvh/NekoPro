@@ -145,16 +145,6 @@
                 tools:text="34 个配置 | 更新·10-31" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/group_config"
-                style="?attr/borderlessButtonStyle"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
-                android:text="@string/subscription_config_card_btn"
-                android:textColor="?android:textColorSecondary"
-                android:visibility="gone" />
-
-            <com.google.android.material.button.MaterialButton
                 android:id="@+id/group_update"
                 style="?attr/borderlessButtonStyle"
                 android:layout_width="wrap_content"

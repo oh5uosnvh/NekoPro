@@ -7,10 +7,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
-import android.text.SpannableStringBuilder
-import android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
 import android.text.format.Formatter
-import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Menu
@@ -60,7 +57,6 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
-import io.nekohasekai.sagernet.databinding.LayoutProgressListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
@@ -68,7 +64,6 @@ import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
 import io.nekohasekai.sagernet.ipinfo.IpInfoStore
-import io.nekohasekai.sagernet.ipinfo.TopologyDisplayPolicy
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
 import io.nekohasekai.sagernet.ktx.alert
@@ -112,7 +107,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -152,7 +146,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     lateinit var groupPager: ViewPager2
 
     /**
-     * Tracks the currently running test (speed, TCPing, or URL test) so forced restarts
+     * Tracks the currently running latency test (TCPing or URL test) so forced restarts
      * and Fragment teardown cancel any active test type without leaking dialogs, jobs,
      * or notifications.
      */
@@ -189,19 +183,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     @Volatile
     private var activeTestHandle: ActiveTestHandle? = null
 
-    companion object {
-        private const val GROUP_IP_PROBE_CONCURRENCY = 3
-        private const val DNS_PROBE_TIMEOUT_MS = 6_000
-        private const val OWNER_PROBE_TIMEOUT_MS = 8_000
-        private const val EXIT_PROBE_TIMEOUT_MS = 10_000
-    }
-
-    private var ipInfoJob: Job? = null
-    private var ipInfoDialog: AlertDialog? = null
     private var lastHideNodeAddress: Boolean? = null
-
-    @Volatile
-    internal var probingProxyId: Long? = null
 
     private var groupTabDivider: View? = null
     private val topBar = TopBarController(this)
@@ -238,7 +220,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     val updateSelectedCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
-            if (!select) adapter.groupList.getOrNull(position)?.let { DataStore.selectedGroup = it.id }
+            if (!select) {
+                topBar.updateGroupName(adapter.groupList.getOrNull(position))
+                adapter.groupList.getOrNull(position)?.let { DataStore.selectedGroup = it.id }
+            }
             if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText)
             trySelectedCardJump()
         }
@@ -257,18 +242,6 @@ class ConfigurationFragment @JvmOverloads constructor(
     @SuppressLint("DetachAndAttachSameFragment")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        DataStore.migrateTopologyAddressSplit()
-        // WHY: Pre-rc3 builds could have legacy unverified exitIp strings in SQLite; scrub once
-        // so every persisted exitIp/exitProvider is guaranteed to come from strict proxy probing.
-        if (!DataStore.ipExitStrictMigrationDone) {
-            runOnDefaultDispatcher {
-                runCatching {
-                    SagerDatabase.proxyDao.clearLegacyExitIpInfo()
-                    DataStore.ipExitStrictMigrationDone = true
-                }.onFailure { Logs.w(it) }
-            }
-        }
 
         groupActions.restoreState(savedInstanceState)
         requireActivity().lifecycle.addObserver(hostLifecycleObserver)
@@ -423,7 +396,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         runOnMainDispatcher {
-            if (key == Key.ALWAYS_SHOW_ADDRESS || key == Key.HIDE_TOPOLOGY_INFORMATION) {
+            if (key == Key.ALWAYS_SHOW_ADDRESS) {
                 if (view != null) refreshCardDisplay()
             }
             // editingGroup
@@ -443,8 +416,6 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onDestroyView() {
-        runCatching { ipInfoDialog?.dismiss() }.onFailure { Logs.w(it) }
-        ipInfoDialog = null
         // Dismiss active test dialog to prevent WindowLeaked when view detaches.
         activeTestHandle?.let { handle ->
             runCatching { handle.dialog?.dismiss() }.onFailure { Logs.w(it) }
@@ -507,7 +478,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun updateDisplayMenuItems() {
         if (select || !isAdded) return
-        toolbar.menu.findItem(R.id.action_hide_topology_information)?.isChecked = DataStore.hideTopologyInformation
         toolbar.menu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
     }
 
@@ -708,11 +678,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_hide_topology_information -> {
-                DataStore.hideTopologyInformation = !DataStore.hideTopologyInformation
-                item.isChecked = DataStore.hideTopologyInformation
-                refreshCardDisplay()
-            }
             R.id.action_always_show_address -> {
                 DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
                 item.isChecked = DataStore.alwaysShowAddress
@@ -1026,10 +991,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             R.id.action_url_test_all, R.id.action_url_test_failed, R.id.action_url_test_untested -> {
                 startReservedLatencyTest(item)
             }
-
-            R.id.action_probe_group_ip_info -> {
-                confirmGroupIpInfo()
-            }
         }
         return true
     }
@@ -1252,656 +1213,18 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private fun showForceTestDialog(onForce: () -> Unit) {
-        runOnMainDispatcher {
-            if (!isAdded) return@runOnMainDispatcher
-            MaterialAlertDialogBuilder(requireContext())
-                .setMessage(R.string.connection_test_running_force)
-                .setPositiveButton(R.string.connection_test_force) { _, _ -> onForce() }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-    }
-
-    internal fun supportsCardEntry(entity: ProxyEntity): Boolean = when (entity.type) {
-        ProxyEntity.TYPE_CONFIG, ProxyEntity.TYPE_CHAIN, ProxyEntity.TYPE_NEKO -> false
-        else -> true
-    }
-
-    internal fun supportsCardExit(entity: ProxyEntity): Boolean =
-        entity.type != ProxyEntity.TYPE_NEKO && !entity.needExternal()
-
-    internal fun supportsCardIpProbe(entity: ProxyEntity): Boolean =
-        supportsCardEntry(entity) || supportsCardExit(entity)
+    // MainActivity still calls this on connect; topology refresh has been retired.
+    fun onActiveNodeConnectedRefreshIp() = Unit
 
     /**
-     * Builds a Surge-styled two-line `CharSequence` rendering both Entry IP + ISP (`入口`)
-     * and verified Exit IP + ISP (`出口`) with semantic badge colors.
-     * The independent topology setting suppresses the entire inline panel, including metadata.
-     *
-     * @param ctx Android context used to resolve Surge theme colors and localized badge strings.
-     * @param entity Proxy profile entity whose persisted/literal Entry and Exit metadata is read.
-     * @param hide When `true`, returns no topology text; cached probe results remain intact.
-     * @return Formatted `CharSequence` when at least one Entry or Exit IP is available, or `null`.
+     * Cancels the active latency test, clears its notification, and invalidates its token.
      */
-    internal fun formatIpInfoSpannable(
-        ctx: android.content.Context,
-        entity: ProxyEntity,
-        hide: Boolean,
-    ): CharSequence? = TopologyDisplayPolicy.visibleText(hide) {
-        if (!supportsCardIpProbe(entity)) return@visibleText null
-        val canReadEntry = supportsCardEntry(entity)
-        val rawHost = if (canReadEntry) entity.requireBean().serverAddress.orEmpty() else ""
-        val literalEntry = if (canReadEntry) {
-            rawHost.trim().removeSurrounding("[", "]").takeIf(IpInfoStore::isIpLiteral)
-        } else {
-            null
-        }
-        val entryIp = literalEntry ?: entity.entryIp.takeIf { canReadEntry && IpInfoStore.isIpLiteral(it) }
-        val entryProviderRaw = if (entryIp != null &&
-            (entity.entryIp.isBlank() || IpInfoStore.sameIp(entity.entryIp, entryIp))
-        ) {
-            entity.entryProvider
-        } else {
-            ""
-        }
-        val exitIp = entity.exitIp.takeIf(IpInfoStore::isIpLiteral)
-        val exitProviderRaw = entity.exitProvider
-        if (entryIp == null && exitIp == null) return@visibleText null
-
-        val entryBadgeColor = ctx.getColorAttr(R.attr.primaryOrTextPrimary)
-        val exitBadgeColor = ctx.getColour(R.color.surge_green)
-        val relayTagColor = ctx.getColour(R.color.surge_amber)
-        val ipTextColor = ctx.getColour(R.color.surge_text_primary)
-        val metaTextColor = ctx.getColour(R.color.surge_text_secondary)
-
-        fun appendTelemetryRow(
-            builder: SpannableStringBuilder,
-            badgeText: String,
-            badgeColor: Int,
-            rawIp: String,
-            rawProvider: String,
-            fallbackHint: String?,
-            topologyModeTag: String? = null,
-            topologyModeColor: Int = exitBadgeColor,
-        ) {
-            if (builder.isNotEmpty()) builder.append('\n')
-            val badgeStart = builder.length
-            builder.append(badgeText)
-            builder.setSpan(ForegroundColorSpan(badgeColor), badgeStart, builder.length, SPAN_EXCLUSIVE_EXCLUSIVE)
-            builder.setSpan(
-                android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-                badgeStart,
-                builder.length,
-                SPAN_EXCLUSIVE_EXCLUSIVE,
-            )
-            builder.append("  ")
-
-            val ipStart = builder.length
-            builder.append(rawIp)
-            builder.setSpan(ForegroundColorSpan(ipTextColor), ipStart, builder.length, SPAN_EXCLUSIVE_EXCLUSIVE)
-
-            val detail = rawProvider.trim().ifBlank { fallbackHint.orEmpty() }
-            if (detail.isNotBlank()) {
-                val metaStart = builder.length
-                builder.append(" · ").append(detail)
-                builder.setSpan(ForegroundColorSpan(metaTextColor), metaStart, builder.length, SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            if (!topologyModeTag.isNullOrBlank()) {
-                builder.append(' ')
-                val modeStart = builder.length
-                builder.append(topologyModeTag)
-                builder.setSpan(
-                    ForegroundColorSpan(topologyModeColor),
-                    modeStart,
-                    builder.length,
-                    SPAN_EXCLUSIVE_EXCLUSIVE,
-                )
-            }
-        }
-
-        val builder = SpannableStringBuilder()
-        if (entryIp != null) {
-            val unprobedLiteralHint = if (entryProviderRaw.isBlank() && exitIp == null) {
-                ctx.getString(R.string.card_ip_tap_isp_hint)
-            } else {
-                null
-            }
-            appendTelemetryRow(
-                builder = builder,
-                badgeText = ctx.getString(R.string.card_entry_badge),
-                badgeColor = entryBadgeColor,
-                rawIp = entryIp,
-                rawProvider = entryProviderRaw,
-                fallbackHint = unprobedLiteralHint,
-            )
-        }
-        if (exitIp != null) {
-            val isDirectTopology = entryIp != null && IpInfoStore.sameIp(entryIp, exitIp)
-            val modeTag = when {
-                entryIp == null -> null
-                isDirectTopology -> ctx.getString(R.string.topology_mode_direct)
-                else -> ctx.getString(R.string.topology_mode_relay)
-            }
-            val modeColor = if (isDirectTopology) exitBadgeColor else relayTagColor
-            appendTelemetryRow(
-                builder = builder,
-                badgeText = ctx.getString(R.string.card_exit_badge),
-                badgeColor = exitBadgeColor,
-                rawIp = exitIp,
-                rawProvider = exitProviderRaw,
-                fallbackHint = null,
-                topologyModeTag = modeTag,
-                topologyModeColor = modeColor,
-            )
-        }
-        builder.takeIf { it.isNotEmpty() }
-    }
-
-    private fun sameProbeProfile(a: ProxyEntity, b: ProxyEntity): Boolean =
-        a.id == b.id && a.groupId == b.groupId && a.type == b.type && a.requireBean() == b.requireBean()
-
-    private fun sameProbeGroup(a: ProxyGroup, b: ProxyGroup): Boolean =
-        a.id == b.id && a.frontProxy == b.frontProxy && a.landingProxy == b.landingProxy &&
-            a.effectiveNodeDnsList() == b.effectiveNodeDnsList()
-
-    // Probe completion only updates caches and rebinds; it never changes hideTopologyInformation.
-
-    private fun applyTopologyOutcomeOnMain(id: Long, outcome: IpCardProbeOutcome?) {
-        if (!::adapter.isInitialized) return
-        adapter.groupFragments.values.forEach { fragment ->
-            if (outcome != null) {
-                fragment.adapter?.updateTopologyResult(
-                    profileId = id,
-                    entryIp = outcome.entryIp,
-                    entryProvider = outcome.entryProvider,
-                    exitIp = outcome.exitIp,
-                    exitProvider = outcome.exitProvider,
-                    updatedAt = outcome.updatedAt,
-                )
-            } else {
-                val idx = fragment.adapter?.configurationIdList?.indexOf(id) ?: -1
-                if (idx >= 0) fragment.adapter?.notifyItemChanged(idx)
-            }
-        }
-    }
-
-    private fun hasTestedTopologyCache(entity: ProxyEntity): Boolean = TopologyDisplayPolicy.hasTestedCache(
-        entity.ipInfoUpdatedAt,
-        supportsCardEntry(entity) && IpInfoStore.isUsableEntryIp(entity.entryIp),
-        entity.entryProvider,
-        IpInfoStore.isUsableEntryIp(entity.exitIp),
-    )
-
-    /** Explicit inspection of a tested cache is local-only, even while inline details are hidden. */
-    private fun confirmNodeIpInfo(id: Long) {
-        if (!isResumed || ipInfoDialog?.isShowing == true) return
-        viewLifecycleOwner.lifecycleScope.launch {
-            val cached = withContext(Dispatchers.IO) { SagerDatabase.proxyDao.getById(id) } ?: return@launch
-            if (!isResumed || ipInfoDialog?.isShowing == true) return@launch
-            if (!hasTestedTopologyCache(cached)) {
-                confirmNodeIpProbe(id)
-                return@launch
-            }
-            ipInfoDialog = MaterialAlertDialogBuilder(requireContext())
-                .setTitle(R.string.compact_card_topology)
-                .setMessage(formatIpInfoSpannable(requireContext(), cached, hide = false))
-                .setPositiveButton(android.R.string.ok, null)
-                .setNeutralButton(R.string.compact_topology_retest) { _, _ ->
-                    ipInfoDialog = null
-                    confirmNodeIpProbe(id)
-                }
-                .show()
-        }
-    }
-
-    private fun confirmNodeIpProbe(id: Long) {
-        if (!isResumed || ipInfoDialog?.isShowing == true) return
-        if (ipInfoJob?.isActive == true) {
-            snackbar(R.string.card_ip_probe_busy).show()
-            return
-        }
-        if (DataStore.ipProbeConsentGranted) {
-            requestNodeIpInfo(id, isSilent = false)
-            return
-        }
-        ipInfoDialog = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.card_ip_probe)
-            .setMessage(R.string.card_ip_probe_disclosure)
-            .setPositiveButton(R.string.card_ip_probe) { _, _ ->
-                DataStore.ipProbeConsentGranted = true
-                requestNodeIpInfo(id, isSilent = false)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /**
-     * Automatically refreshes Entry/Exit IP & ISP for the currently connected proxy node when
-     * the user has already granted one-time probe consent and the node lacks cached telemetry.
-     */
-    fun onActiveNodeConnectedRefreshIp() {
-        if (select || !isAdded || !DataStore.ipProbeConsentGranted) return
-        val selectedId = DataStore.selectedProxy
-        if (selectedId <= 0L || ipInfoJob?.isActive == true || DataStore.runningTest) return
-        runOnDefaultDispatcher {
-            val entity = SagerDatabase.proxyDao.getById(selectedId) ?: return@runOnDefaultDispatcher
-            val isMissingTelemetry = entity.exitIp.isBlank() ||
-                (supportsCardEntry(entity) && entity.entryProvider.isBlank())
-            if (!isMissingTelemetry || !supportsCardIpProbe(entity)) return@runOnDefaultDispatcher
-            onMainDispatcher {
-                if (isAdded && ipInfoJob?.isActive != true && !DataStore.runningTest) {
-                    requestNodeIpInfo(selectedId, isSilent = true)
-                }
-            }
-        }
-    }
-
-    private fun requestNodeIpInfo(id: Long, isSilent: Boolean = false) {
-        if (view == null || ipInfoJob?.isActive == true) return
-        if (DataStore.runningTest) {
-            if (!isSilent && isResumed) {
-                showForceTestDialog {
-                    cancelAllTests(releaseToken = true)
-                    requestNodeIpInfo(id, isSilent = false)
-                }
-            }
-            return
-        }
-        probingProxyId = id
-        applyTopologyOutcomeOnMain(id, null)
-
-        if (!isSilent && isResumed) snackbar(R.string.card_ip_probe_started).show()
-        ipInfoJob = viewLifecycleOwner.lifecycleScope.launch {
-            var outcome: IpCardProbeOutcome? = null
-            try {
-                outcome = withContext(Dispatchers.IO) {
-                    probeAndPersistNodeIpInfo(id)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Logs.w(e)
-            } finally {
-                probingProxyId = null
-                withContext(Dispatchers.Main.immediate + NonCancellable) {
-                    applyTopologyOutcomeOnMain(id, outcome)
-
-                }
-                withContext(NonCancellable + Dispatchers.IO) {
-                    ProfileManager.postUpdate(id, true)
-                }
-            }
-            if (!isSilent && isResumed) {
-                snackbar(
-                    getString(
-                        when {
-                            outcome == null -> R.string.card_ip_probe_failed
-                            !outcome.hasVerifiedExit -> R.string.card_ip_probe_entry_only
-                            else -> R.string.card_ip_probe_complete
-                        }
-                    )
-                ).show()
-            }
-        }
-    }
-
-    private data class IpCardProbeOutcome(
-        val entryIp: String,
-        val entryProvider: String,
-        val exitIp: String,
-        val exitProvider: String,
-        val updatedAt: Long,
-    ) {
-        val hasEntry: Boolean get() = entryIp.isNotBlank()
-        val hasVerifiedExit: Boolean get() = exitIp.isNotBlank()
-    }
-
-    /**
-     * Resolves a node's Entry IP + ISP and verified Exit IP + ISP inside a single isolated
-     * `BoxInstance` lifecycle, then atomically persists both to Room SQLite.
-     *
-     * WHY: Running DNS lookup, exit verification (`probeExitViaBox`), and entry ASN lookup
-     * (`ownerViaBox`) over the same in-memory `BoxInstance` supports every sing-box DNS transport
-     * (`https`, `h3`, `tls`, `quic`, `udp`), supports WireGuard endpoints and proxy chains, and
-     * bypasses carrier censorship against GeoIP endpoints even when the main VPN service is stopped.
-     */
-    private suspend fun probeAndPersistNodeIpInfo(id: Long): IpCardProbeOutcome? {
-        val dao = SagerDatabase.proxyDao
-        val profile = dao.getById(id) ?: return null
-        val group = SagerDatabase.groupDao.getById(profile.groupId) ?: return null
-        if (!supportsCardIpProbe(profile)) return null
-
-        val canReadEntry = supportsCardEntry(profile)
-        val canTestExit = supportsCardExit(profile)
-        val host = if (canReadEntry) profile.requireBean().serverAddress.orEmpty().trim() else ""
-        val resolvers = group.effectiveNodeDnsList()
-
-        val generated = if (canTestExit) {
-            runCatching { io.nekohasekai.sagernet.fmt.buildConfig(profile, forTest = true) }
-                .onFailure { Logs.w(it) }
-                .getOrNull()
-        } else {
-            null
-        }
-        val canStartBox = generated != null && generated.externalIndex.none { it.chain.isNotEmpty() }
-
-        var resolvedEntry: String? = null
-        var entryOwnerLabel = ""
-        var exitOwner: io.nekohasekai.sagernet.ipinfo.IpOwner? = null
-
-        val box = if (canStartBox) {
-            runCatching {
-                libcore.Libcore.newTestSingBoxInstance(
-                    generated!!.config,
-                    moe.matsuri.nb4a.net.LocalResolverImpl,
-                )
-            }.onFailure { Logs.w(it) }.getOrNull()
-        } else {
-            null
-        }
-
-        try {
-            val isBoxStarted = if (box != null) {
-                runCatching { box.start(); true }.onFailure { Logs.w(it) }.getOrDefault(false)
-            } else {
-                false
-            }
-            val activeBox = if (isBoxStarted) box else null
-
-            if (canReadEntry && host.isNotEmpty()) {
-                resolvedEntry = resolveNodeEntryIp(host, group.id, resolvers, activeBox)
-            }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-
-            if (activeBox != null) {
-                exitOwner = IpInfoStore.probeExitViaBox(activeBox, EXIT_PROBE_TIMEOUT_MS)
-            }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-
-            if (resolvedEntry != null) {
-                entryOwnerLabel = if (exitOwner != null &&
-                    IpInfoStore.sameIp(resolvedEntry, exitOwner.ip) &&
-                    exitOwner.label().isNotBlank()
-                ) {
-                    exitOwner.label()
-                } else {
-                    // WHY: Only reuse activeBox for entry GeoIP if exitOwner succeeded; if the node
-                    // itself timed out, pass null so ownerViaBox falls back immediately without
-                    // waiting for dead-tunnel timeouts.
-                    IpInfoStore.ownerViaBox(
-                        box = if (exitOwner != null) activeBox else null,
-                        ip = resolvedEntry,
-                        timeoutMs = OWNER_PROBE_TIMEOUT_MS,
-                    )?.label().orEmpty()
-                }
-            }
-        } finally {
-            runCatching { box?.close() }
-        }
-
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        val hideInLogs = DataStore.hideNodeAddress
-        if (exitOwner == null && (resolvedEntry == null || entryOwnerLabel.isBlank())) {
-            runCatching {
-                val safeTitle = if (hideInLogs) "#$id" else profile.displayName()
-                libcore.Libcore.nekoLogPrintln("WARN [topology] $safeTitle: no entry or exit resolved")
-            }
-            return null
-        }
-
-        val now = System.currentTimeMillis()
-        val persisted = SagerDatabase.instance.runInTransaction<IpCardProbeOutcome?> {
-            val current = dao.getById(id) ?: return@runInTransaction null
-            val currentGroup = SagerDatabase.groupDao.getById(current.groupId) ?: return@runInTransaction null
-            if (!sameProbeProfile(profile, current) || !sameProbeGroup(group, currentGroup)) {
-                return@runInTransaction null
-            }
-
-            val finalEntryIp = resolvedEntry ?: current.entryIp
-            val finalEntryProvider = when {
-                entryOwnerLabel.isNotBlank() -> entryOwnerLabel
-                resolvedEntry != null && IpInfoStore.sameIp(current.entryIp, resolvedEntry) -> current.entryProvider
-                resolvedEntry == null -> current.entryProvider
-                else -> ""
-            }
-            val finalExitIp = exitOwner?.ip.orEmpty()
-            val finalExitProvider = exitOwner?.label().orEmpty()
-
-            dao.updateIpInfo(
-                proxyId = id,
-                entryIp = finalEntryIp,
-                entryProvider = finalEntryProvider,
-                exitIp = finalExitIp,
-                exitProvider = finalExitProvider,
-                updatedAt = now,
-            )
-            IpCardProbeOutcome(
-                entryIp = finalEntryIp,
-                entryProvider = finalEntryProvider,
-                exitIp = finalExitIp,
-                exitProvider = finalExitProvider,
-                updatedAt = now,
-            )
-        }
-        if (persisted != null) {
-            runCatching {
-                val safeTitle = if (hideInLogs) "#$id" else profile.displayName()
-                val inIp = AddressRedactor.maskIp(persisted.entryIp, hideInLogs).ifBlank { "-" }
-                val outIp = AddressRedactor.maskIp(persisted.exitIp, hideInLogs).ifBlank { "-" }
-                libcore.Libcore.nekoLogPrintln(
-                    "INFO [topology] $safeTitle: IN=$inIp (${persisted.entryProvider.ifBlank { "-" }}) -> OUT=$outIp (${persisted.exitProvider.ifBlank { "-" }})"
-                )
-            }
-        }
-        return persisted
-    }
-
-    private suspend fun resolveNodeEntryIp(
-        host: String,
-        groupId: Long,
-        resolvers: List<String>,
-        activeBox: libcore.BoxInstance?,
-    ): String? {
-        if (IpInfoStore.isIpLiteral(host)) {
-            return IpInfoStore.resolveEntry(host, emptyList())
-        }
-        if (activeBox != null) {
-            val transportTag = if (resolvers.isNotEmpty()) "dns-group-$groupId" else "dns-direct"
-            val viaBox = withContext(Dispatchers.IO) {
-                runCatching {
-                    activeBox.lookupDomainWithTag(host, transportTag, DNS_PROBE_TIMEOUT_MS)
-                }.getOrNull()
-            }?.takeIf(IpInfoStore::isUsableEntryIp)
-            if (viaBox != null) return viaBox
-        }
-        return IpInfoStore.resolveEntry(host, resolvers)
-    }
-
-    private fun confirmGroupIpInfo() {
-        if (!isAdded) return
-        if (DataStore.ipProbeConsentGranted) {
-            probeGroupIpInfo(force = false)
-            return
-        }
-        MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.action_probe_group_ip_info)
-            .setMessage(R.string.card_ip_probe_disclosure)
-            .setPositiveButton(R.string.card_ip_probe) { _, _ ->
-                DataStore.ipProbeConsentGranted = true
-                probeGroupIpInfo(force = false)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    /**
-     * Batch-probes node topology (Entry/Exit IP, ASN/ISP, and Relay/Direct mode) across all
-     * supported nodes in the active group with bounded concurrency ([GROUP_IP_PROBE_CONCURRENCY]),
-     * live in-memory card updates, and minimize/cancel controls unified under [ActiveTestHandle].
-     */
-    fun probeGroupIpInfo(force: Boolean = false) {
-        if (!isAdded) return
-        val testToken = acquireOrPromptTestToken(force) {
-            probeGroupIpInfo(force = true)
-        }
-        if (testToken == 0) return
-
-        val group = DataStore.currentGroup()
-        val titleText = "${group.displayName()} · ${getString(R.string.card_ip_probe_short)}"
-        val binding = LayoutProgressListBinding.inflate(layoutInflater)
-        binding.progressCircular.isGone = true
-        binding.progressLinear.isVisible = true
-        binding.progressLinear.max = 1
-        binding.progressLinear.setProgressCompat(0, false)
-
-        val dialog = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(titleText)
-            .setView(binding.root)
-            .setPositiveButton(R.string.minimize, null)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setCancelable(false)
-            .show()
-
-        val workerJobs = java.util.Collections.synchronizedList(mutableListOf<Job>())
-        var coordinatorJob: Job? = null
-        val handle = ActiveTestHandle(token = testToken, dialog = dialog) {
-            coordinatorJob?.cancel()
-            synchronized(workerJobs) { workerJobs.toList() }.forEach { it.cancel() }
-        }
-        activeTestHandle = handle
-
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (!DataStore.isTestTokenActive(testToken)) return@setOnClickListener
-            handle.isHidden = true
-            handle.notification = ConnectionTestNotification(dialog.context, titleText)
-            dialog.hide()
-        }
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-            handle.cancel(dismissDialog = true)
-        }
-
-        coordinatorJob = runOnDefaultDispatcher {
-            var totalCount = 0
-            val successCount = AtomicInteger(0)
-            var wasCompletedNormally = false
-            try {
-                val targets = SagerDatabase.proxyDao.getByGroup(group.id).filter(::supportsCardIpProbe)
-                if (targets.isEmpty()) return@runOnDefaultDispatcher
-                totalCount = targets.size
-                val completedCount = AtomicInteger(0)
-                val queue = ConcurrentLinkedQueue(targets)
-
-                onMainDispatcher {
-                    if (!DataStore.isTestTokenActive(testToken)) return@onMainDispatcher
-                    binding.progressLinear.max = totalCount
-                    binding.progressLinear.setProgressCompat(0, false)
-                    binding.progress.text = "0 / $totalCount"
-                }
-
-                val workerCount = minOf(GROUP_IP_PROBE_CONCURRENCY, totalCount)
-                repeat(workerCount) {
-                    workerJobs.add(launch(Dispatchers.IO) {
-                        while (isActive && DataStore.isTestTokenActive(testToken)) {
-                            val item = queue.poll() ?: break
-                            val safeItemName = AddressRedactor.beanTitle(
-                                item.requireBean(),
-                                DataStore.hideNodeAddress,
-                            )
-                            onMainDispatcher {
-                                if (!handle.isHidden && isAdded && DataStore.isTestTokenActive(testToken)) {
-                                    binding.nowTesting.text = getString(
-                                        R.string.group_ip_probe_testing,
-                                        safeItemName,
-                                    )
-                                }
-                            }
-                            val outcome = runCatching { probeAndPersistNodeIpInfo(item.id) }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-                                .getOrNull()
-                            if (outcome != null) {
-                                successCount.incrementAndGet()
-                            }
-                            if (!isActive || !DataStore.isTestTokenActive(testToken)) break
-                            val done = completedCount.incrementAndGet()
-                            val notifName = AddressRedactor.beanTitle(
-                                item.requireBean(),
-                                DataStore.hideNodeAddress,
-                            )
-                            onMainDispatcher {
-                                if (!isAdded || !DataStore.isTestTokenActive(testToken)) return@onMainDispatcher
-                                if (outcome != null) {
-                                    applyTopologyOutcomeOnMain(item.id, outcome)
-                                }
-                                handle.notification?.updateNotification(done, totalCount, done >= totalCount, notifName)
-                                if (!handle.isHidden) {
-                                    binding.progress.text = "$done / $totalCount"
-                                    binding.progressLinear.setProgressCompat(done, true)
-                                }
-                                if (item.id == DataStore.selectedProxy) {
-
-                                }
-                            }
-                        }
-                    })
-                }
-                synchronized(workerJobs) { workerJobs.toList() }.joinAll()
-                wasCompletedNormally = DataStore.isTestTokenActive(testToken)
-            } finally {
-                withContext(Dispatchers.Main.immediate + NonCancellable) {
-                    if (dialog.isShowing) {
-                        runCatching { dialog.dismiss() }
-                    }
-                    handle.notification?.updateNotification(0, 0, true)
-                    handle.notification = null
-                    handle.dialog = null
-                    handle.isHidden = false
-                    if (activeTestHandle === handle) {
-                        activeTestHandle = null
-                    }
-
-                    if (wasCompletedNormally && isResumed && totalCount > 0) {
-                        snackbar(getString(R.string.group_topology_complete, successCount.get(), totalCount)).show()
-                    }
-                }
-                DataStore.releaseTestToken(testToken)
-            }
-        }
-    }
-
-    /**
-     * Cancels whichever group latency or topology test is currently
-     * tracked by [activeTestHandle], dismisses its dialog, and clears its notification.
-     *
-     * @param releaseToken When `true`, also invalidates and releases [DataStore]'s test token.
-     * Pass `false` when immediately claiming a replacement token via [DataStore.forceTestToken].
-     */
-    private fun cancelAllTests(releaseToken: Boolean = true) {
+    private fun cancelAllTests() {
         val previous = activeTestHandle
         activeTestHandle = null
         previous?.cancel(dismissDialog = true)
-        if (releaseToken) {
-            // Invalidate any stale token (even if a cancelled run stalled before finally) and release.
-            DataStore.releaseTestToken(DataStore.forceTestToken())
-        }
-    }
-
-    /**
-     * Acquires an exclusive test token or prompts the user to force-replace a running test.
-     *
-     * When [force] is `true`, cancels the previous active test and atomically swaps to a new
-     * token without momentarily releasing the slot to `0`.
-     */
-    private fun acquireOrPromptTestToken(force: Boolean, onForceConfirm: () -> Unit): Int {
-        if (force) {
-            cancelAllTests(releaseToken = false)
-            return DataStore.forceTestToken()
-        }
-        val token = DataStore.acquireTestToken()
-        if (token == 0) {
-            showForceTestDialog(onForceConfirm)
-        }
-        return token
+        // Invalidate any stale token (even if a cancelled run stalled before finally) and release.
+        DataStore.releaseTestToken(DataStore.forceTestToken())
     }
 
     /**
@@ -2419,6 +1742,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         groupList = newGroupList
                         notifyDataSetChanged()
                         if (set && groupList.isNotEmpty()) groupPager.setCurrentItem(selectedGroupIndex.coerceIn(0, groupList.lastIndex), false)
+                        if (!select) topBar.updateGroupName(groupList.getOrNull(groupPager.currentItem))
                         val hideTab = groupList.isEmpty()
                         tabLayout.isGone = hideTab
                         groupTabDivider?.isGone = hideTab
@@ -2478,6 +1802,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 notifyItemRemoved(index)
                 tabLayout.isGone = groupList.isEmpty()
                 groupTabDivider?.isGone = groupList.isEmpty()
+                if (!select) topBar.updateGroupName(groupList.getOrNull(groupPager.currentItem))
             }
         }
 
@@ -2487,7 +1812,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (index < 0) return@post
                 val orderChanged = groupList[index].userOrder != group.userOrder
                 groupList[index] = group
-                if (orderChanged) reload() else tabLayout.getTabAt(index)?.text = group.displayName()
+                if (orderChanged) reload() else {
+                    tabLayout.getTabAt(index)?.text = group.displayName()
+                    if (!select && groupPager.currentItem == index) topBar.updateGroupName(group)
+                }
             }
         }
 
@@ -2774,37 +2102,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             var configurationIdList: MutableList<Long> = mutableListOf()
             val configurationList = HashMap<Long, ProxyEntity>()
 
-            /**
-             * Updates cached topology fields in-place on the adapter's live [ProxyEntity]
-             * reference and triggers an immediate item rebind so concurrent traffic ticks
-             * (`cbTrafficUpdate`) never overwrite the card with stale topology state.
-             */
-            fun updateTopologyResult(
-                profileId: Long,
-                entryIp: String,
-                entryProvider: String,
-                exitIp: String,
-                exitProvider: String,
-                updatedAt: Long,
-            ) {
-                val profile = configurationList[profileId] ?: return
-                profile.entryIp = entryIp
-                profile.entryProvider = entryProvider
-                profile.exitIp = exitIp
-                profile.exitProvider = exitProvider
-                profile.ipInfoUpdatedAt = updatedAt
-                val index = configurationIdList.indexOf(profileId)
-                if (index >= 0) {
-                    val holder = layoutManager.findViewByPosition(index)
-                        ?.let { configurationListView.getChildViewHolder(it) } as? ConfigurationHolder
-                    if (holder != null && holder.entity.id == profileId) {
-                        holder.bind(profile)
-                    } else {
-                        notifyItemChanged(index)
-                    }
-                }
-            }
-
             private fun getItem(profileId: Long): ProxyEntity {
                 var profile = configurationList[profileId]
                 if (profile == null) {
@@ -3069,8 +2366,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             private val titleContainer: View = view.findViewById(R.id.title_text_container)
             val profileStatus: TextView = view.findViewById(R.id.profile_status)
             private val defaultStatusColors = profileStatus.textColors
-            val profileIpInfo: TextView = view.findViewById(R.id.profile_ip_info)
-            val profileIpProbe: TextView = view.findViewById(R.id.profile_ip_probe)
             val trafficText: TextView = view.findViewById(R.id.traffic_text)
             private val selectedIndicator: View = view.findViewById(R.id.selected_indicator)
             private val dualColumnMenu: ImageView = view.findViewById(R.id.double_column_menu)
@@ -3151,33 +2446,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val showAddress = pf.alwaysShowAddress && !DataStore.hideNodeAddress
                 profileAddress.text = if (showAddress) proxyEntity.displayAddress() else ""
                 addressRow.isVisible = showAddress
-
-                val canProbeIp = !select && pf.supportsCardIpProbe(proxyEntity)
-                val inlineTopology = TopologyDisplayPolicy.showInline(DataStore.hideTopologyInformation, isDualColumn)
-                val ipInfoText = pf.formatIpInfoSpannable(view.context, proxyEntity, hide = !inlineTopology)
-                profileIpInfo.text = ipInfoText ?: ""
-                profileIpInfo.isVisible = !ipInfoText.isNullOrBlank()
-                profileIpInfo.setOnClickListener(if (canProbeIp && profileIpInfo.isVisible) View.OnClickListener {
-                    pf.confirmNodeIpInfo(proxyEntity.id)
-                } else null)
-
-                profileIpProbe.isVisible = canProbeIp
-                val isProbingThis = pf.probingProxyId == proxyEntity.id
-                val tested = TopologyDisplayPolicy.testedButton(pf.hasTestedTopologyCache(proxyEntity), isProbingThis)
-                profileIpProbe.text = getString(
-                    if (isProbingThis) R.string.card_ip_probe_probing else R.string.compact_card_topology
-                )
-                profileIpProbe.setBackgroundResource(
-                    if (tested) R.drawable.bg_card_topology_tested else R.drawable.bg_card_action_pill
-                )
-                profileIpProbe.contentDescription = getString(
-                    if (tested) R.string.compact_topology_tested
-                    else if (isProbingThis) R.string.card_ip_probe_probing
-                    else R.string.compact_card_topology
-                )
-                profileIpProbe.setOnClickListener(if (canProbeIp) View.OnClickListener {
-                    pf.confirmNodeIpInfo(proxyEntity.id)
-                } else null)
 
                 profileStatus.text = ""
                 profileStatus.setTextColor(defaultStatusColors)

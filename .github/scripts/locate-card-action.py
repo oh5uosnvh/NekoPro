@@ -22,20 +22,20 @@ def bounds(node):
 
 def verify_layout(card, mode):
     views = {view_id(node): node for node in card.iter('node')}
-    probe, protocol, status = (views[id_] for id_ in ('profile_ip_probe', 'profile_type', 'profile_status'))
-    assert parents[probe] is parents[protocol] is parents[status], 'Expected a shared status row'
-    assert bounds(probe)[2] <= bounds(protocol)[0], 'Topology should be left of protocol'
+    protocol, status = (views[id_] for id_ in ('profile_type', 'profile_status'))
+    assert parents[protocol] is parents[status], 'Expected a shared status row'
+    assert bounds(protocol)[2] > bounds(protocol)[0], 'Expected space for the protocol label'
     assert bounds(protocol)[2] <= bounds(status)[0], 'Latency should be right of protocol'
     assert status.get('text') == '42ms', 'Expected the cached latency fixture'
-    assert not views.keys() & {'profile_speed_test', 'profile_speed_result', 'profile_action_row'}
+    assert not views.keys() & {'profile_ip_info', 'profile_ip_probe', 'profile_speed_test', 'profile_speed_result', 'profile_action_row'}
     if mode == 'single':
-        assert {'profile_ip_info', 'traffic_text', 'edit', 'share', 'remove'} <= views.keys()
+        assert {'traffic_text', 'edit', 'share', 'remove'} <= views.keys()
         assert 'double_column_menu' not in views
         assert parents[views['traffic_text']] is parents[views['title_text_container']], 'Traffic should occupy the title row'
     else:
         assert mode == 'dual'
         assert 'double_column_menu' in views
-        assert not views.keys() & {'profile_ip_info', 'traffic_text', 'edit', 'share', 'remove'}
+        assert not views.keys() & {'traffic_text', 'edit', 'share', 'remove'}
 
 for node in root.iter('node'):
     if normalized_text(node.get('text', '')) != normalized_text(sys.argv[1]):

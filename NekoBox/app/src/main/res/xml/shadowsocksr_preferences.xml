@@ -15,7 +15,9 @@
         app:title="@string/server_port"
         app:useSimpleSummaryProvider="true" />
 
-    <EditTextPreference
+    <moe.matsuri.nb4a.ui.SimpleMenuPreference
+        app:entries="@array/ssr_enc_method_value"
+        app:entryValues="@array/ssr_enc_method_value"
         app:key="method"
         app:title="@string/enc_method"
         app:useSimpleSummaryProvider="true" />
@@ -25,7 +27,9 @@
         app:title="@string/password"
         app:dialogLayout="@layout/layout_password_dialog" />
 
-    <EditTextPreference
+    <moe.matsuri.nb4a.ui.SimpleMenuPreference
+        app:entries="@array/ssr_protocol_value"
+        app:entryValues="@array/ssr_protocol_value"
         app:key="protocol"
         app:title="@string/protocol"
         app:useSimpleSummaryProvider="true" />
@@ -35,7 +39,9 @@
         app:title="@string/protocol_param"
         app:useSimpleSummaryProvider="true" />
 
-    <EditTextPreference
+    <moe.matsuri.nb4a.ui.SimpleMenuPreference
+        app:entries="@array/ssr_obfs_value"
+        app:entryValues="@array/ssr_obfs_value"
         app:key="obfs"
         app:title="@string/obfs"
         app:useSimpleSummaryProvider="true" />

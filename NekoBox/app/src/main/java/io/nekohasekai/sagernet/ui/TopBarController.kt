@@ -97,7 +97,7 @@ internal class TopBarController(
     // ---------------------------------------------------------------- 控件
 
     private var drawerView: View? = null
-    private var titleView: View? = null
+    private var titleView: TextView? = null
     private var jumpView: View? = null
     private var groupView: View? = null
     private var searchIcon: View? = null
@@ -115,13 +115,15 @@ internal class TopBarController(
 
     private var groupPopup: AnimatedPopupWindow? = null
     private var groupPickerSession: PickerSession? = null
+    private data class PickerViewport(val groupId: Long, val offset: Int)
+    private var pickerViewport: PickerViewport? = null
 
     /** ⊙ 点击循环进度：false=下次去选定节点分组，true=下次去第一个分组 */
     private val jumpSequence = SelectedJumpSequence()
     private var jumpGeneration = 0L
 
-    /** 长按判定时长：0.5s */
-    private val longPressMs = 500L
+    /** ⊙ 长按判定时长：0.25s */
+    private val longPressMs = 250L
 
     private val longPressRunnable = Runnable {
         val v = pressedView ?: return@Runnable
@@ -345,32 +347,30 @@ internal class TopBarController(
         container.addView(containerRow, 0)
     }
 
-    /**
-     * 七个控件按固定顺序铺开，相邻之间插等权重 Space。
-     *
-     * 每个图标左右内边距相同（ICON_PAD），Space 由剩余宽度平均分配（6 份，
-     * 彼此相等），所以：
-     *     可见间隔 = PAD + space + PAD   —— 任意相邻两项完全一致。
-     */
+    fun updateGroupName(group: ProxyGroup?) {
+        titleView?.apply {
+            text = group?.displayName() ?: "Neko"
+            contentDescription = text
+        }
+    }
+
+    /** Keep all actions visible, with the remaining width reserved for the group name. */
     private fun showPersistent() {
         val container = row ?: return
         container.removeAllViews()
-        order.forEachIndexed { index, v ->
+        order.forEach { v ->
             (v.parent as? ViewGroup)?.removeView(v)
             container.addView(
                 v,
-                LinearLayout.LayoutParams(
+                if (v === titleView) LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f,
+                ) else LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
-            if (index != order.size - 1) container.addView(spacer())
+            if (v === titleView) (v as TextView).gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
         }
-    }
-
-    /** 等权重占位：剩余宽度被它平均分掉 */
-    private fun spacer(): View = View(context).apply {
-        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
     }
 
     /**
@@ -606,7 +606,7 @@ internal class TopBarController(
         }
     }
 
-    /** ⊙ 长按（0.5s）：跳到末尾分组 */
+    /** ⊙ 长按（0.25s）：跳到末尾分组 */
     private fun onLongPress() {
         longPressFired = true
         jumpSequence.reset()
@@ -803,10 +803,10 @@ internal class TopBarController(
             groupPickerSession = this
             GroupManager.addListener(this)
             try {
-                // Seed the first layout before attaching the popup. Posting this scroll
-                // would render row zero for one frame before jumping to the selected ID.
-                val position = adapter.ids.indexOf(selectedItemGroupId())
-                if (position >= 0) layout.scrollToPositionWithOffset(position, 0)
+                pickerViewport?.let { saved ->
+                    val position = adapter.ids.indexOf(saved.groupId)
+                    if (position >= 0) layout.scrollToPositionWithOffset(position, saved.offset)
+                }
                 popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
                     popup.isAboveAnchor, anchor)
@@ -963,6 +963,12 @@ internal class TopBarController(
 
         fun close() {
             if (closed) return
+            val first = layout.findFirstVisibleItemPosition()
+            val firstId = adapter.ids.getOrNull(first)
+            val firstView = layout.findViewByPosition(first)
+            if (groupPickerSession === this && firstId != null && firstView != null) {
+                pickerViewport = PickerViewport(firstId, layout.getDecoratedTop(firstView) - list.paddingTop)
+            }
             closed = true
             GroupManager.removeListener(this)
             list.removeCallbacks(settleRefresh)

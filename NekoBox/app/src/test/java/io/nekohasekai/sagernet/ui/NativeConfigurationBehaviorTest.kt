@@ -78,22 +78,20 @@ class NativeConfigurationBehaviorTest {
         assertEquals(listOf("action_scan_qr_code", "action_import_clipboard", "action_import_file", "action_new_group", "action_manual_input"), children("action_add"))
         assertEquals(listOf("action_tcp_ping_all", "action_tcp_ping_failed", "action_tcp_ping_untested"), children("action_connection_tcp_ping"))
         assertEquals(listOf("action_url_test_all", "action_url_test_failed", "action_url_test_untested"), children("action_connection_url_test"))
-        assertEquals(0, items.getValue("action_probe_group_ip_info").getElementsByTagName("menu").length)
         assertEquals(listOf(
             "action_update_subscription", "action_clear_traffic_statistics", "action_remove_duplicate",
-            "action_connection_tcp_ping", "action_connection_url_test", "action_probe_group_ip_info",
+            "action_connection_tcp_ping", "action_connection_url_test",
             "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
-            "action_always_show_address", "action_hide_topology_information", "action_group_private_dns",
+            "action_always_show_address", "action_group_private_dns",
             "action_order",
         ), children("action_misc"))
-        for (key in listOf("action_always_show_address", "action_hide_topology_information")) {
-            assertEquals("true", items.getValue(key).getAttribute("android:checkable"))
-        }
+        assertEquals("true", items.getValue("action_always_show_address").getAttribute("android:checkable"))
         assertFalse(items.containsKey("action_route_mode"))
         assertFalse(items.containsKey("action_edit_subscription_config"))
         assertFalse(items.containsKey("action_toggle_privacy_mask"))
         assertFalse(items.containsKey("action_search_nodes"))
-        for (key in listOf("action_speed_topology", "action_speed_test_group", "action_speed_test_retry_failed",
+        for (key in listOf("action_probe_group_ip_info", "action_hide_topology_information",
+            "action_speed_topology", "action_speed_test_group", "action_speed_test_retry_failed",
             "action_order_by_download_speed", "action_order_by_upload_speed")) {
             assertFalse("Removed action $key", items.containsKey(key))
         }

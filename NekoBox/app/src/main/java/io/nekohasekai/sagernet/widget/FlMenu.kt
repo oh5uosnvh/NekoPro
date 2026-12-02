@@ -406,7 +406,6 @@ internal class FlMenuPopup(
                 text = item.title
                 setTextColor(color)
                 textSize = 15f
-                // Wrap only when the safe maximum is reached; never ellipsize Chinese labels.
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -470,7 +469,7 @@ internal class FlMenuPopup(
         val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val direction = if (rtl) -1f else 1f
         val screen = visibleFrame()
-        val width = startWidth // One stable width: wrapped submenu labels never reflow per frame.
+        val width = measureWidth(next, screen)
         val targetHeight = pageHeight(next, (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), screen)
         val startHeight = height
         val startX = lastX
@@ -482,7 +481,8 @@ internal class FlMenuPopup(
         // ScrollView reveals previously clipped bottom rows for a frame during back/forward.
         val innerWidth = (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
         val pad = surface.paddingTop + surface.paddingBottom
-        from.view.layoutParams = FrameLayout.LayoutParams(innerWidth, (startHeight - pad).coerceAtLeast(1))
+        val outgoingWidth = (startWidth - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
+        from.view.layoutParams = FrameLayout.LayoutParams(outgoingWidth, (startHeight - pad).coerceAtLeast(1))
         from.view.setBackgroundColor(surfaceColor)
         next.view.setBackgroundColor(surfaceColor)
         val params = FrameLayout.LayoutParams(innerWidth, (targetHeight - pad).coerceAtLeast(1))
@@ -503,7 +503,7 @@ internal class FlMenuPopup(
             addUpdateListener {
                 val f = it.animatedValue as Float
                 if (forward) next.view.translationX = direction * width * (1f - f)
-                else from.view.translationX = direction * width * f
+                else from.view.translationX = direction * startWidth * f
                 val h = (startHeight + (targetHeight - startHeight) * f).toInt()
                 val w = (startWidth + (width - startWidth) * f).toInt()
                 lastX = CompactMenuGeometry.x((startX + (targetX - startX) * f).toInt(),

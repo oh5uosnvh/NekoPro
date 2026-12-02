@@ -10,7 +10,27 @@ import moe.matsuri.nb4a.SingBoxOptions
 import moe.matsuri.nb4a.utils.listByLineOrComma
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
+/** Validate TLS combinations before saving, importing or emitting an outbound. */
+internal fun AnyTLSBean.validateTlsSettings(): List<String> {
+    val pins = parseAnyTLSCertificatePins(certificateSha256)
+    val hasPem = !certificates.isNullOrBlank()
+    val hasReality = !realityPubKey.isNullOrBlank()
+    require(pins.isEmpty() || !hasPem) {
+        "AnyTLS cannot combine custom PEM certificates with certificate SHA-256 pins"
+    }
+    require(hasReality || realityShortId.isNullOrBlank()) {
+        "AnyTLS Reality short ID requires a Reality public key"
+    }
+    if (hasReality) {
+        require(pins.isEmpty() && !hasPem && echConfig.isNullOrBlank() && allowInsecure != true) {
+            "AnyTLS Reality cannot be combined with certificate pins, custom PEM certificates, ECH, or Allow Insecure"
+        }
+    }
+    return pins
+}
+
 fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_AnyTLSOptions {
+    val pins = bean.validateTlsSettings()
     return SingBoxOptions.Outbound_AnyTLSOptions().apply {
         type = "anytls"
         server = bean.serverAddress
@@ -21,18 +41,17 @@ fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_An
             enabled = true
             server_name = bean.sni.blankAsNull()
             if (bean.allowInsecure == true) insecure = true
-            val parsedPins = parseAnyTLSCertificatePins(bean.certificateSha256)
-            val customPem = bean.certificates.blankAsNull()
-            // Fail fast before core start: sing-box rejects combining PEM CA certs with leaf SHA-256 pins.
-            require(parsedPins.isEmpty() || customPem == null) {
-                "AnyTLS cannot combine custom PEM certificates with certificate SHA-256 pins"
-            }
-            certificate_sha256 = parsedPins.takeIf { it.isNotEmpty() }
+            certificate_sha256 = pins.takeIf { it.isNotEmpty() }
             alpn = bean.alpn.blankAsNull()?.listByLineOrComma()
-            customPem?.let {
-                certificate = it
+            certificate = bean.certificates.blankAsNull()
+            bean.realityPubKey?.trim().blankAsNull()?.let { publicKey ->
+                reality = SingBoxOptions.OutboundRealityOptions().apply {
+                    enabled = true
+                    public_key = publicKey
+                    short_id = bean.realityShortId?.trim().blankAsNull()
+                }
             }
-            // Match pre26's default handshake for links without an explicit fingerprint.
+            // Retain the default handshake for links without an explicit fingerprint.
             utls = SingBoxOptions.OutboundUTLSOptions().apply {
                 enabled = true
                 fingerprint = bean.utlsFingerprint?.trim().blankAsNull() ?: "chrome"
@@ -63,6 +82,7 @@ fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_An
 }
 
 fun AnyTLSBean.toUri(): String {
+    validateTlsSettings()
     if (!canUseAnyTLSUri()) return toUniversalLink()
     val builder = linkBuilder()
         .host(serverAddress!!)
@@ -85,11 +105,19 @@ fun AnyTLSBean.toUri(): String {
     if (!utlsFingerprint.isNullOrBlank()) {
         builder.addQueryParameter("fp", utlsFingerprint!!)
     }
+    if (!realityPubKey.isNullOrBlank()) {
+        builder.addQueryParameter("pbk", realityPubKey!!)
+    }
+    if (!realityShortId.isNullOrBlank()) {
+        builder.addQueryParameter("sid", realityShortId!!)
+    }
     return builder.toLink("anytls")
 }
 
 internal fun AnyTLSBean.canUseAnyTLSUri(): Boolean = certificateSha256.isNullOrBlank() &&
-    certificates.isNullOrBlank() && echConfig.isNullOrBlank()
+    certificates.isNullOrBlank() && echConfig.isNullOrBlank() &&
+    idleSessionCheckInterval.isNullOrBlank() && idleSessionTimeout.isNullOrBlank() &&
+    (minIdleSession ?: 0) == 0 && clientMetadata.isNullOrBlank()
 
 private val ANYTLS_SCHEME_REGEX = Regex("^anytls://", RegexOption.IGNORE_CASE)
 
@@ -117,5 +145,8 @@ fun parseAnytls(url: String): AnyTLSBean {
         alpn = link.queryParameter("alpn") ?: ""
         allowInsecure = link.queryParameter("insecure")?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
         utlsFingerprint = link.queryParameter("fp")?.trim().orEmpty()
+        realityPubKey = link.queryParameter("pbk")?.trim().orEmpty()
+        realityShortId = link.queryParameter("sid")?.trim().orEmpty()
+        validateTlsSettings()
     }
 }

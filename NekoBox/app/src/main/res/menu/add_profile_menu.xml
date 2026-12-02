@@ -27,9 +27,9 @@
                     <item android:id="@+id/action_new_shadowtls" android:title="@string/action_shadowtls" />
                     <item android:id="@+id/action_new_ssh" android:title="@string/action_ssh" />
                     <item android:id="@+id/action_new_wg" android:title="@string/action_wireguard" />
+                    <item android:id="@+id/action_add_xhttp" android:title="XHTTP" />
                     <item android:id="@+id/action_new_config" android:title="@string/custom_config" />
                     <item android:id="@+id/action_new_chain" android:title="@string/proxy_chain" />
-                    <item android:id="@+id/action_add_xhttp" android:title="XHTTP" />
                 </menu>
             </item>
         </menu>
@@ -53,11 +53,9 @@
                     <item android:id="@+id/action_url_test_untested" android:title="@string/native_test_untested" />
                 </menu>
             </item>
-            <item android:id="@+id/action_probe_group_ip_info" android:title="@string/action_probe_group_ip_info" />
             <item android:id="@+id/action_connection_test_clear_results" android:title="@string/connection_test_clear_results" />
             <item android:id="@+id/action_connection_test_delete_unavailable" android:title="@string/connection_test_delete_unavailable" />
             <item android:id="@+id/action_always_show_address" android:title="@string/compact_always_show_address" android:checkable="true" />
-            <item android:id="@+id/action_hide_topology_information" android:title="@string/compact_hide_topology_information" android:checkable="true" />
             <item android:id="@+id/action_group_private_dns" android:title="@string/compact_doh_hosts" />
             <item android:id="@+id/action_order" android:title="@string/compact_sort_appearance">
                 <menu>

@@ -88,8 +88,8 @@ class CompactNavigationBehaviorTest {
         assertFalse(measurement.contains("collect("))
         assertFalse(fl.contains("LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)"))
         assertFalse(fl.contains("maxLines = 1"))
-        assertTrue(fl.contains("val width = startWidth"))
-        assertTrue(fl.contains("FrameLayout.LayoutParams(innerWidth, (startHeight - pad).coerceAtLeast(1))"))
+        assertTrue(fl.contains("val width = measureWidth(next, screen)"))
+        assertTrue(fl.contains("FrameLayout.LayoutParams(outgoingWidth, (startHeight - pad).coerceAtLeast(1))"))
         assertTrue(fl.contains("setWindowSize(w, h)"))
         assertTrue(code("ui/AppCompatPopupWindowHelper.kt").contains("FlMenu.showReserved"))
     }

@@ -172,34 +172,20 @@
                 android:paddingStart="12dp"
                 android:paddingEnd="8dp">
 
-                <TextView
-                    android:id="@+id/profile_ip_probe"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="5dp"
-                    android:background="@drawable/bg_card_action_pill"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:minHeight="28dp"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="6dp"
-                    android:singleLine="true"
-                    android:text="@string/compact_card_topology"
-                    android:textColor="?attr/colorPrimary"
-                    android:textSize="11sp"
-                    android:visibility="gone"
-                    tools:visibility="visible" />
-
-                <TextView
+                <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/profile_type"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
+                    android:gravity="center_vertical"
                     android:maxLines="1"
                     android:ellipsize="end"
                     android:textAppearance="?android:attr/textAppearanceSmall"
-                    android:textColor="?attr/colorPrimary" />
+                    android:textColor="?attr/colorPrimary"
+                    app:autoSizeTextType="uniform"
+                    app:autoSizeMinTextSize="10sp"
+                    app:autoSizeMaxTextSize="14sp"
+                    app:autoSizeStepGranularity="1sp" />
 
                 <TextView
                     android:id="@+id/profile_status"
@@ -214,28 +200,6 @@
                     android:textColor="?android:textColorSecondary" />
 
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/profile_ip_info"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:layout_marginEnd="12dp"
-                android:layout_marginBottom="8dp"
-                android:background="@drawable/bg_surge_ip_panel"
-                android:clickable="true"
-                android:focusable="true"
-                android:fontFeatureSettings="tnum"
-                android:lineSpacingExtra="3dp"
-                android:paddingStart="9dp"
-                android:paddingTop="6dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="6dp"
-                android:textColor="@color/surge_text_secondary"
-                android:textSize="11.5sp"
-                android:visibility="gone"
-                tools:text="入口 DNS 应答 1.2.3.4 🇨🇳 CN · AS4134\n实测出口 5.6.7.8 🇭🇰 HK · AS9269"
-                tools:visibility="visible" />
 
         </LinearLayout>
 

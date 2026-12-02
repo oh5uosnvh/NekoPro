@@ -133,18 +133,6 @@ class GroupSettingsActivity(
         rootKey: String?,
     ) {
         addPreferencesFromResource(R.xml.group_preferences)
-        preferenceScreen.addPreference(Preference(this@GroupSettingsActivity).apply {
-            setTitle(R.string.group_hosts_entry)
-            isPersistent = false
-            setOnPreferenceClickListener {
-                if (DataStore.editingId <= 0L) {
-                    Toast.makeText(this@GroupSettingsActivity, R.string.subscription_config_save_group_first, Toast.LENGTH_SHORT).show()
-                } else {
-                    PrivateDnsDialogHelper.showHostsManagerForGroup(this@GroupSettingsActivity, DataStore.editingId)
-                }
-                true
-            }
-        })
 
         frontProxyPreference = findPreference(Key.GROUP_FRONT_PROXY)!!
         frontProxyPreference.apply {

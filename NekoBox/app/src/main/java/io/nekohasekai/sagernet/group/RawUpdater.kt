@@ -22,6 +22,8 @@ import io.nekohasekai.sagernet.ktx.*
 import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import moe.matsuri.nb4a.proxy.anytls.readClashRealityOptions
+import moe.matsuri.nb4a.proxy.anytls.validateTlsSettings
 import io.nekohasekai.sagernet.fmt.shadowsocksr.parseClashShadowsocksR
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import moe.matsuri.nb4a.utils.Util
@@ -1033,6 +1035,16 @@ object RawUpdater : GroupUpdater() {
                                         "fingerprint" -> bean.certificateSha256 =
                                             moe.matsuri.nb4a.proxy.anytls.parseAnyTLSClashCertificatePin(rawVal)
 
+                                        "certificate" -> bean.certificates = rawVal.toString()
+                                        "reality-opts" -> bean.readClashRealityOptions(rawVal)
+                                        "idle-session-check-interval" -> bean.idleSessionCheckInterval =
+                                            moe.matsuri.nb4a.proxy.anytls.anyTLSClashSessionDuration(rawVal)
+                                        "idle-session-timeout" -> bean.idleSessionTimeout =
+                                            moe.matsuri.nb4a.proxy.anytls.anyTLSClashSessionDuration(rawVal)
+                                        "min-idle-session" -> bean.minIdleSession = requireNotNull(
+                                            rawVal.toString().toIntOrNull()?.takeIf { it >= 0 }
+                                        ) { "AnyTLS min-idle-session must be a non-negative integer" }
+                                        "client-metadata" -> bean.clientMetadata = rawVal.toString()
                                         "sni", "server-name" -> bean.sni = rawVal.toString()
                                         "skip-cert-verify", "insecure", "allow-insecure" -> verifyFlags.add(
                                             rawVal.toString().equals("true", ignoreCase = true) || rawVal.toString() == "1"
@@ -1054,6 +1066,7 @@ object RawUpdater : GroupUpdater() {
                                 if (bean.utlsFingerprint.isNullOrBlank() && globalClientFingerprint.isNotBlank()) {
                                     bean.utlsFingerprint = globalClientFingerprint
                                 }
+                                bean.validateTlsSettings()
                                 proxies.add(bean)
                             }
 
