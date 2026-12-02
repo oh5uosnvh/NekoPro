@@ -15,7 +15,6 @@ import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.ViewGroup.MarginLayoutParams
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -110,7 +109,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         binding = LayoutSubscriptionConfigBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         wordWrap = savedInstanceState?.getBoolean("word_wrap") ?: false
 
         setSupportActionBar(findViewById(R.id.toolbar))
