@@ -16,5 +16,5 @@ internal object GroupDnsTargetPolicy {
 
     fun hasHosts(hosts: String): Boolean = hosts.isNotBlank() && !EMPTY_HOSTS.matches(hosts.trim())
 
-    private val EMPTY_HOSTS = Regex("(?:hosts:\\s*)?\\{\\s*}")
+    private val EMPTY_HOSTS = Regex("(?:hosts:\\s*)?\\{\\s*\\}")
 }

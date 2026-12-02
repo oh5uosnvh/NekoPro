@@ -48,13 +48,13 @@ else:
   mkdir -p "$RUNNER_TEMP/native-ui-evidence"
   "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/failure.png" || true
   ui_dump > "$RUNNER_TEMP/native-ui-evidence/failure.xml" || true
-  "${adb_cmd[@]}" logcat -d -t 500 > "$RUNNER_TEMP/native-ui-evidence/logcat.txt" || true
+  "${adb_cmd[@]}" logcat -d -b all -t 8000 > "$RUNNER_TEMP/native-ui-evidence/logcat.txt" || true
   echo "Timed out waiting for $attr=$value" >&2
   return 1
 }
 
 "${adb_cmd[@]}" install -g "$old_apk"
-"${adb_cmd[@]}" shell am start -W -n "$activity" -a android.intent.action.VIEW -d "socks://192.0.2.1:1080#$marker"
+"${adb_cmd[@]}" shell am start -W -n "$activity" -a android.intent.action.VIEW -d "socks://fixture.example:1080#$marker"
 wait_for_view text 'Import profile' >/dev/null
 read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
@@ -194,14 +194,40 @@ ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_status
 ui_dump | python3 .github/scripts/locate-card-action.py 'Legacy-XHTTP-Smoke' profile_type >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/dual-column.png"
 printf 'Dual-column cards retain protocol and cached latency labels without topology controls.\n'
+"${adb_cmd[@]}" logcat -c
 open_overflow
-read -r x y <<< "$(wait_for_view text 'DoH and hosts')"
+position=$(wait_for_view text 'DoH and hosts')
+read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-read -r x y <<< "$(wait_for_view text 'hosts')"
+wait_for_view text 'Choose a group' >/dev/null
+wait_for_view text 'No groups have DoH or Hosts settings.' >/dev/null
+"${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-empty.png"
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
+python3 .github/scripts/seed-dns-smoke.py
+"${adb_cmd[@]}" shell am start -W -n "$activity"
+wait_for_view text "$marker" >/dev/null
+open_overflow
+position=$(wait_for_view text 'DoH and hosts')
+read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'Replace dial address with mapped target' >/dev/null
+wait_for_view text 'DoH and Hosts Manager' >/dev/null
+position=$(wait_for_view text 'Hosts')
+read -r x y <<< "$position"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+position=$(wait_for_view text 'Detect')
+read -r x y <<< "$position"
+"${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view text 'Hosts candidates' >/dev/null
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+assert any("fixture.example" in n.get("text", "") and n.get("checked") == "true"
+           for n in ET.parse(sys.stdin).iter("node")), "Imported Hosts mapping was not preselected"
+'
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text 'DoH and Hosts Manager' >/dev/null
 "${adb_cmd[@]}" shell dumpsys window windows > "$RUNNER_TEMP/native-ui-evidence/hosts-window.txt"
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-management.png"
 ui_dump > "$RUNNER_TEMP/native-ui-evidence/hosts-management.xml"
-printf 'Current-group hosts editor opened and screenshot evidence captured.\n'
+printf 'DoH/Hosts manager opened on Android and preselected the matching local Hosts candidate.\n'
 source .github/scripts/check-unified-ui.sh
