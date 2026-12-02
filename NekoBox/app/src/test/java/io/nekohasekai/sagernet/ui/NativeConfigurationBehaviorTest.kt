@@ -78,7 +78,7 @@ class NativeConfigurationBehaviorTest {
         assertEquals(listOf("action_url_test_all", "action_url_test_failed", "action_url_test_untested"), children("action_connection_url_test"))
         assertEquals(listOf(
             "action_update_subscription", "action_clear_traffic_statistics", "action_remove_duplicate",
-            "action_connection_tcp_ping", "action_connection_url_test",
+            "action_recover_deleted_nodes", "action_connection_tcp_ping", "action_connection_url_test",
             "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
             "action_always_show_address", "action_group_private_dns",
             "action_order",

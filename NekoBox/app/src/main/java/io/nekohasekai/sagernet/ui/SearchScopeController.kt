@@ -223,9 +223,8 @@ class SearchScopeController {
 
     private fun pill(ctx: android.content.Context): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(ctx, 14).toFloat()
-        setColor(0x22FFFFFF)
-        setStroke(dp(ctx, 1), 0x44FFFFFF)
+        cornerRadius = ctx.resources.getDimension(R.dimen.ui_unified_input_radius)
+        setColor(androidx.core.content.ContextCompat.getColor(ctx, R.color.pre26_inset_surface))
     }
 
     private fun themeColor(ctx: android.content.Context): Int {

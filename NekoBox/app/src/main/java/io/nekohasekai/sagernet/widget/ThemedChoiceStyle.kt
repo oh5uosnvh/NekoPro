@@ -12,10 +12,8 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import io.nekohasekai.sagernet.R
 
-/** The same theme-derived card treatment used by the ☴ group picker. No theme caches. */
+/** Theme-derived styling shared by preference choices and the group picker. */
 object ThemedChoiceStyle {
-    private const val FILL_ALPHA = 0.16f
-    /** 未选中项的中性灰底强度：取 textColorPrimary 的低透明度，日/夜间主题都自动适配。 */
     private const val NEUTRAL_FILL_ALPHA = 0.09f
 
     private fun color(context: Context, attr: Int): Int {
@@ -23,25 +21,16 @@ object ThemedChoiceStyle {
         return try { values.getColor(0, Color.GRAY) } finally { values.recycle() }
     }
 
-    fun itemCard(context: Context, selected: Boolean): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = context.resources.getDimension(R.dimen.choice_corner_radius)
-        if (!selected) {
-            // 未选中项：中性灰底、无描边 —— 主题色底、主题色框与粗体只属于选中项
-            // （见 bind()），像「代理 / 绕过 / 屏蔽」菜单里只有当前出站项被点亮。
-            val foreground = color(context, android.R.attr.textColorPrimary)
+    fun itemCard(context: Context, selected: Boolean): GradientDrawable {
+        val radius = context.resources.getDimension(R.dimen.choice_corner_radius)
+        if (selected) return SelectedMenuBackground.outline(context, radius)
+
+        val foreground = color(context, android.R.attr.textColorPrimary)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
             setColor(ColorUtils.setAlphaComponent(foreground, (Color.alpha(foreground) * NEUTRAL_FILL_ALPHA).toInt()))
-            return@apply
         }
-        val primary = color(context, R.attr.colorPrimary)
-        val selectedFill = ColorUtils.setAlphaComponent(primary, (Color.alpha(primary) * FILL_ALPHA).toInt())
-        // Keep the selected card construction in one helper so ChoiceMenuPopup, FlMenu,
-        // and the navigation popup cannot drift in stroke width or theme color.
-        setColor(selectedFill)
-        setStroke(
-            context.resources.getDimensionPixelSize(R.dimen.card_stroke_width_selected),
-            primary,
-        )
     }
 
     /** The label owns the card; the transparent row's insets keep every rounded edge visible. */

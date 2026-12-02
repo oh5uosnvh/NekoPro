@@ -99,6 +99,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         jump = null
         if (::undoManager.isInitialized) undoManager.dismiss()
         if (::groupAdapter.isInitialized) GroupManager.removeListener(groupAdapter)
+        if (::groupListView.isInitialized) groupListView.adapter = null
         super.onDestroyView()
     }
 
@@ -123,11 +124,14 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             jump?.prepare(preparedGroupId)
             jump?.start()
         }
+        if (preparedGroups == null) {
+            val adapter = groupAdapter
+            viewLifecycleOwner.lifecycleScope.launch { adapter.reload() }
+        }
         preparedGroups = null
         preparedGroupId = 0L
 
         undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
-        undoManager.restore(DeleteUndoScope.GROUPS)
 
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
@@ -187,6 +191,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 (activity as? MainActivity)?.launchNewGroup()
             }
 
+            R.id.action_recover_deleted_groups -> undoManager.offerLatest(DeleteUndoScope.GROUPS)
             R.id.action_update_all -> {
                 MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                     .setMessage(R.string.update_all_subscription)
@@ -290,14 +295,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val groupList = ArrayList<ProxyGroup>().apply { preparedGroups?.let(::addAll) }
 
         suspend fun reload() {
-            val groups = withContext(Dispatchers.IO) {
-                val all = SagerDatabase.groupDao.allGroups()
-                all.filterNot {
-                    it.ungrouped && all.size > 1 && SagerDatabase.proxyDao.countByGroup(it.id) == 0L
-                }
-            }
+            val groups = withContext(Dispatchers.IO) { loadVisibleGroups() }
             onMainDispatcher {
-                if (view == null || groupListView.adapter !== this) return@onMainDispatcher
+                if (view == null || groupListView.adapter !== this@GroupAdapter) return@onMainDispatcher
                 groupList.clear()
                 groupList.addAll(groups)
                 notifyDataSetChanged()
@@ -306,10 +306,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         init {
             setHasStableIds(true)
-
-            if (preparedGroups == null) {
-                viewLifecycleOwner.lifecycleScope.launch { reload() }
-            }
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): GroupHolder {

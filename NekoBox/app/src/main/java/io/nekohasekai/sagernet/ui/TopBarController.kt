@@ -792,12 +792,14 @@ internal class TopBarController(
                     if (position >= 0) layout.scrollToPositionWithOffset(position, saved.offset)
                 }
                 popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
+                popup.acquireChoiceBackdrop(anchor)
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
                     popup.isAboveAnchor, anchor)
                 // Reopening before a previous write's notification must not revive old order.
                 requestRefresh()
             } catch (e: Exception) {
                 Logs.w(e)
+                popup.cancelImmediately()
                 close()
                 groupPopup = null
                 groupPickerSession = null

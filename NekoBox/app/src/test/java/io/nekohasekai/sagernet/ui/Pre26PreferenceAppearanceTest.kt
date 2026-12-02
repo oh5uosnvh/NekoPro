@@ -80,6 +80,7 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("@color/pre26_card_canvas", appBar.getAttributeNS(android, "background"))
         val toolbar = appBar.elements("*").single { it.getAttributeNS(android, "id") == "@+id/toolbar" }
         assertEquals("@color/pre26_card_canvas", toolbar.getAttributeNS(android, "background"))
+        assertEquals(1, appBar.elements("*").size)
     }
 
     @Test fun appCompatAndMaterialDialogsShareTheCornerRadiusAndFill() {
@@ -100,15 +101,35 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("false", styles.getValue(material).item("elevationOverlayEnabled"))
         val fill = xml("drawable/pre26_dialog_background.xml").elements("solid").single()
         assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
-        val field = xml("layout/layout_password_dialog.xml")
-            .elements("com.google.android.material.textfield.TextInputLayout").single()
-        assertEquals("@color/pre26_card_surface", field.getAttributeNS(app, "boxBackgroundColor"))
+        val nestedField = xml("drawable/bg_pre26_inset_field.xml")
+        assertEquals("@color/pre26_inset_surface", nestedField.elements("solid").single().getAttributeNS(android, "color"))
+        assertEquals("@dimen/ui_unified_input_radius", nestedField.elements("corners").single().getAttributeNS(android, "radius"))
+        assertEquals("0dp", xml("layout/layout_profile.xml").getAttributeNS(app, "strokeWidth"))
     }
 
-    @Test fun listPopupsUseTheSwatchWithoutChangingThePickerDefault() {
+    @Test fun layoutCardsAndInsetFieldsAreBorderless() {
+        for (layout in File(main, "res/layout").listFiles().orEmpty().filter { it.extension == "xml" }) {
+            val root = xml("layout/${layout.name}")
+            val materialCard = "com.google.android.material.card.MaterialCardView"
+            val cards = root.elements(materialCard) + listOf(root).filter { it.tagName == materialCard }
+            for (card in cards) {
+                val stroke = card.getAttributeNS(app, "strokeWidth")
+                assertTrue("${layout.name}: $stroke", stroke.isEmpty() || stroke == "0dp")
+            }
+        }
+        val insetInput = styles().getValue("Widget.NekoPro.InsetInput")
+        assertEquals("0dp", insetInput.item("boxStrokeWidth"))
+        assertEquals("0dp", insetInput.item("boxStrokeWidthFocused"))
+        assertEquals("@color/pre26_inset_surface", insetInput.item("boxBackgroundColor"))
+    }
+
+    @Test fun listPopupsUseTheLowerLayerSwatchAndUnifiedRadius() {
         val styles = styles()
-        val fill = xml("drawable/bg_surge_popup_menu.xml").elements("solid").single()
-        assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
+        val background = xml("drawable/bg_surge_popup_menu.xml")
+        val fill = background.elements("solid").single()
+        assertEquals("@color/surge_canvas", fill.getAttributeNS(android, "color"))
+        assertEquals("@dimen/ui_unified_popup_radius",
+            background.elements("corners").single().getAttributeNS(android, "radius"))
         for (theme in listOf("Theme.SagerNet", "ThemeOverlay.NekoPro.PopupMenu")) {
             val style = styles.getValue(theme).item("listPopupWindowStyle").removePrefix("@style/")
             assertEquals("@drawable/bg_surge_popup_menu", styles.getValue(style).item("android:popupBackground"))
@@ -126,8 +147,8 @@ class Pre26PreferenceAppearanceTest {
         assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
         assertTrue(choice.contains("showAsDropDown(anchor, horizontalOffset("))
         assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
-        assertTrue(flMenu.contains("SelectedMenuBackground.fromSurface(context, stateSurface,"))
-        assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.pre26_card_surface)"))
+        assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.surge_canvas)"))
+        assertTrue(appearance.contains("getDimension(R.dimen.ui_unified_popup_radius)"))
         assertTrue(appearance.contains("background(context, surfaceColor(context))"))
         assertTrue(picker.contains("MenuAppearance.background(context)"))
     }

@@ -139,7 +139,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ProfileManager.addListener(ruleAdapter)
         ruleListView.adapter = ruleAdapter
         undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
-        undoManager.restore(DeleteUndoScope.ROUTES)
 
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
 
@@ -230,6 +229,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 menu.findItem(R.id.action_update_builtin_routes).isEnabled = !updatingBuiltinRules
                 toolbarPopup = FlMenu.show(anchor, menu, ::onMenuItemClick)
             }
+            R.id.action_recover_deleted_routes -> undoManager.offerLatest(DeleteUndoScope.ROUTES)
             R.id.action_new_route -> {
                 startActivity(Intent(context, RouteSettingsActivity::class.java))
             }

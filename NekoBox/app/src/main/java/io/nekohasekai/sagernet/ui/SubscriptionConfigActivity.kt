@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -685,7 +686,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 confirmFetchRemoteSubscriptionConfig(preferredUserAgents = chosen)
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showWithDialogBackdrop()
     }
 
     fun saveAndApplyEditedConfig() {

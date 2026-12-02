@@ -11,23 +11,16 @@
         android:layout_height="match_parent"
         android:background="@color/surge_canvas">
 
-        <LinearLayout
+        <androidx.coordinatorlayout.widget.CoordinatorLayout
+            android:id="@+id/fragment_holder"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical">
+            android:layout_height="match_parent" />
 
-            <androidx.coordinatorlayout.widget.CoordinatorLayout
-                android:id="@+id/fragment_holder"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <io.nekohasekai.sagernet.widget.VpnControlBar
-                android:id="@+id/vpn_control_bar"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-
-        </LinearLayout>
+        <io.nekohasekai.sagernet.widget.VpnControlBar
+            android:id="@+id/vpn_control_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal" />
 
     </androidx.coordinatorlayout.widget.CoordinatorLayout>
 

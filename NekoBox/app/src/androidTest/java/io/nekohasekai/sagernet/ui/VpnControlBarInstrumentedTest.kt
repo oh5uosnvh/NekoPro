@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.ui
 
 import android.content.res.Configuration
 import android.os.SystemClock
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -43,6 +44,11 @@ class VpnControlBarInstrumentedTest {
                 val value = row.getChildAt(1) as TextView
                 val unitLabel = row.getChildAt(2) as TextView
                 assertEquals(unit, unitLabel.text.toString())
+                val columnGap = (4 * bar.resources.displayMetrics.density).roundToInt()
+                assertEquals(columnGap, value.left - arrowDown.right)
+                assertEquals(columnGap, unitLabel.left - value.right)
+                assertEquals((row.parent as View).width, row.right)
+                if (width == 360) assertTrue("Rates should leave space beside the toggle", row.left > 0)
                 assertTrue("$width dp: ${value.text} ${unitLabel.text} must fit", listOf(value, unitLabel).all {
                     it.layout.lineCount == 1 && it.layout.getEllipsisCount(0) == 0 &&
                         it.paint.measureText(it.text.toString()) <= it.width + 1
@@ -59,6 +65,31 @@ class VpnControlBarInstrumentedTest {
                 layout(bar, width)
                 assertEquals("$ms ms", delay.text.toString())
                 assertEquals("$width dp: $ms ms must fit", 0, delay.layout.getEllipsisCount(0))
+            }
+        }
+    }
+
+    @Test fun panelOverlapsFullHeightFragmentHolder() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val root = LayoutInflater.from(activity).inflate(R.layout.layout_main, null) as ViewGroup
+                val holder = root.findViewById<View>(R.id.fragment_holder)
+                val bar = root.findViewById<VpnControlBar>(R.id.vpn_control_bar)
+                val panel = bar.findViewById<View>(R.id.vpn_bar_readouts)
+                val density = root.resources.displayMetrics.density
+                val width = (600 * density).roundToInt()
+                val height = (400 * density).roundToInt()
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, width, height)
+
+                assertEquals(height, holder.height)
+                assertEquals(holder.parent, bar.parent)
+                assertEquals(height, bar.bottom)
+                assertEquals((440 * density).roundToInt(), panel.width)
+                assertTrue(bar.width < width)
+                assertTrue(topOf(panel, root) < topOf(holder, root) + holder.height)
+                assertNull(bar.background)
             }
         }
     }

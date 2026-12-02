@@ -2,4 +2,8 @@
 <resources>
     <string name="durable_delete_unavailable">Could not remove the requested items. They may be in use.</string>
     <string name="undo_delete_unavailable">This removal could not be undone.</string>
+    <string name="undo_delete_empty">There are no recent deletions to undo.</string>
+    <string name="recently_deleted_nodes">Recently deleted configurations</string>
+    <string name="recently_deleted_groups">Recently deleted group items</string>
+    <string name="recently_deleted_routes">Recently deleted routes</string>
 </resources>

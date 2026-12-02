@@ -23,6 +23,8 @@
     <string name="vpn_bar_upload">Upload: %1$s</string>
     <string name="vpn_bar_direct_download">Direct download: %1$s</string>
     <string name="vpn_bar_direct_upload">Direct upload: %1$s</string>
+    <!-- 76dp panel with its 14dp bottom gap and 6dp clearance for the last card. -->
+    <dimen name="vpn_bar_scroll_clearance">96dp</dimen>
     <item type="id" name="vpn_bar_status" />
     <item type="id" name="vpn_bar_delay" />
     <item type="id" name="vpn_bar_down_arrow" />

@@ -3,44 +3,18 @@ package io.nekohasekai.sagernet.widget
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.ColorUtils
 import io.nekohasekai.sagernet.R
 
-/**
- * Builds the selected-item card used by every app-owned menu surface.
- *
- * The fill is supplied by the caller so each menu keeps its existing pressed/selected
- * palette, while the perimeter always follows the active theme's primary color.  Do not
- * cache the result: menus are recreated after a day/night or accent-theme change.
- */
+/** Selection keeps the popup surface visible inside the active theme's outline. */
 internal object SelectedMenuBackground {
-    private fun themeColor(context: Context, attr: Int, fallback: Int): Int {
-        val value = TypedValue()
-        return if (context.theme.resolveAttribute(attr, value, true)) {
-            if (value.resourceId != 0) ContextCompat.getColor(context, value.resourceId) else value.data
-        } else fallback
-    }
-
-    fun fromColor(context: Context, fillColor: Int, cornerRadius: Float): GradientDrawable =
-        GradientDrawable().apply {
+    fun outline(context: Context, cornerRadius: Float): GradientDrawable {
+        val attrs = context.obtainStyledAttributes(intArrayOf(R.attr.colorPrimary))
+        val primary = try { attrs.getColor(0, Color.TRANSPARENT) } finally { attrs.recycle() }
+        return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            setColor(fillColor)
+            setColor(Color.TRANSPARENT)
             this.cornerRadius = cornerRadius
-            setStroke(
-                context.resources.getDimensionPixelSize(R.dimen.card_stroke_width_selected),
-                themeColor(context, R.attr.colorPrimary, Color.TRANSPARENT),
-            )
+            setStroke(context.resources.getDimensionPixelSize(R.dimen.card_stroke_width_selected), primary)
         }
-
-    fun fromSurface(
-        context: Context,
-        surfaceColor: Int,
-        cornerRadius: Float,
-        fillFraction: Float = .10f,
-    ): GradientDrawable {
-        val primary = themeColor(context, R.attr.colorPrimary, Color.TRANSPARENT)
-        return fromColor(context, ColorUtils.blendARGB(surfaceColor, primary, fillFraction), cornerRadius)
     }
 }

@@ -188,19 +188,14 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                         val density = ctx.resources.displayMetrics.density
                         card.cardElevation = 0f
                         card.maxCardElevation = 0f
-                        card.radius = 14f * density
+                        card.radius = ctx.resources.getDimension(R.dimen.ui_unified_card_radius)
                         card.setCardBackgroundColor(
-                            androidx.core.content.ContextCompat.getColor(ctx, R.color.surge_surface)
+                            androidx.core.content.ContextCompat.getColor(ctx, R.color.pre26_card_surface)
                         )
                         (card.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.apply {
                             val horizontal = (12f * density).toInt()
                             marginStart = horizontal
                             marginEnd = horizontal
-                        }
-                        if (card is com.google.android.material.card.MaterialCardView) {
-                            card.strokeWidth = (1f * density).toInt().coerceAtLeast(1)
-                            card.strokeColor =
-                                androidx.core.content.ContextCompat.getColor(ctx, R.color.card_stroke)
                         }
                     }
 

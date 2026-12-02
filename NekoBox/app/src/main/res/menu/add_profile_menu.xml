@@ -39,6 +39,7 @@
             <item android:id="@+id/action_update_subscription" android:title="@string/update_current_subscription" />
             <item android:id="@+id/action_clear_traffic_statistics" android:title="@string/compact_clear_traffic" />
             <item android:id="@+id/action_remove_duplicate" android:title="@string/compact_remove_duplicates" />
+            <item android:id="@+id/action_recover_deleted_nodes" android:title="@string/recently_deleted_nodes" />
             <item android:id="@+id/action_connection_tcp_ping" android:title="@string/connection_test_tcp_ping">
                 <menu>
                     <item android:id="@+id/action_tcp_ping_all" android:title="@string/native_test_all" />

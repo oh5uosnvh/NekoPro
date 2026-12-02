@@ -16,13 +16,11 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.R
 
-/** A fixed outline with a cheap progress fill: swipe follows distance, click uses a crossfade. */
+/** Swipe follows distance; click uses a crossfade. */
 class GroupTabPill(context: Context) : AppCompatTextView(context) {
     private val surface = ProgressSurface(
-        ContextCompat.getColor(context, R.color.pre26_group_pill_surface),
+        ContextCompat.getColor(context, R.color.pre26_card_surface),
         color(R.attr.colorMaterial300),
-        ContextCompat.getColor(context, R.color.pre26_group_pill_outline),
-        resources.displayMetrics.density,
     )
     private var manualProgress = false
     private var ready = false
@@ -87,15 +85,14 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         val values = context.obtainStyledAttributes(intArrayOf(attr))
         return try { values.getColor(0, Color.BLACK) } finally { values.recycle() }
     }
-    internal class ProgressSurface(val low: Int, val selected: Int, val stroke: Int, val density: Float) : Drawable() {
+    internal class ProgressSurface(val low: Int, val selected: Int) : Drawable() {
         var progress = 0f
         var fromRight = false
         var crossFade = false
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
         override fun draw(canvas: Canvas) {
-            val edge = density / 2f
-            rect.set(bounds); rect.inset(edge, edge)
+            rect.set(bounds)
             val radius = rect.height() / 2f
             fill.style = Paint.Style.FILL; fill.alpha = 255; fill.color = low
             canvas.drawRoundRect(rect, radius, radius, fill)
@@ -112,8 +109,6 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
                     canvas.restoreToCount(save)
                 }
             }
-            fill.alpha = 255; fill.color = stroke; fill.style = Paint.Style.STROKE; fill.strokeWidth = density
-            canvas.drawRoundRect(rect, radius, radius, fill)
         }
         override fun setAlpha(alpha: Int) {}
         override fun setColorFilter(filter: android.graphics.ColorFilter?) {}

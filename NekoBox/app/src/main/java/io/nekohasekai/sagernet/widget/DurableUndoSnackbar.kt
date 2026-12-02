@@ -18,21 +18,18 @@ class DurableUndoSnackbar(private val host: ThemedActivity, private val owner: L
     private var snackbar: Snackbar? = null
     private var recovery: Job? = null
 
-    fun show(batch: DeleteUndoBatch, message: String? = null, onRestored: suspend () -> Unit = {}) {
+    fun show(batch: DeleteUndoBatch, message: String? = null) {
         recovery?.cancel()
-        display(batch, message, onRestored)
+        display(batch, message)
     }
 
-    private fun display(batch: DeleteUndoBatch, message: String?, onRestored: suspend () -> Unit) {
+    private fun display(batch: DeleteUndoBatch, message: String?) {
         snackbar?.dismiss()
         val label = message ?: host.resources.getQuantityString(R.plurals.removed, batch.count, batch.count)
         snackbar = host.snackbar(label).setDuration(Snackbar.LENGTH_LONG).setAction(R.string.undo) {
             owner.lifecycleScope.launch {
                 try {
-                    if (DurableDeleteManager.undo(batch.id)) {
-                        onRestored()
-                        restore(batch.scope, batch.groupId.takeIf { batch.scope == DeleteUndoScope.NODES }, onRestored)
-                    } else {
+                    if (!DurableDeleteManager.undo(batch.id)) {
                         host.snackbar(R.string.undo_delete_unavailable).show()
                     }
                 } catch (e: CancellationException) {
@@ -45,15 +42,19 @@ class DurableUndoSnackbar(private val host: ThemedActivity, private val owner: L
         }.also { it.show() }
     }
 
-    fun restore(scope: DeleteUndoScope, groupId: Long? = null, onRestored: suspend () -> Unit = {}) {
+    /** Called only from an explicit recovery menu action. */
+    fun offerLatest(scope: DeleteUndoScope) {
         recovery?.cancel()
         recovery = owner.lifecycleScope.launch {
             try {
-                DurableDeleteManager.latest(scope, groupId)?.let { display(it, null, onRestored) }
+                val batch = DurableDeleteManager.latest(scope)
+                if (batch != null) display(batch, null)
+                else host.snackbar(R.string.undo_delete_empty).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Logs.w(e)
+                host.snackbar(R.string.undo_delete_unavailable).show()
             }
         }
     }

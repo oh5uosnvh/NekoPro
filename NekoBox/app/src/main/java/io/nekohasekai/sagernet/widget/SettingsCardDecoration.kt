@@ -18,13 +18,11 @@ internal class SettingsCardStyle(context: Context) {
     val gap = context.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
     val contentPadding = context.resources.getDimensionPixelSize(R.dimen.settings_card_content_padding)
     val fill = ContextCompat.getColor(context, R.color.pre26_card_surface)
-    val stroke = ContextCompat.getColor(context, R.color.pre26_card_outline)
     val radius = context.resources.getDimension(R.dimen.ui_unified_card_radius)
-    val strokeWidth = context.resources.getDimensionPixelSize(R.dimen.card_stroke_width).toFloat()
 }
 
 /**
- * One fill/outline per attached section, never per row. Missing ends extend beyond the canvas
+ * One fill per attached section, never per row. Missing ends extend beyond the canvas
  * clip by a radius, so long partly scrolled cards cannot grow a false rounded cap at the viewport.
  * Both indexing and empty-category filtering happen in the adapter, not in onDraw().
  */
@@ -35,11 +33,6 @@ internal class SettingsCardDecoration(
     internal val style = SettingsCardStyle(context)
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = this@SettingsCardDecoration.style.fill
-    }
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = this@SettingsCardDecoration.style.stroke
-        this.style = Paint.Style.STROKE
-        strokeWidth = this@SettingsCardDecoration.style.strokeWidth
     }
     private val bounds = RectF()
     private val slots = android.util.SparseIntArray()
@@ -71,7 +64,7 @@ internal class SettingsCardDecoration(
         slots.clear()
         val clipTop = if (parent.clipToPadding) parent.paddingTop.toFloat() else 0f
         val clipBottom = (parent.height - if (parent.clipToPadding) parent.paddingBottom else 0).toFloat()
-        val extension = style.radius + style.strokeWidth + 1f
+        val extension = style.radius + 1f
         var used = 0
         // RecyclerView attaches visible rows (and a small layout cache). Stable grouping IDs
         // are constant-time lookups; no getItem/list-wide walk or per-frame path allocations.
@@ -88,7 +81,7 @@ internal class SettingsCardDecoration(
                 view.bottom + view.translationY + params.bottomMargin + style.contentPadding
             } else max(clipBottom, view.bottom + view.translationY) + extension
             // SparseIntArray is reused and handles transient out-of-order change-animation
-            // duplicates without a quadratic attached-group scan or drawing a stroke twice.
+            // duplicates without a quadratic attached-group scan or drawing a surface twice.
             var slot = slots.get(section, -1)
             if (slot < 0) {
                 slot = used++
@@ -109,12 +102,6 @@ internal class SettingsCardDecoration(
             if (bottoms[i] <= clipTop || tops[i] >= clipBottom || right <= left) continue
             bounds.set(left, tops[i], right, bottoms[i])
             canvas.drawRoundRect(bounds, style.radius, style.radius, fill)
-            if (style.strokeWidth > 0f) {
-                val halfStroke = style.strokeWidth / 2f
-                bounds.inset(halfStroke, halfStroke)
-                val radius = max(0f, style.radius - halfStroke)
-                canvas.drawRoundRect(bounds, radius, radius, stroke)
-            }
         }
         canvas.restoreToCount(saved)
     }

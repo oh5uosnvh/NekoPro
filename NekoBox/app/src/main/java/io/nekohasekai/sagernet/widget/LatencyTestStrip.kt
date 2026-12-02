@@ -34,14 +34,12 @@ class LatencyTestStrip @JvmOverloads constructor(
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val spinnerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val surfacePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bounds = RectF()
     private var typeface: Typeface = Typeface.DEFAULT
     private var sizePx = 15f * resources.displayMetrics.scaledDensity
     private var barHeight = defaultHeight(density)
     private var surfaceColor = ContextCompat.getColor(context, R.color.pre26_latency_strip_surface)
     private var foregroundColor = Color.BLACK
-    private var stroke = Color.BLACK
     private var accent = resolve(R.attr.colorPrimary, Color.DKGRAY)
     private var green = ContextCompat.getColor(context, R.color.material_green_500)
     private var red = ContextCompat.getColor(context, R.color.material_red_500)
@@ -79,8 +77,6 @@ class LatencyTestStrip @JvmOverloads constructor(
         isClickable = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         surfacePaint.style = Paint.Style.FILL
-        borderPaint.style = Paint.Style.STROKE
-        borderPaint.strokeWidth = max(1f, density)
         refreshTheme()
     }
 
@@ -280,7 +276,6 @@ class LatencyTestStrip @JvmOverloads constructor(
             State.RUNNING -> {
                 drawSurface(canvas, w, h)
                 drawRunning(canvas, w, h)
-                drawBorder(canvas, w, h)
             }
             State.RESULT, State.EMPTY -> {
                 // Keep the running snapshot underneath: the result is an opaque
@@ -297,7 +292,6 @@ class LatencyTestStrip @JvmOverloads constructor(
                 // visible frame/text desynchronization during completion.
                 drawSurface(canvas, w, h)
                 drawResult(canvas, w, h)
-                drawBorder(canvas, w, h)
                 canvas.restore()
             }
             State.HIDDEN -> Unit
@@ -307,16 +301,8 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private fun drawSurface(canvas: Canvas, w: Float, h: Float) {
         surfacePaint.color = surfaceColor
-        bounds.set(borderPaint.strokeWidth / 2f, borderPaint.strokeWidth / 2f,
-            w - borderPaint.strokeWidth / 2f, h - borderPaint.strokeWidth / 2f)
+        bounds.set(0f, 0f, w, h)
         canvas.drawRoundRect(bounds, h / 2f, h / 2f, surfacePaint)
-    }
-
-    private fun drawBorder(canvas: Canvas, w: Float, h: Float) {
-        borderPaint.color = stroke
-        bounds.set(borderPaint.strokeWidth / 2f, borderPaint.strokeWidth / 2f,
-            w - borderPaint.strokeWidth / 2f, h - borderPaint.strokeWidth / 2f)
-        canvas.drawRoundRect(bounds, h / 2f, h / 2f, borderPaint)
     }
 
     private fun drawRunning(canvas: Canvas, w: Float, h: Float) {
@@ -394,7 +380,6 @@ class LatencyTestStrip @JvmOverloads constructor(
         surfaceColor = ContextCompat.getColor(context, R.color.pre26_latency_strip_surface)
         val lum = (Color.red(surfaceColor) * .2126f + Color.green(surfaceColor) * .7152f + Color.blue(surfaceColor) * .0722f) / 255f
         foregroundColor = if (lum > .52f) Color.rgb(25, 25, 25) else Color.WHITE
-        stroke = if (lum > .52f) Color.BLACK else Color.WHITE
         accent = resolve(R.attr.colorPrimary, foregroundColor)
         invalidate()
     }

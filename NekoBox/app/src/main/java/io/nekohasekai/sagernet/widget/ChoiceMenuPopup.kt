@@ -30,10 +30,11 @@ internal class ChoiceMenuPopup(
         layoutDirection = anchor.layoutDirection
     }
     val listView = ListView(anchor.context).apply {
-        this.adapter = adapter
+        adapter = this@ChoiceMenuPopup.adapter
         layoutDirection = anchor.layoutDirection
         ThemedChoiceStyle.clipMenu(this)
     }
+    private var backdrop: DialogBackdrop.Lease? = null
     private var pending: Int? = null
     private var exiting = false
     private var finished = false
@@ -54,6 +55,7 @@ internal class ChoiceMenuPopup(
             exitTransition = null
         }
         setOnDismissListener {
+            releaseBackdrop()
             if (!finished) {
                 finished = true
                 PopupEntrance.cancel(surface)
@@ -152,6 +154,7 @@ internal class ChoiceMenuPopup(
             // Keep the row as the vertical anchor. Android places the capped list below
             // it when it fits or flips it above, and keeps tracking the anchor on scroll.
             showAsDropDown(anchor, horizontalOffset(visible, location[0], textInset), 0, Gravity.LEFT)
+            backdrop = DialogBackdrop.acquire(anchor)
             PopupEntrance.animate(surface, isAboveAnchor, anchor)
         } catch (_: WindowManager.BadTokenException) {
             cancelImmediately()
@@ -170,6 +173,7 @@ internal class ChoiceMenuPopup(
             return
         }
         exiting = true
+        releaseBackdrop()
         listView.isEnabled = false
         // PopupEntrance owns both the spring and the close session.  Starting a second
         // animator here races the entrance and can commit a stale selection on cancel.
@@ -178,6 +182,7 @@ internal class ChoiceMenuPopup(
 
     /** Rebind/detach is cancellation, including a selection still in its exit animation. */
     fun cancelImmediately() {
+        releaseBackdrop()
         pending = null
         PopupEntrance.cancel(surface)
         if (isShowing) removeWindow() else if (!finished) {
@@ -189,6 +194,11 @@ internal class ChoiceMenuPopup(
             onClosed = null
             callback?.invoke(null)
         }
+    }
+
+    private fun releaseBackdrop() {
+        backdrop?.close()
+        backdrop = null
     }
 
     private fun removeWindow() = super.dismiss()

@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -152,7 +153,7 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                             val json = withContext(Dispatchers.IO) { BackupRepository.parse(dav.download(files[index])) }
                             confirmImport(json)
                         }
-                    }.setNegativeButton(android.R.string.cancel, null).show()
+                    }.setNegativeButton(android.R.string.cancel, null).showWithDialogBackdrop()
             }
         }
         ui.resetSettings.setOnClickListener {
@@ -228,7 +229,7 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                         }
                     } finally { restoreDialog?.dismiss(); restoreDialog = null }
                 }
-            }.show()
+            }.showWithDialogBackdrop()
     }
 
     fun finishImport(content: JSONObject, profile: Boolean, rule: Boolean, setting: Boolean) {

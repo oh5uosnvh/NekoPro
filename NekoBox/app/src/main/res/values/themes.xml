@@ -172,6 +172,16 @@
         <item name="cornerSize">@dimen/ui_unified_popup_radius</item>
     </style>
 
+    <style name="Widget.NekoPro.InsetInput" parent="Widget.MaterialComponents.TextInputLayout.OutlinedBox">
+        <item name="boxBackgroundColor">@color/pre26_inset_surface</item>
+        <item name="boxStrokeWidth">0dp</item>
+        <item name="boxStrokeWidthFocused">0dp</item>
+        <item name="boxCornerRadiusTopStart">@dimen/ui_unified_input_radius</item>
+        <item name="boxCornerRadiusTopEnd">@dimen/ui_unified_input_radius</item>
+        <item name="boxCornerRadiusBottomStart">@dimen/ui_unified_input_radius</item>
+        <item name="boxCornerRadiusBottomEnd">@dimen/ui_unified_input_radius</item>
+    </style>
+
     <!-- AndroidX Preference creates plain AppCompat dialogs, including custom list layouts. -->
     <style name="ThemeOverlay.SagerNet.AlertDialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet">
         <item name="android:windowBackground">@drawable/pre26_dialog_background</item>

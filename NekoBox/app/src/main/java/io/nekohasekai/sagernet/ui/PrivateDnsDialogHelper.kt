@@ -1,5 +1,7 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -76,7 +78,7 @@ object PrivateDnsDialogHelper {
                     else setItems(candidates.map { it.group.displayName() }.toTypedArray()) { _, index ->
                         if (canShow()) showGroupEditor(activity, candidates[index].group.id, hosts, false, onSaved)
                     }
-                }.show()
+                }.showWithDialogBackdrop()
         }
     }
 
@@ -192,7 +194,7 @@ object PrivateDnsDialogHelper {
             .setView(candidateScroll(context, container))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.group_dns_candidates_use, null)
-            .create()
+            .create().withDialogBackdrop()
 
         fun refreshOrderLabels() {
             val orderByEndpoint = selection.chosen.withIndex().associate { it.value to (it.index + 1) }
@@ -304,16 +306,17 @@ object PrivateDnsDialogHelper {
         fun tab(label: Int) = MaterialButton(activity, null, R.attr.materialButtonOutlinedStyle).apply {
             setText(label)
             isAllCaps = false
-            cornerRadius = dp2px(12)
+            cornerRadius = resources.getDimensionPixelSize(R.dimen.ui_unified_input_radius)
             val selectedColor = MaterialColors.getColor(this, R.attr.colorPrimary, 0xFF607D8B.toInt())
             val normalColor = MaterialColors.getColor(this, R.attr.colorOnSurface, 0xFF777777.toInt())
-            val outline = MaterialColors.getColor(this, R.attr.colorOutline, 0xFF777777.toInt())
             fun colors(active: Int, idle: Int) = android.content.res.ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()), intArrayOf(active, idle),
             )
             setTextColor(colors(selectedColor, normalColor))
-            strokeColor = colors(selectedColor, outline)
-            backgroundTintList = colors(selectedColor and 0x00FFFFFF or 0x1F000000, android.graphics.Color.TRANSPARENT)
+            strokeWidth = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(activity, R.color.pre26_inset_surface),
+            )
         }
         val doh = tab(R.string.group_dns_manager_doh)
         val hosts = tab(R.string.group_dns_manager_hosts)
@@ -349,8 +352,8 @@ object PrivateDnsDialogHelper {
             textSize = 14f
             setPadding(dp2px(12), dp2px(10), dp2px(12), dp2px(10))
             background = GradientDrawable().apply {
-                setStroke(dp2px(1), MaterialColors.getColor(root, R.attr.colorOutline, 0xFF777777.toInt()))
-                cornerRadius = dp2px(14).toFloat()
+                setColor(androidx.core.content.ContextCompat.getColor(activity, R.color.pre26_inset_surface))
+                cornerRadius = activity.resources.getDimension(R.dimen.ui_unified_input_radius)
             }
         }
         val editorHeight = (activity.resources.configuration.screenHeightDp * 0.42f).toInt().coerceIn(128, 260)
@@ -425,7 +428,7 @@ object PrivateDnsDialogHelper {
         val dialog = MaterialAlertDialogBuilder(activity)
             .setCustomTitle(title)
             .setView(body)
-            .create()
+            .create().withDialogBackdrop()
 
         var hostsTab = showHosts
         var rendering = false
@@ -659,6 +662,6 @@ object PrivateDnsDialogHelper {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.group_dns_candidates_use) { _, _ ->
                 onSelected(chosen.toSet())
-            }.show()
+            }.showWithDialogBackdrop()
     }
 }

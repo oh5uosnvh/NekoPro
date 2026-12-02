@@ -2,8 +2,6 @@ package io.nekohasekai.sagernet.widget
 
 import android.app.Dialog
 import android.content.DialogInterface
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
@@ -96,7 +94,7 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
         //    · endIconMode —— 那个密码眼睛是它画的，只改 EditText 不够；
         //    · boxBackgroundMode = NONE —— 圆角外框也是它画的。
         //      注意外框是设在 EditText **自己的背景**上的，而该方法在 NONE 时
-        //      会提前 return、不还原背景，所以还要把背景换回主题的下划线。
+        //      会提前 return、不还原背景，所以在下方显式设置输入框背景。
         var parent = et.parent
         while (parent is ViewGroup) {
             if (parent is TextInputLayout) {
@@ -106,20 +104,10 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
             }
             parent = parent.parent
         }
-        // 还原成主题默认的输入框背景（下划线）。
-        // 这里必须用 dialog 的 context 解析，不能用 et.context：
-        // 输入框在 TextInputLayout 内部，OutlinedBox 会通过 materialThemeOverlay
-        // 套一层 ThemeOverlay.MaterialComponents.TextInputEditText，
-        // 那里把 editTextBackground 设成了 **@null** —— 用 et.context 解析会拿到
-        // null，下划线就没了。dialog 的 context 拿到的是 abc_edit_text_material。
-        val themeCtx = dialog?.context ?: context ?: et.context
-        val ta = themeCtx.obtainStyledAttributes(
-            intArrayOf(android.R.attr.editTextBackground)
-        )
-        val underline = ta.getDrawable(0)
-        ta.recycle()
-        val fill = ColorDrawable(androidx.core.content.ContextCompat.getColor(themeCtx, R.color.pre26_card_surface))
-        et.background = if (underline == null) fill else LayerDrawable(arrayOf(fill, underline))
+        et.backgroundTintList = null
+        et.setBackgroundResource(R.drawable.bg_pre26_inset_field)
+        val inset = (12 * et.resources.displayMetrics.density).toInt()
+        et.setPaddingRelative(inset, inset, inset, inset)
 
         // 3) 多行、自动换行。
         //    自带是单行横向滚动：UUID / 订阅链接这类长文本在框里左右跳，
@@ -142,7 +130,7 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
         // 此刻按钮还不存在（见类注释第 2 点），必须等真正显示之后再重排。
         dialog.setOnShowListener { mountButtons(dialog) }
 
-        return dialog
+        return dialog.withDialogBackdrop()
     }
 
     /**

@@ -15,13 +15,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content" />
 
-    <LinearLayout
-        android:id="@+id/list_cell"
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/surge_divider"
-        android:orientation="horizontal" />
-
     <com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
         android:id="@+id/configuration_list"
         android:layout_width="match_parent"

@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -27,9 +28,12 @@ import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
 import androidx.core.net.toUri
 import androidx.core.view.OneShotPreDrawListener
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.fragment.app.Fragment
 import androidx.preference.PreferenceDataStore
@@ -313,7 +317,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         view.post { applyPendingGroupSelection() }
         if (!select) {
             (activity as? MainActivity)?.let { host ->
-                nodeUndo = DurableUndoSnackbar(host, viewLifecycleOwner).also { it.restore(DeleteUndoScope.NODES) }
+                nodeUndo = DurableUndoSnackbar(host, viewLifecycleOwner)
             }
             groupActions.bindUndo()
         }
@@ -812,6 +816,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.action_recover_deleted_nodes -> nodeUndo?.offerLatest(DeleteUndoScope.NODES)
             R.id.action_always_show_address -> {
                 DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
                 item.isChecked = DataStore.alwaysShowAddress
@@ -1329,7 +1334,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         )
                     }
                     .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                    .showWithDialogBackdrop()
             }
         }
     }
@@ -1374,7 +1379,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 )
                             }
                             .setNegativeButton(android.R.string.cancel, null)
-                            .show()
+                            .showWithDialogBackdrop()
                     }
                 }
             }
@@ -2032,6 +2037,17 @@ class ConfigurationFragment @JvmOverloads constructor(
                 GroupManager.removeListener(it)
             }
             configurationListView = view.findViewById(R.id.configuration_list)
+            val list = configurationListView
+            val overlayClearance = resources.getDimensionPixelSize(R.dimen.vpn_bar_scroll_clearance)
+            val baseBottomPadding = if (activity is MainActivity && !select) overlayClearance else 0
+            // Drawing through the padding lets cards scroll under the pill and clear it at the end.
+            ViewCompat.setOnApplyWindowInsetsListener(list) { _, insets ->
+                list.updatePadding(bottom = baseBottomPadding + insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+                insets
+            }
+            list.updatePadding(bottom = baseBottomPadding + (ViewCompat.getRootWindowInsets(list)
+                ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0))
+            ViewCompat.requestApplyInsets(list)
             baseCardTopPadding = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
             applyGroupHeader((parentFragment as? ConfigurationFragment)?.groupHeaderHeight ?: 0)
             applyLayoutMode()
@@ -2625,14 +2641,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun applySelected(selected: Boolean) {
-                val ctx = card.context
-                card.strokeWidth = resources.getDimensionPixelSize(
-                    if (selected) R.dimen.card_stroke_width_selected else R.dimen.card_stroke_width,
-                )
-                val outline = ctx.getColour(R.color.pre26_card_outline)
-                card.strokeColor = if (selected) {
-                    com.google.android.material.color.MaterialColors.getColor(card, R.attr.colorPrimary, outline)
-                } else outline
+                card.isSelected = selected
+                val titleColor = card.context.getColour(R.color.surge_text_primary)
+                profileName.setTextColor(if (selected) {
+                    com.google.android.material.color.MaterialColors.getColor(card, R.attr.colorPrimary, titleColor)
+                } else titleColor)
             }
 
             private fun removeProfile(profile: ProxyEntity) {

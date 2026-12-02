@@ -31,11 +31,6 @@
         app:tabTextColor="?tabTextColor"
         app:tabUnboundedRipple="false" />
 
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/surge_divider" />
-
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/tools_pager"
         android:layout_width="match_parent"

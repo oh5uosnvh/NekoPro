@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.Manifest.permission.POST_NOTIFICATIONS
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -451,7 +452,7 @@ class MainActivity : ThemedActivity(),
                     downloadIndex -> launchCustomTab(pluginEntry.downloadSource.downloadLink)
                 }
             }
-            .show()
+            .showWithDialogBackdrop()
     }
 
     override fun onNavigationItemSelected(item: MenuItem): Boolean {

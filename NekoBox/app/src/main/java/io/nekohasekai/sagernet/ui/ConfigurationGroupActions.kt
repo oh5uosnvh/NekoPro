@@ -36,7 +36,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     fun saveState(state: Bundle) { pendingExport?.let { state.putLong("native.group.export", it) } }
     fun bindUndo() {
         val activity = host.activity as? MainActivity ?: return
-        undo = DurableUndoSnackbar(activity, host.viewLifecycleOwner).also { it.restore(DeleteUndoScope.GROUPS) }
+        undo = DurableUndoSnackbar(activity, host.viewLifecycleOwner)
     }
 
     fun close() {

@@ -1,5 +1,7 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.DialogInterface
@@ -391,7 +393,7 @@ class GroupSettingsActivity(
                 showCandidatesAfterClientPick()
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showWithDialogBackdrop()
     }
 
     private fun showCandidatesAfterClientPick() {
@@ -424,7 +426,7 @@ class GroupSettingsActivity(
             .setView(ScrollView(this).apply { addView(content) })
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.group_dns_candidates_use, null)
-            .create()
+            .create().withDialogBackdrop()
         fun updateOrder() {
             val order = selected.withIndex().associate { it.value to it.index + 1 }
             for ((endpoint, box) in boxes) {

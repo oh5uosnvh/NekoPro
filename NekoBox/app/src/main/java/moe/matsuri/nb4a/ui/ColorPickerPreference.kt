@@ -1,5 +1,6 @@
 package moe.matsuri.nb4a.ui
 
+import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Context
 import android.content.res.Resources
 import android.graphics.drawable.Drawable
@@ -113,6 +114,6 @@ class ColorPickerPreference
                 addView(grid)
             })
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showWithDialogBackdrop()
     }
 }

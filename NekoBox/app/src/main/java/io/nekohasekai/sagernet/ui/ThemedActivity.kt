@@ -78,7 +78,9 @@ abstract class ThemedActivity : AppCompatActivity,
         caller: androidx.preference.PreferenceFragmentCompat,
         pref: androidx.preference.Preference,
     ): Boolean {
-        if (pref !is androidx.preference.EditTextPreference) return false
+        if (pref !is androidx.preference.EditTextPreference) {
+            return io.nekohasekai.sagernet.widget.showChoicePreferenceDialog(caller, pref)
+        }
         val manager = caller.parentFragmentManager
         val tag = io.nekohasekai.sagernet.widget.CopyableEditTextPreferenceDialog.DIALOG_TAG
         if (!manager.isStateSaved && manager.findFragmentByTag(tag) == null) {

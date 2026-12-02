@@ -371,12 +371,8 @@ internal class FlMenuPopup(
             alpha = if (item.isEnabled) 1f else .45f
             background = StateListDrawable().apply {
                 if (item.isChecked) {
-                    addState(intArrayOf(android.R.attr.state_selected, android.R.attr.state_pressed),
-                        SelectedMenuBackground.fromColor(context, pressedColor, dp(12).toFloat()))
-                    addState(intArrayOf(android.R.attr.state_selected, android.R.attr.state_focused),
-                        SelectedMenuBackground.fromColor(context, pressedColor, dp(12).toFloat()))
                     addState(intArrayOf(android.R.attr.state_selected),
-                        SelectedMenuBackground.fromSurface(context, stateSurface, dp(12).toFloat(), .10f))
+                        SelectedMenuBackground.outline(context, dp(12).toFloat()))
                 }
                 addState(intArrayOf(android.R.attr.state_pressed), round(pressedColor))
                 addState(intArrayOf(android.R.attr.state_focused), round(pressedColor))

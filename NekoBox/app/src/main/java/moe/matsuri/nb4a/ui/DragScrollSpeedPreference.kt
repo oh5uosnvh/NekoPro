@@ -1,5 +1,6 @@
 package moe.matsuri.nb4a.ui
 
+import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import android.content.Context
 import android.text.InputType
 import android.util.AttributeSet
@@ -34,7 +35,7 @@ class DragScrollSpeedPreference @JvmOverloads constructor(context: Context, attr
         }
         val dialog = MaterialAlertDialogBuilder(context).setTitle(title).setView(box)
             .setPositiveButton(R.string.save, null)
-            .setNegativeButton(android.R.string.cancel, null).create()
+            .setNegativeButton(android.R.string.cancel, null).create().withDialogBackdrop()
         dialog.setOnShowListener {
             val save = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
             val cancel = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)

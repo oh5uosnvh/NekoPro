@@ -11,4 +11,8 @@
         android:icon="@drawable/ic_av_playlist_add"
         android:title="@string/group_create"
         app:showAsAction="always" />
+    <item
+        android:id="@+id/action_recover_deleted_groups"
+        android:title="@string/recently_deleted_groups"
+        app:showAsAction="never" />
 </menu>

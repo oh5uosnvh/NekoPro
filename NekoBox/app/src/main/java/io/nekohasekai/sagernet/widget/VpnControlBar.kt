@@ -68,9 +68,9 @@ class VpnControlBar @JvmOverloads constructor(
     private val rates = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
-        addView(down, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(up, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(4)
+        addView(down, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(up, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(5)
         })
     }
     private val panel = LinearLayout(context).apply {
@@ -101,11 +101,11 @@ class VpnControlBar @JvmOverloads constructor(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec) - paddingStart - paddingEnd
-        val panelWidth = width.coerceIn(0, dp(440))
+        val availableWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val panelWidth = (availableWidth - paddingStart - paddingEnd).coerceIn(0, dp(440))
         if (panel.layoutParams.width != panelWidth) panel.layoutParams.width = panelWidth
-        val compact = panelWidth <= dp(332)
-        val padding = dp(if (compact) 12 else 18)
+        val compact = availableWidth <= dp(320)
+        val padding = (availableWidth * .05f).roundToInt().coerceIn(dp(12), dp(22))
         if (panel.paddingStart != padding) {
             panel.setPaddingRelative(padding, dp(8), padding, dp(8))
         }
@@ -228,22 +228,33 @@ class VpnControlBar @JvmOverloads constructor(
         private val unit = label(12f, R.color.vpn_bar_muted, Gravity.START)
 
         init {
-            gravity = Gravity.CENTER_VERTICAL
             layoutDirection = LAYOUT_DIRECTION_LTR
-            addView(arrow, LinearLayout.LayoutParams(dp(16), LayoutParams.WRAP_CONTENT))
-            addView(value, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(unit, LinearLayout.LayoutParams(dp(34), LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
+            addView(arrow, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT))
+            addView(value, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
+            addView(unit, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(4) })
             listOf(arrow, value, unit).forEach { it.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
         }
 
         fun resize(size: Int, width: Int) {
-            arrow.fit(size.toFloat(), dp(16))
-            val unitLimit = ((width - dp(20)) * .45f).toInt().coerceAtLeast(1)
-            unit.fit(size * .92f, unitLimit, "MB/s")
-            val unitWidth = (ceil(unit.paint.measureText("MB/s")).toInt() + dp(2)).coerceAtMost(unitLimit)
-            unit.layoutParams.width = unitWidth
-            value.fit(size.toFloat(), width - dp(16) - dp(4) - unitWidth,
-                formatVpnRate(999_900L).value)
+            // HTML grid: 1em triangle, 5ch right-aligned value, and max-content unit.
+            // Reserve the widest unit across both rows so live updates cannot move the triangles.
+            val columnGap = dp(4)
+            val budget = (width - 2 * columnGap).coerceAtLeast(0)
+            val widestUnit = "MB/s"
+            arrow.setTextSize(size.toFloat())
+            value.setTextSize(size.toFloat())
+            unit.setTextSize(size * .92f)
+            val arrowWidth = ceil(arrow.textSize).toInt()
+            val valueWidth = ceil(value.paint.measureText("00000")).toInt()
+            val unitWidth = ceil(unit.paint.measureText(widestUnit)).toInt()
+            val total = arrowWidth + valueWidth + unitWidth
+            val scale = (budget.toFloat() / total).coerceAtMost(1f)
+            arrow.layoutParams.width = (arrowWidth * scale).toInt()
+            value.layoutParams.width = (valueWidth * scale).toInt()
+            unit.layoutParams.width = (unitWidth * scale).toInt()
+            arrow.fit(size.toFloat(), arrow.layoutParams.width, "▼")
+            value.fit(size.toFloat(), value.layoutParams.width, formatVpnRate(999_900L).value)
+            unit.fit(size * .92f, unit.layoutParams.width, widestUnit)
         }
 
         fun update(bytes: Long?, description: Int) {
@@ -412,13 +423,14 @@ private class VpnToggle(context: Context) : View(context) {
         }
         val pressScale = if (isPressed) .94f else 1f
         canvas.scale(pressScale, pressScale)
-        val unit = 58 * density / 100
+        // The HTML canvas maps a 130-unit drawing to 58dp × 1.3.
+        val canvasUnit = 58f * density / 100f
         val phase = (spin + 40f * progress) * PI / 180
         shape.rewind()
         for (i in circleX.indices) {
             val angle = 9 * (i * PI / 90 - phase + PI / 2)
             val wave = cos(angle) - .14 * cos(2 * angle)
-            val radius = (50 + progress * (2 * wave - 2)) * unit
+            val radius = (50 + progress * (2 * wave - 2)) * canvasUnit
             val x = (radius * circleX[i]).toFloat()
             val y = (radius * circleY[i]).toFloat()
             if (i == 0) shape.moveTo(x, y) else shape.lineTo(x, y)
@@ -433,7 +445,8 @@ private class VpnToggle(context: Context) : View(context) {
             val t = (elapsed - 2440f) / 160f
             1f - .94f * (if (t < .4f) t / .4f else (1f - t) / .6f)
         } else 1f
-        canvas.scale(1.5f * density, 1.5f * density * blink)
+        val glyphUnit = 36f / 24f * canvasUnit
+        canvas.scale(glyphUnit, glyphUnit * blink)
         canvas.rotate(progress * 90f)
         canvas.translate(-12f, -12f)
         paint.color = ink
