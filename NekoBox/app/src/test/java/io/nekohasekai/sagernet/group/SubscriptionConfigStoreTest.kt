@@ -4,6 +4,7 @@ import io.nekohasekai.sagernet.widget.formatBinaryByteRate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,6 +54,31 @@ class SubscriptionConfigStoreTest {
         store.save(7, "new\n", "local-edit")
         assertEquals("new\n", store.read(7)?.content)
         assertTrue(store.isLocalEdit(7))
+    }
+
+    @Test
+    fun absentSourceIsDifferentFromCorruptOrIncompleteSource() {
+        val directory = tempFolder.newFolder("absent")
+        val store = SubscriptionConfigFileStore(directory)
+        store.saveImportedHosts(1, "hosts: {}")
+        assertFalse(store.hasSourceFiles(1))
+        directory.resolve("group_1.meta.json").writeText("userAgent=legacy")
+        assertNull(store.read(1))
+        assertTrue(store.hasSourceFiles(1))
+        directory.resolve("group_2.snapshot").writeText("corrupt")
+        assertNull(store.read(2))
+        assertTrue(store.hasSourceFiles(2))
+    }
+
+    @Test
+    fun newWritesAdvanceTheRevisionEvenIfTheClockIsBehind() {
+        val store = SubscriptionConfigFileStore(tempFolder.newFolder("revision"))
+        val future = System.currentTimeMillis() + 60_000
+        store.save(1, "first", "imported", future)
+        store.save(1, "second", "local-edit")
+        assertEquals(future + 1L, store.read(1)?.updatedAtMs)
+        store.save(1, "third", "local-edit")
+        assertEquals(future + 2L, store.read(1)?.updatedAtMs)
     }
 
     @Test

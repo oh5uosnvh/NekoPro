@@ -10,13 +10,24 @@ import kotlinx.coroutines.withContext
 internal object ProfileBulkImport {
     const val BATCH_SIZE = 128
 
-    suspend fun insert(groupId: Long, beans: List<AbstractBean>) = withContext(Dispatchers.IO) {
+    suspend fun insert(groupId: Long, beans: List<AbstractBean>): List<Long> = withContext(Dispatchers.IO) {
+        if (beans.isEmpty()) return@withContext emptyList()
+        insert(SagerDatabase.instance, groupId, beans).also { GroupManager.postReload(groupId) }
+    }
+
+    // Keep the transaction usable with an isolated database and no app-wide reload.
+    internal suspend fun insert(
+        db: SagerDatabase,
+        groupId: Long,
+        beans: List<AbstractBean>,
+    ): List<Long> = withContext(Dispatchers.IO) {
         if (beans.isEmpty()) return@withContext emptyList()
         val job = currentCoroutineContext()
         val inserted = ArrayList<Long>(beans.size)
-        SagerDatabase.instance.runInTransaction {
-            check(SagerDatabase.groupDao.getById(groupId) != null)
-            var order = SagerDatabase.proxyDao.nextOrder(groupId) ?: 1L
+        val proxies = db.proxyDao()
+        db.runInTransaction {
+            check(db.groupDao().getById(groupId) != null)
+            var order = proxies.nextOrder(groupId) ?: 1L
             for (start in beans.indices step BATCH_SIZE) {
                 job.ensureActive()
                 val end = minOf(start + BATCH_SIZE, beans.size)
@@ -25,10 +36,9 @@ internal object ProfileBulkImport {
                     bean.applyDefaultValues()
                     ProxyEntity(groupId = groupId, userOrder = order++).apply { putBean(bean) }
                 }
-                inserted.addAll(SagerDatabase.proxyDao.insertAndGetIds(entities))
+                inserted.addAll(proxies.insertAndGetIds(entities))
             }
         }
-        GroupManager.postReload(groupId)
         inserted.toList()
     }
 }

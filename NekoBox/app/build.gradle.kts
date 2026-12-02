@@ -74,6 +74,7 @@ dependencies {
 
     implementation("com.github.jenly1314:zxing-lite:2.1.1")
     implementation("com.blacksquircle.ui:editorkit:2.6.0")
+    implementation("io.github.Rosemoe.sora-editor:editor:0.23.4")
     implementation("com.blacksquircle.ui:language-base:2.6.0")
     implementation("com.blacksquircle.ui:language-json:2.6.0")
 

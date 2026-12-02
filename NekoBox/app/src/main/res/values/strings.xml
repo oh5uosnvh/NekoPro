@@ -699,6 +699,7 @@
     <string name="subscription_config_save_failed">Could not save the configuration. Check the syntax and node entries. Reopen the editor if the group configuration changed.</string>
     <string name="subscription_config_source_saved">Group configuration saved</string>
     <string name="subscription_config_source_missing">No original configuration stored for this group</string>
+    <string name="group_config_recovered">Recovered from current profiles · Profiles that could not be exported are omitted</string>
     <string name="subscription_config_remote_draft">Remote preview · Save to apply it to the group</string>
     <string name="subscription_config_view_edit">Subscription Config File</string>
     <string name="subscription_config_view_edit_short">View Config</string>

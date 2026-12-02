@@ -9,6 +9,8 @@ internal class ConfigEditHistory {
     private val undo = ArrayDeque<Change>()
     private val redo = ArrayDeque<Change>()
     private var undoSize = 0
+    val canUndo get() = undo.isNotEmpty()
+    val canRedo get() = redo.isNotEmpty()
 
     fun clear() {
         undo.clear()

@@ -123,35 +123,24 @@
         android:visibility="gone"
         app:indicatorColor="?colorPrimary" />
 
-    <LinearLayout
-        android:id="@+id/search_panel"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp"
-        android:visibility="gone" />
-
-    <androidx.appcompat.widget.AppCompatEditText
+    <io.github.rosemoe.sora.widget.CodeEditor
         android:id="@+id/editor"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="@null"
-        android:gravity="top|start"
-        android:imeOptions="flagNoExtractUi|flagNoPersonalizedLearning"
         android:importantForAutofill="no"
-        android:inputType="textMultiLine|textNoSuggestions"
-        android:padding="12dp"
-        android:saveEnabled="false"
-        android:scrollbars="horizontal|vertical"
-        android:textSize="14sp"
-        android:fontFamily="monospace" />
+        android:saveEnabled="false" />
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
         android:background="@color/surge_divider" />
+
+    <LinearLayout
+        android:id="@+id/editor_footer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
 
     <LinearLayout
         android:id="@+id/keyboard_container"
@@ -182,26 +171,16 @@
             tools:itemCount="8"
             tools:listitem="@layout/item_keyboard_key" />
 
-        <ImageView
-            android:id="@+id/action_undo"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?selectableItemBackground"
-            android:padding="9dp"
-            android:src="@drawable/baseline_undo_24"
-            android:contentDescription="@string/subscription_config_undo"
-            app:tint="@color/surge_text_primary" />
-
-        <ImageView
-            android:id="@+id/action_redo"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?selectableItemBackground"
-            android:padding="9dp"
-            android:src="@drawable/baseline_redo_24"
-            android:contentDescription="@string/subscription_config_redo"
-            app:tint="@color/surge_text_primary" />
-
+    </LinearLayout>
+    <LinearLayout
+        android:id="@+id/search_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/pre26_card_surface"
+        android:orientation="vertical"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone" />
     </LinearLayout>
 
 </LinearLayout>

@@ -49,6 +49,12 @@ object DurableDeleteManager {
         else setOf(DataStore.selectedProxy)
     }
 
+    /** Call within the transaction that will delete these rows. */
+    internal fun canDeleteProfiles(db: SagerDatabase, ids: List<Long>): Boolean {
+        val store = DeleteUndoStore(db.openHelper.writableDatabase, System.currentTimeMillis())
+        return eligible(db, store, ids, activeIds()).size == ids.size
+    }
+
     internal fun eligible(
         db: SagerDatabase, store: DeleteUndoStore, candidates: Collection<Long>, active: Set<Long>,
         removingGroup: Long? = null,

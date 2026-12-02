@@ -246,6 +246,20 @@ object RawUpdater : GroupUpdater() {
         error(app.getString(R.string.group_dns_candidates_failed))
     }
 
+    internal suspend fun loadEditableGroupConfig(groupId: Long): Pair<ProxyGroup?, StoredSubscriptionConfig?> =
+        SagerDatabase.instance.withTransaction {
+            val group = SagerDatabase.groupDao.getById(groupId) ?: return@withTransaction null to null
+            val stored = SubscriptionConfigStore.read(groupId)
+            if (stored != null || group.type != GroupType.BASIC || SubscriptionConfigStore.hasSourceFiles(groupId)) {
+                return@withTransaction group to stored
+            }
+            val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
+            val draft = RecoveredGroupConfig.from(profiles) ?: return@withTransaction group to null
+            group to StoredSubscriptionConfig(
+                groupId, draft.content, "", RecoveredGroupConfig.revision(group, profiles), draft.profileIds,
+            )
+        }
+
     /**
      * Validates and persists an editor draft with its node updates. For basic groups, the snapshot
      * owns only the rows created by the last import.
@@ -263,15 +277,12 @@ object RawUpdater : GroupUpdater() {
         check(updating.add(proxyGroup.id)) { "Group update in progress" }
         val (group, count) = try {
             val current = checkNotNull(SagerDatabase.groupDao.getById(proxyGroup.id))
-            if (expectedSnapshotAtMs != null) {
-                check((SubscriptionConfigStore.read(current.id)?.updatedAtMs ?: 0) == expectedSnapshotAtMs) {
-                    "The group configuration changed while this draft was open"
-                }
-            }
+            check(current.type == proxyGroup.type)
             if (current.type == GroupType.BASIC) {
-                current to commitImportedSnapshot(current, editedText, parsedProxies)
+                current to commitImportedSnapshot(current.id, editedText, parsedProxies, expectedSnapshotAtMs)
             } else {
                 check(current.type == GroupType.SUBSCRIPTION)
+                checkSnapshotRevision(current.id, SubscriptionConfigStore.read(current.id), expectedSnapshotAtMs)
                 val subscription = checkNotNull(current.subscription)
                 val adopted = if (subscription.autoAdoptNodeDns == true && current.manualNodeDns() == null) {
                     extractClashProxyServerNameservers(editedText)
@@ -295,21 +306,50 @@ object RawUpdater : GroupUpdater() {
         return count
     }
 
-    private suspend fun commitImportedSnapshot(group: ProxyGroup, source: String, nodes: List<AbstractBean>): Int {
-        val previous = checkNotNull(SubscriptionConfigStore.read(group.id))
-        if (previous.ownedProfileIds.isEmpty()) {
-            // Legacy snapshots carry no ownership. There is no safe way to infer which existing cards they own.
-            SubscriptionConfigStore.save(group.id, source, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
-            return 0
+    private fun checkSnapshotRevision(groupId: Long, stored: StoredSubscriptionConfig?, expected: Long?) {
+        check(stored != null || !SubscriptionConfigStore.hasSourceFiles(groupId)) { "Unreadable configuration source" }
+        check(expected == null || (stored?.updatedAtMs ?: 0L) == expected) {
+            "The group configuration changed while this draft was open"
         }
-        val hosts = GroupHostMapping.effective(group) { source }
+    }
+
+    private suspend fun commitImportedSnapshot(
+        groupId: Long, source: String, nodes: List<AbstractBean>, expectedSnapshotAtMs: Long?,
+    ): Int {
+        var previous: StoredSubscriptionConfig? = null
         var storedSource = false
-        var removedIds = emptySet<Long>()
-        try {
+        return try {
             SagerDatabase.instance.withTransaction {
-                check(SagerDatabase.groupDao.getById(group.id)?.type == GroupType.BASIC)
-                val byId = SagerDatabase.proxyDao.getByGroup(group.id).associateBy { it.id }
-                val existing = previous.ownedProfileIds.distinct().mapNotNull(byId::get)
+                val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                check(group.type == GroupType.BASIC)
+                val stored = SubscriptionConfigStore.read(groupId)
+                previous = stored
+                val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
+                val ownedIds = if (expectedSnapshotAtMs != null && expectedSnapshotAtMs < 0L) {
+                    checkSnapshotRevision(groupId, stored, 0L)
+                    check(RecoveredGroupConfig.revision(group, profiles) == expectedSnapshotAtMs) {
+                        "The group profiles changed while this draft was open"
+                    }
+                    checkNotNull(RecoveredGroupConfig.from(profiles)).profileIds
+                } else {
+                    checkSnapshotRevision(groupId, stored, expectedSnapshotAtMs)
+                    checkNotNull(stored).ownedProfileIds
+                }
+                if (ownedIds.isEmpty()) {
+                    // Legacy saved sources carry no ownership. Do not infer ownership from card contents.
+                    SubscriptionConfigStore.save(groupId, source, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
+                    storedSource = true
+                    return@withTransaction 0
+                }
+                val hosts = if (group.rewriteHosts) {
+                    val inherited = if (group.hostsOverride == null) {
+                        val importedHosts = SubscriptionConfigStore.readImportedHosts(groupId).orEmpty()
+                        runCatching { GroupHosts.fromSubscription(importedHosts) }.getOrDefault(emptyMap())
+                    } else emptyMap()
+                    inherited + GroupHostMapping.effective(group) { source }
+                } else emptyMap()
+                val byId = profiles.associateBy { it.id }
+                val existing = ownedIds.distinct().mapNotNull(byId::get)
                 fun identity(bean: AbstractBean) = ImportedConfigProfiles.Identity(
                     bean.displayName(), GroupHostMapping.originalAddress(bean) to bean.serverPort, bean.javaClass,
                 )
@@ -339,17 +379,21 @@ object RawUpdater : GroupUpdater() {
                 }
                 val kept = newIds.toHashSet()
                 val removed = existing.filter { it.id !in kept }
-                if (removed.isNotEmpty()) SagerDatabase.proxyDao.deleteProxy(removed)
-                removedIds = removed.mapTo(hashSetOf()) { it.id }
+                if (removed.isNotEmpty()) {
+                    val removedIds = removed.map { it.id }
+                    check(DurableDeleteManager.canDeleteProfiles(SagerDatabase.instance, removedIds)) {
+                        "This edit would remove an active or referenced profile"
+                    }
+                    SagerDatabase.proxyDao.deleteProxy(removed)
+                }
                 SubscriptionConfigStore.save(group.id, source, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT, newIds)
                 storedSource = true
+                nodes.size
             }
         } catch (e: Throwable) {
-            if (storedSource) runCatching { SubscriptionConfigStore.restore(group.id, previous) }
+            if (storedSource) runCatching { SubscriptionConfigStore.restore(groupId, previous) }
             throw e
         }
-        if (DataStore.selectedProxy in removedIds) DataStore.selectedProxy = 0L
-        return nodes.size
     }
 
     override suspend fun doUpdate(

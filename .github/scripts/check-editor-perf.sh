@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
+mkdir -p "$evidence"
+log="$evidence/editor-perf.log"
+start=$(adb shell date '+%m-%d %H:%M:%S.000' | tr -d '\r')
+class=io.nekohasekai.sagernet.ui.SubscriptionConfigPerformanceTest
+if [[ -n ${1:-} ]]; then class="$class,$1"; fi
+
+status=0
+bash NekoBox/gradlew -p NekoBox :app:connectedOssDebugAndroidTest --no-daemon \
+    "-Pandroid.testInstrumentationRunnerArguments.class=$class" || status=$?
+adb logcat -d -T "$start" -v raw -s 'EditorPerf:I' '*:S' > "$log" || {
+    if (( status == 0 )); then status=1; fi
+}
+cat "$log"
+if (( status != 0 )); then exit "$status"; fi
+
+# AndroidJUnitRunner can otherwise report success after skipping all tests on an older SDK.
+for format in YAML JSON PLAIN; do
+    for lines in 30000 70000; do
+        for metric in open scroll type find_tail replace_all undo; do
+            if ! rg -q "^$format/$lines \([0-9]+ bytes\) measured $metric " "$log"; then
+                printf 'Missing editor metric: %s/%s %s\n' "$format" "$lines" "$metric" >&2
+                exit 1
+            fi
+        done
+    done
+done

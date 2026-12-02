@@ -1,0 +1,350 @@
+package io.nekohasekai.sagernet.ui
+
+import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.appcompat.widget.Toolbar
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import io.nekohasekai.sagernet.GroupType
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.group.SubscriptionConfigStore
+import io.github.rosemoe.sora.widget.CodeEditor
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+@SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+class SubscriptionConfigPerformanceTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+
+    @Test fun yaml() = benchmark(Format.YAML)
+    @Test fun json() = benchmark(Format.JSON)
+    @Test fun plain() = benchmark(Format.PLAIN)
+
+    private fun benchmark(format: Format) {
+        for (lines in listOf(30_000, 70_000)) {
+            val fixture = fixture(format, lines)
+            val group = ProxyGroup(name = "Editor benchmark $format $lines", type = GroupType.SUBSCRIPTION)
+            val id = SagerDatabase.groupDao.createGroup(group)
+            try {
+                SubscriptionConfigStore.save(id, fixture, "editor-benchmark")
+                val label = "$format/$lines (${fixture.toByteArray().size} bytes)"
+                record(label, listOf(exercise(id, fixture)), warmup = true)
+                val runs = List(3) { exercise(id, fixture) }
+                val results = record(label, runs)
+                val large = lines == 70_000
+                val limits = listOf(
+                    Limit("open", results.getValue("open"), if (large) 1800 else 1250, 3100),
+                    Limit("scroll", results.getValue("scroll"), 85, 300),
+                    Limit("type", results.getValue("type"), 85, 300),
+                    Limit("find_tail", results.getValue("find_tail"), if (large) 450 else 350, 900),
+                    Limit("replace_all", results.getValue("replace_all"), if (large) 1050 else 700, 2200),
+                    Limit("undo", results.getValue("undo"), if (large) 1000 else 650, 2100),
+                )
+                val failures = limits.mapNotNull { (name, summary, budget, ceiling) ->
+                    val typical = if (name == "scroll" || name == "type") summary.p90 else summary.median
+                    if (typical <= budget && summary.max <= ceiling) null
+                    else "$name ${summary.describe()} limits typical=$budget max=$ceiling ms"
+                }
+                assertTrue("$label: ${failures.joinToString()}", failures.isEmpty())
+            } finally {
+                try {
+                    SubscriptionConfigStore.delete(id)
+                } finally {
+                    SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+                }
+            }
+        }
+    }
+
+    private fun exercise(id: Long, fixture: String): Map<String, List<Double>> {
+        val opening = CommittedFrame()
+        val body = fixture.indexOf(LONG_MARKER)
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (activity !is SubscriptionConfigActivity) return
+                if (activity.intent.getLongExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, 0) != id) return
+                app.unregisterActivityLifecycleCallbacks(this)
+                val editor = activity.findViewById<CodeEditor>(R.id.editor)
+                opening.watch(activity.window.decorView) {
+                    val text = editor.text
+                    editor.isShown && editor.isEnabled && editor.width > 0 &&
+                        editor.hasWindowFocus() && 1 in editor.firstVisibleLine..editor.lastVisibleLine &&
+                        text.length == fixture.length &&
+                        containsAt(text, body, LONG_MARKER) && editor.isEditable
+                }
+            }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        val intent = Intent(app, SubscriptionConfigActivity::class.java)
+            .putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, id)
+        app.registerActivityLifecycleCallbacks(callbacks)
+        opening.start = System.nanoTime()
+        try {
+            return ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
+                val result = linkedMapOf("open" to listOf(opening.await("first usable frame")))
+                lateinit var editor: CodeEditor
+                lateinit var panel: ViewGroup
+                lateinit var findInput: EditText
+                lateinit var replacementInput: EditText
+                scenario.onActivity { activity ->
+                    editor = activity.findViewById(R.id.editor)
+                }
+
+                result["scroll"] = scroll(scenario, editor)
+                scenario.onActivity { activity ->
+                    val find = activity.findViewById<Toolbar>(R.id.toolbar).menu.findItem(R.id.action_config_search)
+                    assertTrue(find.isEnabled && activity.onOptionsItemSelected(find))
+                    panel = activity.findViewById(R.id.search_panel)
+                    findInput = panel.findViewById(R.id.config_find_input)
+                    replacementInput = panel.findViewById(R.id.config_replacement_input)
+                    findInput.setText(TAIL_MARKER)
+                    editor.requestFocus()
+                    activity.getSystemService(InputMethodManager::class.java)
+                        .hideSoftInputFromWindow(editor.windowToken, 0)
+                }
+                val tail = fixture.indexOf(TAIL_MARKER)
+                result["find_tail"] = listOf(frame(scenario, "find tail", {
+                    editor.selection() == (tail to tail + TAIL_MARKER.length) &&
+                        editor.text.lineCount - 1 in editor.firstVisibleLine..editor.lastVisibleLine
+                }) { click(panel, R.string.subscription_config_next_match) })
+
+                // Edit inside the long line using the real editor input connection.
+                frame(scenario, "find long line", {
+                    editor.selection() == (body to body + LONG_MARKER.length) &&
+                        1 in editor.firstVisibleLine..editor.lastVisibleLine
+                }) {
+                    findInput.setText(LONG_MARKER)
+                    click(panel, R.string.subscription_config_next_match)
+                }
+                scenario.onActivity {
+                    editor.setSelection(editor.cursor.leftLine, editor.cursor.leftColumn)
+                    editor.requestFocus()
+                }
+                result["type"] = List(8) { index ->
+                    frame(scenario, "type ${index + 1}", {
+                        val text = editor.text
+                        text.length == fixture.length + index + 1 && text[body + index] == 'x'
+                    }) { assertTrue(requireNotNull(editor.onCreateInputConnection(EditorInfo())).commitText("x", 1)) }
+                }
+                val typed = fixture.substring(0, body) + "x".repeat(8) + fixture.substring(body)
+                val replaced = typed.replace(REPLACE_MARKER, REPLACEMENT)
+                val first = typed.indexOf(REPLACE_MARKER)
+                val last = replaced.lastIndexOf(REPLACEMENT)
+                scenario.onActivity {
+                    assertEquals(typed, editor.text.toString())
+                    findInput.setText(REPLACE_MARKER)
+                    replacementInput.setText(REPLACEMENT)
+                }
+                result["replace_all"] = listOf(frame(scenario, "replace all", {
+                    val text = editor.text
+                    text.length == replaced.length && containsAt(text, first, REPLACEMENT) &&
+                        containsAt(text, last, REPLACEMENT)
+                }) { click(panel, R.string.subscription_config_replace_all) })
+                scenario.onActivity { assertEquals(replaced, editor.text.toString()) }
+                result["undo"] = listOf(frame(scenario, "undo replace all", {
+                    val text = editor.text
+                    text.length == typed.length && containsAt(text, first, REPLACE_MARKER)
+                }) { activity ->
+                    val undo = requireNotNull(activity.findViewById<View>(R.id.action_editor_undo))
+                    assertTrue(undo.isEnabled && undo.performClick())
+                })
+                scenario.onActivity { assertEquals(typed, editor.text.toString()) }
+                result
+            }
+        } finally {
+            app.unregisterActivityLifecycleCallbacks(callbacks)
+        }
+    }
+
+    private fun scroll(scenario: ActivityScenario<SubscriptionConfigActivity>, editor: CodeEditor): List<Double> {
+        val count = 16
+        var startOffset = 0
+        var down = 0L
+        fun touch(action: Int, step: Int) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                editor.width * .5f, editor.height * (.90f - if (step == 0) 0f else .17f + .56f * (step - 1) / (count - 1)), 0)
+            try {
+                editor.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        scenario.onActivity {
+            startOffset = editor.offsetY
+            down = SystemClock.uptimeMillis()
+            touch(MotionEvent.ACTION_DOWN, 0)
+        }
+        try {
+            return List(count) { step ->
+                var before = 0
+                frame(scenario, "scroll ${step + 1}", {
+                    editor.offsetY > before
+                }) {
+                    before = editor.offsetY
+                    touch(MotionEvent.ACTION_MOVE, step + 1)
+                }
+            }
+        } finally {
+            scenario.onActivity {
+                touch(MotionEvent.ACTION_CANCEL, count)
+                assertTrue("Swipe must move the editor viewport", editor.offsetY > startOffset + 24)
+            }
+        }
+    }
+
+    private fun frame(
+        scenario: ActivityScenario<SubscriptionConfigActivity>, name: String,
+        ready: () -> Boolean = { true }, action: (SubscriptionConfigActivity) -> Unit,
+    ): Double {
+        val frame = CommittedFrame()
+        scenario.onActivity { activity ->
+            frame.watch(activity.window.decorView, ready)
+            frame.start = System.nanoTime()
+            action(activity)
+        }
+        return frame.await(name)
+    }
+
+    private class CommittedFrame {
+        var start = 0L
+        private var end = 0L
+        private val committed = CountDownLatch(1)
+
+        fun watch(decor: View, ready: () -> Boolean) {
+            decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (ready()) {
+                        check(decor.isHardwareAccelerated) { "Frame timing requires a hardware-rendered window" }
+                        decor.viewTreeObserver.removeOnPreDrawListener(this)
+                        decor.viewTreeObserver.registerFrameCommitCallback {
+                            end = System.nanoTime()
+                            committed.countDown()
+                        }
+                        // Force a render transaction even if a scroll step was consumed by touch slop.
+                        decor.invalidate()
+                    } else {
+                        decor.postInvalidateOnAnimation()
+                    }
+                    return true
+                }
+            })
+            decor.postInvalidateOnAnimation()
+        }
+
+        fun await(name: String): Double {
+            assertTrue("Timed out waiting for $name", committed.await(8, TimeUnit.SECONDS))
+            return (end - start) / 1_000_000.0
+        }
+    }
+    private fun CodeEditor.selection(): Pair<Int, Int> = cursor.left to cursor.right
+
+    private fun View.descendants(): Sequence<View> = sequence {
+        yield(this@descendants)
+        if (this@descendants is ViewGroup) {
+            for (index in 0 until childCount) yieldAll(getChildAt(index).descendants())
+        }
+    }
+
+    private fun click(panel: ViewGroup, label: Int) {
+        val button = panel.descendants().single { it.contentDescription == app.getString(label) }
+        assertTrue(button.isShown && button.isEnabled && button.performClick())
+    }
+
+    private fun containsAt(text: CharSequence, at: Int, expected: String): Boolean =
+        at >= 0 && at + expected.length <= text.length && expected.indices.all { text[at + it] == expected[it] }
+
+    private fun record(label: String, runs: List<Map<String, List<Double>>>, warmup: Boolean = false): Map<String, Stats> =
+        runs.first().keys.associateWith { metric ->
+            val samples = runs.flatMap { it.getValue(metric) }
+            val sorted = samples.sorted()
+            val median = (sorted[(sorted.size - 1) / 2] + sorted[sorted.size / 2]) / 2
+            val stats = Stats(median, sorted[(sorted.size * 9 + 9) / 10 - 1], sorted.last())
+            Log.i(TAG, "$label ${if (warmup) "warmup" else "measured"} $metric ${stats.describe()} ms " +
+                "samples=[${samples.joinToString(",", transform = ::ms)}]")
+            stats
+        }
+
+    private data class Stats(val median: Double, val p90: Double, val max: Double) {
+        fun describe(): String = "median=${ms(median)} p90=${ms(p90)} max=${ms(max)}"
+    }
+
+    private data class Limit(val name: String, val stats: Stats, val typical: Int, val ceiling: Int)
+
+    private enum class Format { YAML, JSON, PLAIN }
+
+    private fun fixture(format: Format, lines: Int): String {
+        // Rules copied from subscriptions occasionally arrive as one flow array or URI list row.
+        val domains = List(1200) { "cdn-$it.assets.example" }
+        return buildString {
+            when (format) {
+                Format.YAML -> {
+                    appendLine("rules:")
+                    appendLine("  - [DOMAIN-SUFFIX, $LONG_MARKER.example, ${domains.joinToString(", ")}]")
+                }
+                Format.JSON -> {
+                    appendLine("{\"rules\":[")
+                    appendLine(" {\"domain_suffix\":[\"$LONG_MARKER.example\",${domains.joinToString(",") { "\"$it\"" }}]},")
+                }
+                Format.PLAIN -> {
+                    appendLine("[Rule]")
+                    appendLine("DOMAIN-SET,$LONG_MARKER.example,${domains.joinToString(",")}")
+                }
+            }
+            for (row in 2 until lines - 1) {
+                val suffix = if (row % 997 == 0) REPLACE_MARKER else "streaming"
+                val host = "edge-$row.$suffix.example"
+                when (format) {
+                    Format.YAML -> appendLine("  - DOMAIN-SUFFIX,$host,PROXY")
+                    Format.JSON -> appendLine(" {\"domain_suffix\":[\"$host\"],\"outbound\":\"proxy\"},")
+                    Format.PLAIN -> appendLine("DOMAIN-SUFFIX,$host,Proxy")
+                }
+            }
+            when (format) {
+                Format.YAML -> append("  - DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
+                Format.JSON -> append(" {\"domain_suffix\":[\"$TAIL_MARKER.example\"],\"outbound\":\"direct\"}]}")
+                Format.PLAIN -> append("DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
+            }
+        }.also {
+            check(it.count { c -> c == '\n' } + 1 == lines)
+            check(it.lineSequence().elementAt(1).length in 28_000..36_000)
+            check(it.toByteArray().size < 8 * 1024 * 1024)
+        }
+    }
+
+    private companion object {
+        const val TAG = "EditorPerf"
+        const val LONG_MARKER = "editor-perf-long-line"
+        const val TAIL_MARKER = "editor-perf-tail"
+        const val REPLACE_MARKER = "editor-perf-old"
+        const val REPLACEMENT = "editor-perf-replacement"
+
+        fun ms(value: Double): String = String.format(Locale.ROOT, "%.1f", value)
+    }
+}

@@ -629,5 +629,6 @@
     <string name="subscription_config_save_failed">无法保存配置。请检查文档语法和节点条目。如果分组配置已变更，请重新打开编辑器。</string>
     <string name="subscription_config_source_saved">已保存分组配置</string>
     <string name="subscription_config_source_missing">该分组尚未保存原始配置</string>
+    <string name="group_config_recovered">已从当前节点恢复 · 无法导出的节点不在编辑范围内</string>
     <string name="subscription_config_remote_draft">远程配置预览 · 保存后应用到分组</string>
 </resources>

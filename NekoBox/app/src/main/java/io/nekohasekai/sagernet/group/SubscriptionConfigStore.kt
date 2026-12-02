@@ -63,7 +63,7 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
         groupId: Long,
         content: String,
         userAgent: String,
-        updatedAtMs: Long = System.currentTimeMillis(),
+        updatedAtMs: Long? = null,
         ownedProfileIds: List<Long> = emptyList(),
     ) {
         require(groupId > 0L) { "groupId must be positive" }
@@ -72,11 +72,12 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
         require(encoded.size <= MAX_CONFIG_BYTES) {
             "Subscription configuration exceeds 8 MiB limit"
         }
+        val timestamp = updatedAtMs ?: nextTimestamp(groupId)
         ensureDirectory()
         writeAtomically(snapshotFile(groupId)) { stream ->
             DataOutputStream(stream).apply {
                 writeInt(SNAPSHOT_VERSION)
-                writeLong(updatedAtMs)
+                writeLong(timestamp)
                 writeUTF(userAgent)
                 writeInt(ownedProfileIds.size)
                 ownedProfileIds.forEach(::writeLong)
@@ -87,6 +88,14 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
         }
         configFile(groupId).delete()
         metaFile(groupId).delete()
+    }
+
+    // The editor uses this value as a revision. Same-millisecond writes and clock rollback
+    // must still invalidate drafts opened against the preceding source.
+    private fun nextTimestamp(groupId: Long): Long {
+        val previous = read(groupId)?.updatedAtMs ?: 0L
+        check(previous < Long.MAX_VALUE) { "Configuration revision exhausted" }
+        return maxOf(System.currentTimeMillis(), previous + 1L)
     }
 
     /**
@@ -139,6 +148,11 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
     @Synchronized
     fun exists(groupId: Long): Boolean = groupId > 0L &&
         (snapshotFile(groupId).isFile || configFile(groupId).isFile)
+
+    /** Includes unreadable and incomplete legacy snapshots, but not separate imported Hosts. */
+    @Synchronized
+    internal fun hasSourceFiles(groupId: Long): Boolean = groupId > 0L &&
+        (snapshotFile(groupId).exists() || configFile(groupId).exists() || metaFile(groupId).exists())
 
     @Synchronized
     fun restore(groupId: Long, previous: StoredSubscriptionConfig?) {
@@ -275,6 +289,8 @@ object SubscriptionConfigStore {
     fun read(groupId: Long): StoredSubscriptionConfig? = delegate.read(groupId)
 
     fun exists(groupId: Long): Boolean = delegate.exists(groupId)
+
+    internal fun hasSourceFiles(groupId: Long): Boolean = delegate.hasSourceFiles(groupId)
 
     fun isLocalEdit(groupId: Long): Boolean = delegate.isLocalEdit(groupId)
 

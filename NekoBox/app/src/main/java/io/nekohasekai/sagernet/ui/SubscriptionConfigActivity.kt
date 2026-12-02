@@ -6,10 +6,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.os.Build
-import android.text.Editable
 import android.text.InputType
-import android.text.Layout
-import android.text.TextWatcher
 import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.Menu
@@ -49,8 +46,13 @@ import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.text.Content
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
 
@@ -70,16 +72,19 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private lateinit var binding: LayoutSubscriptionConfigBinding
     private var groupId: Long = 0L
     private var focusDnsOnLoad: Boolean = false
-    private var savedText = ""
     private var snapshotAtMs = 0L
-    private val hasUnsavedEdits: Boolean get() = !savedText.contentEquals(binding.editor.text ?: "")
-    private var isSuppressingDirtyTracking: Boolean = false
+    private var hasUnsavedEdits = false
+    private var documentVersion = 0L
+    private var searchJob: Job? = null
+    private var cachedSearchText: Pair<Long, String>? = null
     private var isBusy: Boolean = false
     private var canFetch = false
     private var ready = false
     private var basicGroup = false
     private var wordWrap = false
-    private val history = ConfigEditHistory()
+    private val previousDocuments = ArrayDeque<Content>()
+    private val nextDocuments = ArrayDeque<Content>()
+    private var originalDocument: Content? = null
     private lateinit var findInput: EditText
     private lateinit var replacementInput: EditText
 
@@ -132,26 +137,29 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun setupEditorAndKeyboard() {
         binding.editor.apply {
-            if (Build.VERSION.SDK_INT >= 23) breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
-            setHorizontallyScrolling(!wordWrap)
-            addTextChangedListener(object : TextWatcher {
-                private var removed = ""
-                override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
-                    if (!isSuppressingDirtyTracking) removed = s.subSequence(start, start + count).toString()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setTextSize(14f)
+            setTypefaceText(android.graphics.Typeface.MONOSPACE)
+            setWordwrap(wordWrap)
+            setUndoEnabled(true)
+            val isNight = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val scheme = if (isNight) SchemeDarcula() else EditorColorScheme()
+            scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, getColour(R.color.pre26_card_canvas))
+            scheme.setColor(EditorColorScheme.TEXT_NORMAL, getColour(R.color.surge_text_primary))
+            setColorScheme(scheme)
+            subscribeAlways(ContentChangeEvent::class.java) { change ->
+                documentVersion++
+                cachedSearchText = null
+                if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT && !change.isCausedByUndoManager) {
+                    nextDocuments.clear()
                 }
-                override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
-                    if (!isSuppressingDirtyTracking) {
-                        history.record(ConfigEditHistory.Change(start, removed, s.subSequence(start, start + count).toString()))
-                        invalidateOptionsMenu()
-                    }
-                }
-                override fun afterTextChanged(s: Editable?) = Unit
-            })
+                if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
+                invalidateOptionsMenu()
+            }
         }
 
         binding.actionTab.setOnClickListener { insert("  ") }
-        binding.actionUndo.setOnClickListener { replay(undo = true) }
-        binding.actionRedo.setOnClickListener { replay(undo = false) }
 
         val extendedKeyboard = findViewById<ExtendedKeyboard>(R.id.extended_keyboard)
         extendedKeyboard.setKeyListener { symbol -> insert(symbol) }
@@ -159,8 +167,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         extendedKeyboard.submitList(listOf(":", "-", "#", "/", ".", "_", "\"", "[", "]", "{", "}"))
         extendedKeyboard.setBackgroundColor(getColour(R.color.surge_canvas))
 
-        val keyboardContainer = findViewById<LinearLayout>(R.id.keyboard_container)
-        ViewCompat.setOnApplyWindowInsetsListener(keyboardContainer) { v, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.editorFooter) { v, windowInsets ->
             val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             val systemBarInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
             val isImeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
@@ -190,24 +197,48 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun insert(value: String) {
         if (isBusy || !ready) return
-        val editor = binding.editor
-        val start = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
-        val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(start)
-        editor.text?.replace(start, end, value)
-        editor.setSelection(start + value.length)
+        binding.editor.commitText(value)
     }
 
     private fun replay(undo: Boolean) {
         if (isBusy || !ready) return
-        val change = (if (undo) history.undo() else history.redo()) ?: return
-        isSuppressingDirtyTracking = true
-        try {
-            binding.editor.text?.replace(change.start, change.start + change.before.length, change.after)
-            binding.editor.setSelection(change.start + change.after.length)
-        } finally {
-            isSuppressingDirtyTracking = false
+        val editor = binding.editor
+        if (undo && editor.canUndo()) editor.undo()
+        else if (!undo && editor.canRedo()) editor.redo()
+        else {
+            val source = if (undo) previousDocuments else nextDocuments
+            val destination = if (undo) nextDocuments else previousDocuments
+            val document = source.removeLastOrNull() ?: return
+            destination.addLast(editor.text)
+            installDocument(document)
+            hasUnsavedEdits = document !== originalDocument || editor.canUndo()
         }
         invalidateOptionsMenu()
+    }
+
+    private fun installDocument(document: Content) {
+        document.setMaxUndoStackSize(80)
+        binding.editor.setText(document, true, null)
+    }
+
+    private fun replaceDocument(document: Content) {
+        if (previousDocuments.size == 2) previousDocuments.removeFirst()
+        previousDocuments.addLast(binding.editor.text)
+        nextDocuments.clear()
+        installDocument(document)
+        hasUnsavedEdits = true
+        invalidateOptionsMenu()
+    }
+
+    private fun selectOffsets(start: Int, end: Int = start) {
+        val editor = binding.editor
+        val indexer = editor.text.indexer
+        val left = indexer.getCharPosition(start)
+        if (start == end) editor.setSelection(left.line, left.column)
+        else {
+            val right = indexer.getCharPosition(end)
+            editor.setSelectionRegion(left.line, left.column, right.line, right.column)
+        }
     }
 
     private fun setupSearchPanel() {
@@ -230,7 +261,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 setOnClickListener { action() }
             }
         findInput = field(R.string.subscription_config_find)
+        findInput.id = R.id.config_find_input
         replacementInput = field(R.string.subscription_config_replacement)
+        replacementInput.id = R.id.config_replacement_input
         val panel = binding.searchPanel
         panel.addView(LinearLayout(this).apply {
             addView(findInput)
@@ -243,7 +276,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             addView(button(R.string.subscription_config_replace) { replace(all = false) })
             addView(button(R.string.subscription_config_replace_all) { replace(all = true) })
         })
-        findInput.addTextChangedListener { findInput.error = null }
+        findInput.addTextChangedListener { searchJob?.cancel(); findInput.error = null }
         findInput.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
             find()
@@ -267,80 +300,98 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun find(backwards: Boolean = false, from: Int? = null) {
         if (!ready || isBusy) return
         val editor = binding.editor
-        val text = editor.text ?: return
+        val document = editor.text
         val query = findInput.text.toString()
         if (query.isEmpty()) return
-        val start = from ?: if (backwards) minOf(editor.selectionStart, editor.selectionEnd) - 1
-            else maxOf(editor.selectionStart, editor.selectionEnd)
-        val match = ConfigEditorSearch.match(text, query, start, backwards)
-        if (match < 0) {
-            findInput.error = getString(R.string.subscription_config_no_matches)
-        } else {
-            findInput.error = null
-            editor.requestFocus()
-            editor.setSelection(match, match + query.length)
-            editor.bringPointIntoView(match)
+        val start = from ?: if (backwards) editor.cursor.left - 1 else editor.cursor.right
+        val version = documentVersion
+        val cached = cachedSearchText?.takeIf { it.first == version }?.second
+        searchJob?.cancel()
+        searchJob = lifecycleScope.launch {
+            val (text, match) = withContext(Dispatchers.Default) {
+                val snapshot = cached ?: document.toString()
+                snapshot to ConfigEditorSearch.match(snapshot, query, start, backwards)
+            }
+            if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
+            cachedSearchText = version to text
+            if (match < 0) findInput.error = getString(R.string.subscription_config_no_matches)
+            else {
+                findInput.error = null
+                selectOffsets(match, match + query.length)
+            }
         }
     }
 
     private fun replace(all: Boolean) {
         if (!ready || isBusy) return
         val editor = binding.editor
-        val text = editor.text ?: return
+        val document = editor.text
         val query = findInput.text.toString()
         if (query.isEmpty()) return
         val replacement = replacementInput.text.toString()
         val limit = SubscriptionConfigFileStore.MAX_CONFIG_BYTES
-        if (all) {
-            val updated = try {
-                ConfigEditorSearch.replaceAll(text.toString(), query, replacement, limit)
+        val start = editor.cursor.left
+        val end = editor.cursor.right
+        val version = documentVersion
+        val cached = cachedSearchText?.takeIf { it.first == version }?.second
+        searchJob?.cancel()
+        searchJob = lifecycleScope.launch {
+            try {
+                if (all) {
+                    val result = withContext(Dispatchers.Default) {
+                        val source = cached ?: document.toString()
+                        val output = ConfigEditorSearch.replaceAll(source, query, replacement, limit)
+                        require(output == null || output.encodeToByteArray().size <= limit)
+                        when {
+                            output == null -> false to null
+                            output == source -> true to null
+                            else -> true to Content(output, true)
+                        }
+                    }
+                    if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
+                    if (!result.first) findInput.error = getString(R.string.subscription_config_no_matches)
+                    result.second?.let { updated ->
+                        replaceDocument(updated)
+                        selectOffsets(start.coerceAtMost(updated.length))
+                    }
+                } else {
+                    val match = withContext(Dispatchers.Default) {
+                        val source = cached ?: document.toString()
+                        if (end - start == query.length && ConfigEditorSearch.matchesAt(source, query, start)) start
+                        else ConfigEditorSearch.match(source, query, end, backwards = false)
+                    }
+                    if (documentVersion != version || isBusy || !binding.searchPanel.isVisible) return@launch
+                    if (match < 0) findInput.error = getString(R.string.subscription_config_no_matches)
+                    else {
+                        require(document.length.toLong() - query.length + replacement.length <= limit)
+                        document.replace(match, match + query.length, replacement)
+                        find(from = match + replacement.length)
+                    }
+                }
             } catch (_: IllegalArgumentException) {
                 replacementInput.error = getString(R.string.subscription_config_too_large)
-                return
             }
-            if (updated == null) {
-                findInput.error = getString(R.string.subscription_config_no_matches)
-            } else if (!updated.contentEquals(text)) {
-                text.replace(0, text.length, updated)
-            }
-            return
-        }
-        val start = minOf(editor.selectionStart, editor.selectionEnd)
-        val end = maxOf(editor.selectionStart, editor.selectionEnd)
-        val match = if (end - start == query.length && ConfigEditorSearch.matchesAt(text, query, start)) start
-            else ConfigEditorSearch.match(text, query, end, backwards = false)
-        if (match < 0) {
-            findInput.error = getString(R.string.subscription_config_no_matches)
-        } else if (text.length.toLong() - query.length + replacement.length > limit) {
-            replacementInput.error = getString(R.string.subscription_config_too_large)
-        } else {
-            text.replace(match, match + query.length, replacement)
-            find(from = match + replacement.length)
         }
     }
 
     private fun updateActions() {
-        binding.editor.isEnabled = ready && !isBusy
+        binding.editor.setEditable(ready && !isBusy)
         binding.configLoadingProgress.isVisible = isBusy
         val editable = ready && !isBusy
         binding.actionTab.isEnabled = editable
-        binding.actionUndo.isEnabled = editable
-        binding.actionRedo.isEnabled = editable
         binding.btnJumpDns.isEnabled = editable
         binding.btnExtractDns.isEnabled = editable
         binding.btnPreviewDnsSnippet.isEnabled = editable
         invalidateOptionsMenu()
     }
 
-    private fun setOriginalText(content: String) {
-        isSuppressingDirtyTracking = true
-        try {
-            binding.editor.setText(content)
-            savedText = content
-            history.clear()
-        } finally {
-            isSuppressingDirtyTracking = false
-        }
+    private suspend fun setOriginalText(content: String) {
+        val document = withContext(Dispatchers.Default) { Content(content, true) }
+        previousDocuments.clear()
+        nextDocuments.clear()
+        originalDocument = document
+        installDocument(document)
+        hasUnsavedEdits = false
     }
 
     private fun updateMetaBanner(group: ProxyGroup, stored: StoredSubscriptionConfig?) {
@@ -357,11 +408,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun loadInitialSubscriptionConfig() {
         lifecycleScope.launch {
-            val (group, cached) = withContext(Dispatchers.IO) {
-                val grp = SagerDatabase.groupDao.getById(groupId)
-                val file = SubscriptionConfigStore.read(groupId)
-                grp to file
-            }
+            val (group, cached) = withContext(Dispatchers.IO) { RawUpdater.loadEditableGroupConfig(groupId) }
             if (group == null || group.type !in setOf(GroupType.BASIC, GroupType.SUBSCRIPTION)) {
                 finish()
                 return@launch
@@ -370,7 +417,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
             if (basicGroup) supportActionBar?.setTitle(R.string.group_config_title)
             canFetch = !group.subscription?.link.isNullOrBlank()
             snapshotAtMs = cached?.updatedAtMs ?: 0L
-            updateMetaBanner(group, cached)
+            updateMetaBanner(group, cached?.takeIf { it.updatedAtMs >= 0L })
+            if (snapshotAtMs < 0L) binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
             if (cached != null) {
                 ready = true
                 setOriginalText(cached.content)
@@ -386,22 +434,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun jumpToDnsSection(showToastWhenMissing: Boolean) {
-        val currentText = binding.editor.text?.toString().orEmpty()
-        val offset = SubscriptionConfigStore.findDnsSectionOffset(currentText)
-        if (offset < 0) {
-            if (showToastWhenMissing) {
-                Toast.makeText(this, R.string.subscription_config_dns_not_found, Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        val safeOffset = offset.coerceIn(0, currentText.length)
-        binding.editor.requestFocus()
-        binding.editor.setSelection(safeOffset)
-        binding.editor.post {
-            val layout = binding.editor.layout ?: return@post
-            val line = layout.getLineForOffset(safeOffset)
-            val targetY = (layout.getLineTop(line) - binding.editor.height / 5).coerceAtLeast(0)
-            binding.editor.scrollTo(0, targetY)
+        val document = binding.editor.text
+        val version = documentVersion
+        lifecycleScope.launch {
+            val offset = withContext(Dispatchers.Default) { SubscriptionConfigStore.findDnsSectionOffset(document.toString()) }
+            if (documentVersion != version) return@launch
+            if (offset >= 0) selectOffsets(offset.coerceAtMost(document.length))
+            else if (showToastWhenMissing) Toast.makeText(this@SubscriptionConfigActivity,
+                R.string.subscription_config_dns_not_found, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -480,19 +520,20 @@ class SubscriptionConfigActivity : ThemedActivity() {
         lifecycleScope.launch {
             val forceProxy = DataStore.serviceState.connected
             try {
-                val body = withContext(Dispatchers.IO) {
+                val document = withContext(Dispatchers.IO) {
                     val subscription = checkNotNull(SagerDatabase.groupDao.getById(groupId)?.subscription)
-                    RawUpdater.fetchSubscriptionConfigText(
+                    val body = RawUpdater.fetchSubscriptionConfigText(
                         link = subscription.link.orEmpty(),
                         userAgents = preferredUserAgents ?: RawUpdater.DNS_CANDIDATE_USER_AGENTS,
                         forceProxy = forceProxy,
                         customUserAgent = subscription.customUserAgent.takeIf { preferredUserAgents == null },
                     ).first
+                    Content(body, true)
                 }
                 if (!isFinishing && !isDestroyed) {
                     ready = true
                     binding.subscriptionConfigMeta.setText(R.string.subscription_config_remote_draft)
-                    binding.editor.text?.let { it.replace(0, it.length, body) }
+                    replaceDocument(document)
                     if (focusDnsOnLoad) {
                         binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
                     }
@@ -554,21 +595,22 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     fun saveAndApplyEditedConfig() {
         if (isBusy || !ready || !hasUnsavedEdits) return
-        val editedText = binding.editor.text?.toString().orEmpty()
-        if (editedText.isBlank()) {
-            Toast.makeText(this, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
-            return
-        }
+        val document = binding.editor.text
         isBusy = true
         updateActions()
         lifecycleScope.launch {
             try {
+                val editedText = withContext(Dispatchers.Default) { document.toString() }
+                if (editedText.isBlank()) {
+                    Toast.makeText(this@SubscriptionConfigActivity, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
                         ?: error("Subscription group no longer exists")
                     RawUpdater.applyEditedSubscriptionConfig(group, editedText, expectedSnapshotAtMs = snapshotAtMs)
                 }
-                savedText = editedText
+                hasUnsavedEdits = false
                 if (committedCount > 0 && DataStore.serviceState.connected) {
                     SagerNet.reloadService()
                 }
@@ -605,7 +647,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         menu.findItem(R.id.action_fetch_remote_config)?.apply { isVisible = canFetch; isEnabled = !isBusy }
-        menu.findItem(R.id.action_switch_fetch_ua)?.apply { isVisible = canFetch; isEnabled = !isBusy }
+        menu.findItem(R.id.action_editor_undo)?.apply {
+            isEnabled = ready && !isBusy && (binding.editor.canUndo() || previousDocuments.isNotEmpty())
+            icon?.mutate()?.alpha = if (isEnabled) 255 else 96
+        }
+        menu.findItem(R.id.action_editor_redo)?.apply {
+            isEnabled = ready && !isBusy && (binding.editor.canRedo() || nextDocuments.isNotEmpty())
+            icon?.mutate()?.alpha = if (isEnabled) 255 else 96
+        }
         menu.findItem(R.id.action_apply)?.apply {
             isEnabled = ready && !isBusy && hasUnsavedEdits
             if (basicGroup) setTitle(R.string.save)
@@ -624,16 +673,19 @@ class SubscriptionConfigActivity : ThemedActivity() {
             R.id.action_config_wrap -> {
                 wordWrap = !wordWrap
                 item.isChecked = wordWrap
-                binding.editor.setHorizontallyScrolling(!wordWrap)
-                if (wordWrap) binding.editor.scrollTo(0, binding.editor.scrollY)
+                binding.editor.setWordwrap(wordWrap)
                 return true
             }
             R.id.action_fetch_remote_config -> {
-                confirmFetchRemoteSubscriptionConfig(preferredUserAgents = null)
+                showUserAgentPickerForFetch()
                 return true
             }
-            R.id.action_switch_fetch_ua -> {
-                showUserAgentPickerForFetch()
+            R.id.action_editor_undo -> {
+                replay(undo = true)
+                return true
+            }
+            R.id.action_editor_redo -> {
+                replay(undo = false)
                 return true
             }
             R.id.action_apply -> {
@@ -668,6 +720,15 @@ class SubscriptionConfigActivity : ThemedActivity() {
     override fun onSupportNavigateUp(): Boolean {
         onBackPressed()
         return true
+    }
+
+    override fun onDestroy() {
+        searchJob?.cancel()
+        if (::binding.isInitialized) binding.editor.release()
+        previousDocuments.clear()
+        nextDocuments.clear()
+        originalDocument = null
+        super.onDestroy()
     }
 
     companion object {
