@@ -8,9 +8,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VpnControlAndGroupDeleteTest {
-    @Test fun ratesUseTheControlBarsFixedUnit() {
-        assertEquals(listOf("--", "0.0", "0.5", "1.0", "128.4"),
-            listOf(null, -1L, 512L, 1024L, 128400L).map { formatVpnRate(it, Locale.US) })
+    @Test fun ratesPromoteUnitsWithoutShowingOneThousand() {
+        assertEquals(listOf("-- kB/s", "0.0 kB/s", "0.5 kB/s", "128.4 kB/s", "999.9 kB/s", "1.0 MB/s", "19.7 MB/s", "2.5 GB/s", "9.2 EB/s"),
+            listOf(null, -1L, 512L, 128400L, 999949L, 999950L, 19711600L, 2500000000L, Long.MAX_VALUE)
+                .map { formatVpnRate(it, Locale.US).toString() })
+        assertEquals("19,7 MB/s", formatVpnRate(19711600L, Locale.FRANCE).toString())
     }
 
     @Test fun delayThresholdsMatchTheControlBarDesign() {

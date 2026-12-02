@@ -1,0 +1,80 @@
+package io.nekohasekai.sagernet.group
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.nekohasekai.sagernet.GroupType
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.database.SubscriptionBean
+import io.nekohasekai.sagernet.ktx.applyDefaultValues
+import io.nekohasekai.sagernet.ui.GroupDnsEditorDraft
+import io.nekohasekai.sagernet.ui.detectedDohDraft
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class GroupDnsSaveInstrumentedTest {
+    @Test fun saveAndReimportPreserveExplicitChoicesAndClear() = runBlocking(Dispatchers.IO) {
+        val groups = SagerDatabase.groupDao
+        val id = groups.createGroup(ProxyGroup(name = "DNS save fixture", type = GroupType.SUBSCRIPTION,
+            subscription = SubscriptionBean().apply { autoAdoptNodeDns = true }.applyDefaultValues()))
+        try {
+            fun current() = requireNotNull(groups.getById(id))
+            suspend fun reimport(source: String) {
+                val revision = SubscriptionConfigStore.read(id)?.updatedAtMs ?: 0L
+                assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(current(), source, expectedSnapshotAtMs = revision))
+            }
+            suspend fun save(draft: GroupDnsEditorDraft) {
+                GroupDnsManagement.save(id, draft.doh.overrideChange, draft.enabledChange, draft.hosts.overrideChange)
+            }
+
+            val resolver = "https://scoped.example/dns-query"
+            val manual = "https://manual.example/dns-query"
+            val base = "proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]\ndns:\n  enable: true\n"
+            val scoped = base + "  nameserver-policy: {entry.example: $resolver}\n"
+            val defaultOnly = base + "  nameserver: [https://ordinary.example/dns-query]\n"
+            reimport(scoped)
+            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+
+            val draft = GroupDnsEditorDraft(null, "", true, null, "")
+            assertTrue(draft.doh.autofill(detectedDohDraft(ClashDnsCandidates.parse(scoped))))
+            assertFalse(draft.hasChanges)
+            draft.hosts.edit("entry.example: 192.0.2.1")
+            save(draft)
+            assertNull(current().dohOverride)
+            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+
+            draft.doh.select(resolver, setOf(resolver))
+            save(draft)
+            assertEquals(resolver, current().dohOverride)
+            reimport(defaultOnly)
+            assertTrue(current().subscription?.adoptedNodeDns.isNullOrEmpty())
+            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+
+            val edit = GroupDnsEditorDraft(resolver, resolver, true, current().hostsOverride, draft.hosts.text)
+            edit.doh.edit("\nhttps://invalid.example:65536/private-fixture")
+            edit.dohEnabled = false
+            val error = runCatching { save(edit) }.exceptionOrNull() as GroupDnsManagement.InvalidDns
+            assertEquals(2, error.lineNumber)
+            assertEquals(resolver, current().dohOverride)
+            assertTrue(current().dohEnabled)
+
+            edit.doh.edit(manual)
+            edit.dohEnabled = true
+            save(edit)
+            assertEquals(manual, current().dohOverride)
+            val clear = GroupDnsEditorDraft(manual, manual, true, null, "")
+            clear.doh.clear()
+            save(clear)
+            reimport(scoped)
+            assertEquals("", current().dohOverride)
+            assertTrue(current().effectiveNodeDnsList().isEmpty())
+        } finally {
+            SagerDatabase.proxyDao.deleteByGroup(id)
+            groups.deleteById(id)
+            SubscriptionConfigStore.delete(id)
+        }
+    }
+}

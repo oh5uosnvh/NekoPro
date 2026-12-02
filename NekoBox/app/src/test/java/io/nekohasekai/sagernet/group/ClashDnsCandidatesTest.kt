@@ -59,6 +59,8 @@ class ClashDnsCandidatesTest {
         )) assertTrue(create(pointer, bind).auto.isEmpty())
         for (servers in listOf(
             "https://dns.google/dns-query, https://cloudflare-dns.com/dns-query",
+            "https://dns.pub/dns-query",
+            "https://dns.alidns.com/dns-query",
             "$endpoint, https://dns.google/dns-query",
             "$endpoint, {malformed: true}",
             "$endpoint, 'https://mirror-b.example$path#PROXY'",
@@ -66,6 +68,18 @@ class ClashDnsCandidatesTest {
         assertTrue(profile("enable: true\nlisten: ':7874'\nproxy-server-nameserver: ['udp://127.0.0.1:7874']\nnameserver: [$endpoint, $other]").auto.isEmpty())
         assertTrue(create("udp://127.0.0.1:7874", ":7874", "respect-rules: true").auto.isEmpty())
         assertTrue(profile("listen: ':7874'\nproxy-server-nameserver: ['udp://127.0.0.1:7874']\nnameserver: [$endpoint, $other]").auto.isEmpty())
+    }
+
+    @Test fun interactiveInspectionDoesNotRescanUnsupportedStructuredRowsOutOfContext() {
+        val result = ClashDnsCandidates.parseOrScanInteractive("""
+            proxies: [{server: entry.example}]
+            dns:
+              enable: true
+              proxy-server-nameserver: ['https://resolver.example/dns-query#PROXY']
+              # https://unrelated.example/dns-query
+        """.trimIndent())
+        assertEquals(listOf(Status.UNSAFE), result.rows.map { it.status })
+        assertTrue(result.auto.isEmpty())
     }
 
     @Test

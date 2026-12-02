@@ -7,6 +7,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import com.google.android.material.snackbar.Snackbar
+import io.nekohasekai.sagernet.widget.useCardSurface
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.backup.WebDavClient
@@ -64,10 +65,10 @@ class WebDAVSettingsActivity : ThemedActivity() {
                                 WebDavClient(DataStore.webdavServer.orEmpty(), DataStore.webdavPath.orEmpty(),
                                     DataStore.webdavUsername.orEmpty(), DataStore.webdavPassword.orEmpty()).test()
                             }
-                            view?.let { Snackbar.make(it, R.string.backup_unified_test_success, Snackbar.LENGTH_LONG).show() }
+                            view?.let { Snackbar.make(it, R.string.backup_unified_test_success, Snackbar.LENGTH_LONG).useCardSurface().show() }
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (error: Exception) {
-                            view?.let { Snackbar.make(it, getString(R.string.backup_unified_test_failed, error.message.orEmpty()), Snackbar.LENGTH_LONG).show() }
+                            view?.let { Snackbar.make(it, getString(R.string.backup_unified_test_failed, error.message.orEmpty()), Snackbar.LENGTH_LONG).useCardSurface().show() }
                         } finally { testing = false; pref.isEnabled = true }
                     }
                 }

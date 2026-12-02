@@ -12,6 +12,7 @@ class GroupDnsCandidateSelectionTest {
         val current = "https://manual.example/path\n$regular"
         assertEquals("$current\n$policy", mergeDetectedDoh(current, "$regular\n$policy", setOf(regular, policy)))
         assertEquals("https://manual.example/path\n$policy", mergeDetectedDoh(current, policy, setOf(regular, policy)))
+        assertEquals("https://manual.example/path\n$policy\n$regular", mergeDetectedDoh(current, "$policy\n$regular", setOf(regular, policy)))
     }
     @Test
     fun automaticDraftPrefersNodeDohAndLeavesUnrelatedUrlsForManualReview() {
@@ -37,9 +38,10 @@ class GroupDnsCandidateSelectionTest {
         Row(Category.POLICY, "local.example", invalid, Status.LOCAL),
     ), listOf(longPolicy), true, false)
 
-    @Test fun onlyProvenPoliciesPreselectAndDuplicateRowsShareOneEndpoint() {
-        val selection = GroupDnsCandidateSelection(profile, "$regular\n$invalid\n", selectPolicies = true)
-        assertEquals(listOf(regular, longPolicy), selection.chosen.toList())
+    @Test fun explicitValuesPreselectAndDuplicateRowsShareOneEndpoint() {
+        val selection = GroupDnsCandidateSelection(profile, "$regular\n$invalid\n")
+        assertEquals(listOf(regular), selection.chosen.toList())
+        selection.setChecked(longPolicy, true)
         selection.setChecked(longPolicy, false)
         selection.setChecked(invalid, true)
         selection.setChecked(policy, true)
@@ -47,12 +49,33 @@ class GroupDnsCandidateSelectionTest {
         assertEquals(listOf(regular, policy, longPolicy), selection.chosen.toList())
     }
 
-    @Test fun managerCanConfirmEmptyButLegacyPickerCannot() {
-        val selection = GroupDnsCandidateSelection(profile, "", selectPolicies = false)
+    @Test fun managerCanRemoveSelectedCandidatesButAnUntouchedEmptyPickerCannotClear() {
+        val selection = GroupDnsCandidateSelection(profile, "")
         assertTrue(selection.chosen.isEmpty())
-        assertTrue(selection.canConfirm(allowEmpty = true))
+        assertFalse(selection.canConfirm(allowEmpty = true))
         assertFalse(selection.canConfirm(allowEmpty = false))
-        val unavailable = GroupDnsCandidateSelection(Profile(listOf(profile.rows.last()), emptyList(), true, false), "", true)
-        assertFalse(unavailable.canConfirm(allowEmpty = true))
+        val existing = GroupDnsCandidateSelection(profile, regular)
+        existing.setChecked(regular, false)
+        assertTrue(existing.canConfirm(allowEmpty = true))
+        assertFalse(existing.canConfirm(allowEmpty = false))
+    }
+
+    @Test fun loopbackAndGlobalDefaultsLeavePickerUncheckedUnlessExplicitlySelected() {
+        val text = """
+            proxies: [{server: entry.example}]
+            dns:
+              enable: true
+              listen: ':7874'
+              proxy-server-nameserver: ['udp://127.0.0.1:7874']
+              nameserver: [$regular]
+              fallback: [$policy]
+              default-nameserver: [$longPolicy]
+        """.trimIndent()
+        val parsed = io.nekohasekai.sagernet.group.ClashDnsCandidates.parseOrScanInteractive(text)
+        assertEquals(Status.SELF_REFERENCE, parsed.rows.first().status)
+        val draft = GroupDnsEditorDraft(null, "", true, null, "")
+        assertFalse(draft.doh.autofill(detectedDohDraft(parsed)))
+        assertTrue(GroupDnsCandidateSelection(parsed, draft.doh.text).chosen.isEmpty())
+        assertEquals(listOf(regular), GroupDnsCandidateSelection(parsed, regular).chosen.toList())
     }
 }

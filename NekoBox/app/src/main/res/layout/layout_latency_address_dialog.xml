@@ -11,43 +11,62 @@
         android:paddingTop="8dp"
         android:paddingEnd="24dp">
 
-        <com.google.android.material.switchmaterial.SwitchMaterial
-            android:id="@+id/latency_cloudflare"
+        <include android:id="@+id/latency_cloudflare" layout="@layout/layout_latency_switch_row" />
+
+        <include android:id="@+id/latency_gstatic" layout="@layout/layout_latency_switch_row" />
+
+        <androidx.appcompat.widget.AppCompatEditText
+            android:id="@+id/latency_custom_url"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp" />
+            android:minHeight="44dp"
+            android:padding="0dp"
+            android:background="@null"
+            android:hint="@string/latency_custom_url"
+            android:textColorHint="?android:attr/textColorSecondary"
+            android:inputType="textUri"
+            android:maxLines="1" />
 
-        <com.google.android.material.switchmaterial.SwitchMaterial
-            android:id="@+id/latency_gstatic"
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/card_stroke" />
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:minHeight="48dp" />
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginTop="4dp">
 
-        <com.google.android.material.textfield.TextInputLayout
-            android:id="@+id/latency_custom_layout"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/latency_custom_url">
-
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/latency_custom_url"
-                android:layout_width="match_parent"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:inputType="textUri"
-                android:singleLine="true" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:labelFor="@+id/latency_concurrency"
+                android:text="@string/test_concurrency"
+                android:textSize="16sp" />
 
-        <com.google.android.material.textfield.TextInputLayout
+            <androidx.appcompat.widget.AppCompatEditText
+                android:id="@id/latency_concurrency"
+                style="@style/LatencyDialogNumber" />
+        </LinearLayout>
+
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="@string/test_concurrency">
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
 
-            <com.google.android.material.textfield.TextInputEditText
-                android:id="@+id/latency_concurrency"
-                android:layout_width="match_parent"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:inputType="number"
-                android:singleLine="true" />
-        </com.google.android.material.textfield.TextInputLayout>
+                android:labelFor="@+id/latency_timeout"
+                android:text="@string/latency_timeout_title"
+                android:textSize="16sp" />
+
+            <androidx.appcompat.widget.AppCompatEditText
+                android:id="@id/latency_timeout"
+                style="@style/LatencyDialogNumber" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

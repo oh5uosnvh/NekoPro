@@ -158,7 +158,6 @@ object PrivateDnsDialogHelper {
         context: Context,
         profile: ClashDnsCandidates.Profile,
         initialEndpoints: String,
-        selectPolicies: Boolean = false,
         manager: Boolean = false,
         onSelected: (String) -> Unit,
     ): AlertDialog {
@@ -185,7 +184,7 @@ object PrivateDnsDialogHelper {
             addParagraph(context.getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
         }
 
-        val selection = GroupDnsCandidateSelection(profile, initialEndpoints, selectPolicies)
+        val selection = GroupDnsCandidateSelection(profile, initialEndpoints)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
         val dialog = MaterialAlertDialogBuilder(context)
@@ -332,6 +331,12 @@ object PrivateDnsDialogHelper {
                 setPadding(0, dp2px(8), 0, 0)
             }.also(root::addView)
         }
+        val previewNotice = TextView(activity).apply {
+            wrapCandidate()
+            setText(R.string.group_dns_manager_preview)
+            textSize = 12f
+            setPadding(0, dp2px(8), 0, 0)
+        }.also(root::addView)
 
         val input = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -435,6 +440,7 @@ object PrivateDnsDialogHelper {
             clear.isEnabled = !busy
             cancel.isEnabled = !busy
             save.isEnabled = !busy && draft.hasChanges
+            previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
             detect.isEnabled = !busy && canDetect && detectionJob == null
             config.isEnabled = !busy && canOpenConfig
             input.isEnabled = !busy
@@ -476,6 +482,7 @@ object PrivateDnsDialogHelper {
         }
         input.doAfterTextChanged {
             if (!rendering) {
+                input.error = null
                 (if (hostsTab) draft.hosts else draft.doh).edit(it.toString())
                 renderActions()
             }
@@ -491,11 +498,11 @@ object PrivateDnsDialogHelper {
         }
         cancel.setOnClickListener { dialog.dismiss() }
         dialog.setOnDismissListener { detectionJob?.cancel() }
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         root.requestFocus()
         showTab(hostsTab)
         dialog.show()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
         fun <T> runChange(failure: Int, change: suspend () -> T, completed: (T) -> Unit) {
             busy = true
@@ -506,8 +513,20 @@ object PrivateDnsDialogHelper {
                     change()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    if (dialog.isShowing) Toast.makeText(activity, failure, Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    if (dialog.isShowing) {
+                        when (e) {
+                            is GroupDnsManagement.InvalidDns -> {
+                                showTab(false)
+                                input.error = activity.getString(R.string.group_dns_manager_invalid_doh, e.lineNumber)
+                            }
+                            is GroupDnsManagement.InvalidHosts -> {
+                                showTab(true)
+                                input.error = activity.getText(R.string.group_dns_manager_invalid_hosts)
+                            }
+                            else -> Toast.makeText(activity, failure, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     return@launch
                 } finally {
                     busy = false
@@ -530,9 +549,10 @@ object PrivateDnsDialogHelper {
             })
         }
         save.setOnClickListener {
-            val overrideDoh = draft.doh.overrideForSave
-            val overrideHosts = draft.hosts.overrideForSave
-            val enabled = draft.dohEnabled
+            if (busy || !draft.hasChanges) return@setOnClickListener
+            val overrideDoh = draft.doh.overrideChange
+            val overrideHosts = draft.hosts.overrideChange
+            val enabled = draft.enabledChange
             runChange(R.string.group_dns_manager_save_failed, {
                 GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)
             }, { dialog.dismiss() })

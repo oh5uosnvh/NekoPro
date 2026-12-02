@@ -247,8 +247,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     }
 
     val connectionTestURL: String get() = connectionTestAddress.url
-    val connectionTestTimeoutMs: Int
+    var connectionTestTimeoutMs: Int
         get() = LatencySettings.timeout(configurationStore.getString(Key.CONNECTION_TEST_TIMEOUT))
+        set(value) = configurationStore.putString(Key.CONNECTION_TEST_TIMEOUT, value.toString())
     private var storedTestConcurrency by configurationStore.int("connectionTestConcurrent") { LatencySettings.DEFAULT_CONCURRENCY }
     var connectionTestConcurrent: Int
         get() = LatencySettings.concurrency(storedTestConcurrency)

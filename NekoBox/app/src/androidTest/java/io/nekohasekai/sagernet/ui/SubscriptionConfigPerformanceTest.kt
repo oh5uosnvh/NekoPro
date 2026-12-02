@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ui
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -14,8 +15,11 @@ import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -26,13 +30,16 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import io.github.rosemoe.sora.R as SoraR
 
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
@@ -42,6 +49,60 @@ class SubscriptionConfigPerformanceTest {
     @Test fun yaml() = benchmark(Format.YAML)
     @Test fun json() = benchmark(Format.JSON)
     @Test fun plain() = benchmark(Format.PLAIN)
+
+    @Test
+    fun selectingCachedTextKeepsSaveDisabledAndEditingEnablesRealSave() {
+        val original = "socks5://node.example:1080#node\n"
+        val updated = original.replace("#node", "#node-edited")
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor save", type = GroupType.BASIC))
+        try {
+            SubscriptionConfigStore.save(id, original, "editor-test")
+            ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
+                lateinit var editor: CodeEditor
+                lateinit var toolbar: Toolbar
+                fun save() = toolbar.findViewById<View>(R.id.action_apply)
+                frame(scenario, "cached editor and toolbar ready", {
+                    editor.isEditable && editor.text.toString() == original && save() != null
+                }) { activity ->
+                    editor = activity.findViewById(R.id.editor)
+                    toolbar = activity.findViewById(R.id.toolbar)
+                }
+                frame(scenario, "select cached text", { editor.selection() == (0 to original.length) }) { activity ->
+                    assertFalse(requireNotNull(save()).isEnabled)
+                    val panel = editor.getComponent(EditorTextActionWindow::class.java).view
+                    val background = panel.background as GradientDrawable
+                    assertEquals(activity.getColor(R.color.pre26_card_surface), background.color?.defaultColor)
+                    assertTrue(background.cornerRadius >= 24f * editor.dpUnit)
+                    val selectAll = panel.findViewById<ImageButton>(SoraR.id.panel_btn_select_all)
+                    assertEquals(activity.getColor(R.color.surge_text_primary), selectAll.imageTintList?.defaultColor)
+                    editor.requestFocus()
+                    assertTrue(selectAll.performClick())
+                }
+                frame(scenario, "editor save enabled after changing the document", { save()?.isEnabled == true }) {
+                    assertFalse(requireNotNull(save()).isEnabled)
+                    editor.setSelection(0, original.length - 1)
+                    assertTrue(requireNotNull(editor.onCreateInputConnection(EditorInfo())).commitText("-edited", 1))
+                    assertEquals(updated, editor.text.toString())
+                }
+                val finished = CountDownLatch(1)
+                scenario.onActivity { activity ->
+                    activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_DESTROY && activity.isFinishing) finished.countDown()
+                    })
+                    val button = requireNotNull(save())
+                    assertTrue(button.isEnabled && button.performClick())
+                }
+                assertTrue("Successful save closes the editor", finished.await(8, TimeUnit.SECONDS))
+                assertEquals(updated, SubscriptionConfigStore.read(id)?.content)
+            }
+        } finally {
+            try {
+                SubscriptionConfigStore.delete(id)
+            } finally {
+                SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+            }
+        }
+    }
 
     @Test
     fun searchOptionsUseLatestDocumentAndReplaceAllRemainsUndoable() {
@@ -76,6 +137,10 @@ class SubscriptionConfigPerformanceTest {
                         .hideSoftInputFromWindow(editor.windowToken, 0)
                 }
                 frame(scenario, "whole words with case sensitivity", { total(2) }) {
+                    // The three rows stay in visual and focus order when the panel opens.
+                    assertEquals(listOf(count, query, replacement), List(panel.childCount) { index ->
+                        (panel.getChildAt(index) as ViewGroup).getChildAt(0)
+                    })
                     click(panel, R.string.config_editor_match_case)
                     click(panel, R.string.config_editor_whole_word)
                 }

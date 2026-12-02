@@ -29,6 +29,7 @@ internal class GroupPageTransition(
     private val ids: () -> List<Long>,
     private val onSettled: (Int) -> Unit,
     private val ignoreAutomaticCallbacks: () -> Boolean,
+    private val onDragStarted: () -> Unit = {},
     private val isReady: () -> Boolean = { true },
 ) : ViewPager2.OnPageChangeCallback() {
     private var desired: Long? = null
@@ -221,6 +222,7 @@ internal class GroupPageTransition(
     }
 
     override fun onPageScrollStateChanged(state: Int) {
+        if (state == ViewPager2.SCROLL_STATE_DRAGGING) onDragStarted()
         if (ignoreAutomaticCallbacks()) return
         if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
             (tabs as? io.nekohasekai.sagernet.widget.GroupPillTabLayout)?.manualCentering = false

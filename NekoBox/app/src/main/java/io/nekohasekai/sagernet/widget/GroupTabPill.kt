@@ -125,7 +125,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
             val existing = tab.customView as? GroupTabPill
             val pill = existing ?: GroupTabPill(tab.view.context).also { tab.customView = it }
             pill.text = label
-            pill.settleSelected(tab.isSelected)
+            if (existing == null) pill.settleSelected(tab.isSelected)
             pill.minimumWidth = 0
             pill.layoutParams = (pill.layoutParams ?: ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT

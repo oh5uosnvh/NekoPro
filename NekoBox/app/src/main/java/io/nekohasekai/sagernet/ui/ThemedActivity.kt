@@ -15,6 +15,7 @@ import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.utils.Theme
+import io.nekohasekai.sagernet.widget.useCardSurface
 
 abstract class ThemedActivity : AppCompatActivity,
     androidx.preference.PreferenceFragmentCompat.OnPreferenceDisplayDialogCallback {
@@ -129,7 +130,7 @@ abstract class ThemedActivity : AppCompatActivity,
     }
 
     fun snackbar(@StringRes resId: Int): Snackbar = snackbar("").setText(resId)
-    fun snackbar(text: CharSequence): Snackbar = snackbarInternal(text).apply {
+    fun snackbar(text: CharSequence): Snackbar = snackbarInternal(text).useCardSurface().apply {
         view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text).apply {
             maxLines = 10
         }

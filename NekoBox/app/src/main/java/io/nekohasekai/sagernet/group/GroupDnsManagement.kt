@@ -13,6 +13,12 @@ import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.SingBoxDnsServerParser
 
 object GroupDnsManagement {
+    internal class InvalidDns(line: Int) : IllegalArgumentException("Invalid DNS on line $line") {
+        val lineNumber = line
+    }
+
+    internal class InvalidHosts : IllegalArgumentException("Invalid Hosts mapping")
+
     internal fun mergeDetectedHosts(
         current: Map<String, List<String>>,
         candidates: Map<String, List<String>>,
@@ -68,18 +74,25 @@ object GroupDnsManagement {
 
     internal fun draftHosts(source: String): Map<String, List<String>> = GroupHosts.fromDraft(source)
 
-    suspend fun save(groupId: Long, doh: String?, dohEnabled: Boolean, hosts: String?) {
-        withContext(Dispatchers.IO) {
+    /** Null leaves a field untouched; an empty override explicitly disables inheritance. */
+    internal suspend fun save(groupId: Long, doh: String?, dohEnabled: Boolean?, hosts: String?) {
+        if (doh == null && dohEnabled == null && hosts == null) return
+        val parsed = withContext(Dispatchers.IO) {
             validateDoh(doh)
+            hosts?.let {
+                try {
+                    GroupHosts.parseHosts(it)
+                } catch (_: IllegalArgumentException) {
+                    throw InvalidHosts()
+                }
+            }
         }
-        val savedHosts = hosts?.trim()
-        val parsed = withContext(Dispatchers.IO) { savedHosts?.let(GroupHosts::parseHosts) }
         update(groupId) { group ->
-            group.dohOverride = doh?.trim()
-            group.dohEnabled = dohEnabled
-            if (group.hostsOverride != savedHosts) {
-                group.hostsOverride = savedHosts
-                if (group.rewriteHosts) rewriteProfiles(group, parsed ?: inheritedHosts(group))
+            if (doh != null) group.dohOverride = doh.trim()
+            if (dohEnabled != null) group.dohEnabled = dohEnabled
+            if (hosts != null && group.hostsOverride != hosts.trim()) {
+                group.hostsOverride = hosts.trim()
+                if (group.rewriteHosts) rewriteProfiles(group, checkNotNull(parsed))
             }
         }
     }
@@ -92,9 +105,15 @@ object GroupDnsManagement {
         }
     }
 
-    private fun validateDoh(doh: String?) {
-        doh?.lineSequence()?.map(String::trim)?.filter(String::isNotEmpty)?.forEach {
-            SingBoxDnsServerParser.parseGroupNodeDns(it, "dns-group-validate")
+    internal fun validateDoh(doh: String?) {
+        doh?.lineSequence()?.forEachIndexed { index, line ->
+            val endpoint = line.trim()
+            if (endpoint.isEmpty()) return@forEachIndexed
+            try {
+                SingBoxDnsServerParser.parseGroupNodeDns(endpoint, "dns-group-validate")
+            } catch (_: IllegalArgumentException) {
+                throw InvalidDns(index + 1)
+            }
         }
     }
 

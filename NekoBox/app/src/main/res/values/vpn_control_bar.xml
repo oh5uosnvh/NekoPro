@@ -19,10 +19,14 @@
     <string name="vpn_bar_latency">%1$s ms</string>
     <string name="vpn_bar_latency_checking">Testing…</string>
     <string name="vpn_bar_latency_failed">Test failed</string>
-    <string name="vpn_bar_rate_down" translatable="false">▼ %1$s kB/s</string>
-    <string name="vpn_bar_rate_up" translatable="false">▲ %1$s kB/s</string>
-    <string name="vpn_bar_download">Download: %1$s kB/s</string>
-    <string name="vpn_bar_upload">Upload: %1$s kB/s</string>
-    <string name="vpn_bar_direct_download">Direct download: %1$s kB/s</string>
-    <string name="vpn_bar_direct_upload">Direct upload: %1$s kB/s</string>
+    <string name="vpn_bar_download">Download: %1$s</string>
+    <string name="vpn_bar_upload">Upload: %1$s</string>
+    <string name="vpn_bar_direct_download">Direct download: %1$s</string>
+    <string name="vpn_bar_direct_upload">Direct upload: %1$s</string>
+    <item type="id" name="vpn_bar_status" />
+    <item type="id" name="vpn_bar_delay" />
+    <item type="id" name="vpn_bar_down_arrow" />
+    <item type="id" name="vpn_bar_up_arrow" />
+    <item type="id" name="vpn_bar_toggle" />
+    <item type="id" name="vpn_bar_readouts" />
 </resources>

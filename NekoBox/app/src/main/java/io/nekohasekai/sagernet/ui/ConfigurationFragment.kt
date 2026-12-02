@@ -41,6 +41,8 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
+import io.nekohasekai.sagernet.widget.GroupPillMotion
+import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
 import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
@@ -58,6 +60,7 @@ import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.database.groupAfterRemoval
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
@@ -137,7 +140,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     lateinit var adapter: GroupPagerAdapter
-    lateinit var tabLayout: TabLayout
+    lateinit var tabLayout: GroupPillTabLayout
     lateinit var groupPager: ViewPager2
 
     /**
@@ -183,6 +186,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     private val topBar = TopBarController(this)
     private val searchScope = SearchScopeController()
     private var groupTabsMediator: TabLayoutMediator? = null
+    private var groupPillMotion: GroupPillMotion? = null
+    private val groupTabs = LinkedHashMap<Long, TabLayout.Tab>()
     private var pageTransition: GroupPageTransition? = null
     private val groupSelection = ConfigurationGroupSelection()
     private var groupSelectionPreDraw: OneShotPreDrawListener? = null
@@ -277,6 +282,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
+        groupPillMotion = GroupPillMotion(tabLayout)
         view.findViewById<View>(R.id.group_header_overlay).addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
             val height = bottom - top
             if (groupHeaderHeight != height) {
@@ -289,19 +295,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         GroupManager.addListener(adapter)
         groupPager.adapter = adapter
         groupPager.offscreenPageLimit = 1
-        groupTabsMediator = TabLayoutMediator(tabLayout, groupPager) { tab, position ->
-            val group = adapter.groupList.getOrNull(position)
-            val groupId = group?.id
-            GroupTabPill.bindTab(tab, group?.displayName())
-            tab.view.setOnClickListener { if (!restoringPager) requestGroupPage(tab.position) }
-            tabLongPressBindings.remove(tab.view)?.unbind()
-            tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
-                val group = adapter.groupList.firstOrNull { it.id == groupId }
-                if (isAdded && viewLifecycleOwnerLiveData.value != null && tab.position >= 0 && group != null) {
-                    showTabGroupMenu(anchor, group)
-                    true
-                } else false
-            }
+        // Keep Mediator's pager/swipe callbacks. Its adapter observer removes and
+        // re-adds every tab, which loses stable views and their in-flight fill.
+        groupTabsMediator = TabLayoutMediator(tabLayout, groupPager, false) { tab, position ->
+            bindGroupTab(tab, adapter.groupList[position])
         }.also { it.attach() }
         // Mediator observes pager changes, but clicks follow the staged transition.
         tabLayout.clearOnTabSelectedListeners()
@@ -323,6 +320,51 @@ class ConfigurationFragment @JvmOverloads constructor(
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
+    }
+
+    private fun bindGroupTab(tab: TabLayout.Tab, group: ProxyGroup) {
+        val id = group.id
+        GroupTabPill.bindTab(tab, group.displayName())
+        tab.view.setOnClickListener { requestGroupPage(tab.position) }
+        tabLongPressBindings.remove(tab.view)?.unbind()
+        tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
+            val current = adapter.groupList.firstOrNull { it.id == id }
+            if (isAdded && viewLifecycleOwnerLiveData.value != null && tab.position >= 0 && current != null) {
+                showTabGroupMenu(anchor, current)
+                true
+            } else false
+        }
+        groupTabs[id] = tab
+    }
+
+    /** Update membership in place. A real reorder falls back to rebuilding the strip. */
+    private fun syncGroupTabs(): Map<Long, TabLayout.Tab> {
+        val ids = adapter.groupList.map { it.id }
+        val wanted = ids.toHashSet()
+        if (groupTabs.entries.sortedBy { it.value.position }.map { it.key }.filter { it in wanted } !=
+            ids.filter { it in groupTabs }) {
+            tabLongPressBindings.values.forEach { it.unbind() }
+            tabLongPressBindings.clear()
+            tabLayout.removeAllTabs()
+            groupTabs.clear()
+        } else {
+            for (id in groupTabs.keys.filterNot { it in wanted }) {
+                val tab = groupTabs.remove(id) ?: continue
+                tabLongPressBindings.remove(tab.view)?.unbind()
+                tabLayout.removeTab(tab)
+            }
+        }
+        for ((index, group) in adapter.groupList.withIndex()) {
+            val tab = groupTabs[group.id]
+            if (tab == null) {
+                val added = tabLayout.newTab()
+                bindGroupTab(added, group)
+                tabLayout.addTab(added, index, false)
+            } else if (tab.text != group.displayName()) {
+                GroupTabPill.bindTab(tab, group.displayName())
+            }
+        }
+        return ids.associateWith { groupTabs.getValue(it) }
     }
 
     internal fun prepareConfigurationMenu(menu: Menu) {
@@ -350,11 +392,13 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
     fun requestGroupPage(position: Int) {
         if (restoringPager || groupSelection.pendingId != null) return
+        groupPillMotion?.finish()
         adapter.groupList.getOrNull(position)?.let { pageTransition?.request(it.id) }
     }
 
     internal fun selectGroupWhenReady(id: Long) {
         if (id <= 0L) return
+        groupPillMotion?.finish()
         // Record the request before writing the preference or letting a pager callback run.
         groupSelection.request(id)
         if (!select) DataStore.selectedGroup = id
@@ -375,7 +419,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupSelectionPreDraw?.removeListener()
         groupSelectionPreDraw = null
         if (isHidden) return
-        // Mediator recreates the tab views on a list update. Center using their post-layout bounds.
+        // Center using post-layout bounds, including newly inserted tabs.
         groupSelectionPreDraw = root.doOnPreDraw {
             groupSelectionPreDraw = null
             val current = groupSelection.pendingPosition(adapter.groupList.map { it.id })
@@ -402,7 +446,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
         pageTransition = GroupPageTransition(groupPager, tabLayout,
             ids = { adapter.groupList.map { it.id } },
-            ignoreAutomaticCallbacks = { restoringPager || groupSelection.pendingId != null },
+            ignoreAutomaticCallbacks = { restoringPager || groupSelection.pendingId != null || tabLayout.isViewportLocked },
+            onDragStarted = { groupPillMotion?.finish() },
             onSettled = { position ->
                 if (!restoringPager && groupSelection.acceptsPagerCallback(position, groupPager.currentItem)) {
                     onGroupPageSettled(position)
@@ -422,6 +467,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (view == null || groupSelection.pendingId != null) return@runOnMainDispatcher
                 val targetId = DataStore.editingGroup
                 if (targetId > 0 && targetId != DataStore.selectedGroup) {
+                    groupPillMotion?.finish()
                     DataStore.selectedGroup = targetId
                     val targetIndex = adapter.groupList.indexOfFirst { it.id == targetId }
                     if (targetIndex >= 0) {
@@ -453,6 +499,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         searchResultsAdapter = null
         groupSelectionPreDraw?.removeListener()
         groupSelectionPreDraw = null
+        groupPillMotion?.finish()
+        groupPillMotion = null
+        groupTabs.clear()
         groupTabsMediator?.detach()
         groupTabsMediator = null
         if (::groupPager.isInitialized) pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
@@ -621,6 +670,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            groupPillMotion?.finish()
             topBar.collapseSearch()
             topBar.dismissGroupPicker(immediate = true)
         } else {
@@ -1617,6 +1667,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         var groupFragments: HashMap<Long, GroupFragment> = HashMap()
 
         private var reloadJob: Job? = null
+        // Restore and ordinary insertion both add IDs, so keep the restore cause.
+        private val restoredGroups = mutableSetOf<Long>()
+        private val recentlyRemovedGroups = LinkedHashSet<Long>()
 
         fun reload() {
             val owner = viewLifecycleOwnerLiveData.value ?: return
@@ -1637,22 +1690,94 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 if (viewLifecycleOwnerLiveData.value !== owner || adapter !== this@GroupPagerAdapter) return@launch
 
-                // Resolve against the arriving list using the latest selection, not a stale DB snapshot.
                 val ids = newGroupList.map { it.id }
+                val oldIds = groupList.map { it.id }
+                // A generic reload can observe a committed deletion before its callback.
+                val visibleIds = ids.toHashSet()
+                val removed = groupList.filter { !it.ungrouped && it.id !in visibleIds }.map { it.id }
+                // An unrelated reload can also be the first to observe a restored ID.
+                val restored = ids.any { it !in oldIds && (it in restoredGroups || it in recentlyRemovedGroups) }
+                restoredGroups.clear()
+                recentlyRemovedGroups.removeAll(visibleIds)
+                recentlyRemovedGroups.addAll(removed)
+                while (recentlyRemovedGroups.size > 64) recentlyRemovedGroups.remove(recentlyRemovedGroups.first())
+                if (removed.isNotEmpty() || restored) {
+                    val current = groupSelection.pendingId ?: oldIds.getOrNull(groupPager.currentItem)
+                    val selectedWasRemoved = current != null && current in removed
+                    val keepId = if (current != null && selectedWasRemoved) {
+                        groupAfterRemoval(oldIds.filter { it == current || it in ids }, current, current)
+                    } else current
+                    applyGroupMutation(newGroupList, keepId, selectedWasRemoved)
+                    return@launch
+                }
+
+                // Profile-only refreshes must not interrupt a running strip animation.
+                if (oldIds == ids && groupSelection.pendingId == null) {
+                    groupList = newGroupList
+                    syncGroupTabs()
+                    return@launch
+                }
+                groupPillMotion?.finish()
+                // Resolve against the arriving list using the latest selection, not a stale DB snapshot.
                 val preferred = selectedItem?.groupId ?: DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
                 groupSelection.restore(ids, preferred)
                 restoringPager = true
                 try {
                     resetPageTransition()
                     selectedGroupIndex = groupSelection.pendingPosition(ids)
-                    groupList = newGroupList
-                    notifyDataSetChanged()
-                    tabLayout.isGone = groupList.isEmpty()
-                    toolbar.elevation = 0F
+                    replaceGroups(newGroupList)
                 } finally {
                     restoringPager = false
                 }
                 applyPendingGroupSelection()
+            }
+        }
+
+        private fun replaceGroups(groups: ArrayList<ProxyGroup>): Map<Long, TabLayout.Tab> {
+            groupList = groups
+            val ids = groups.mapTo(HashSet()) { it.id }
+            groupFragments.keys.retainAll(ids)
+            val tabs = syncGroupTabs()
+            notifyDataSetChanged()
+            tabLayout.isGone = groups.isEmpty()
+            toolbar.elevation = 0F
+            return tabs
+        }
+
+        private fun applyGroupMutation(groups: ArrayList<ProxyGroup>, keepId: Long?, revealSelection: Boolean) {
+            val ids = groups.map { it.id }
+            val selectedId = keepId?.takeIf(ids::contains) ?: ids.firstOrNull()
+            val position = ids.indexOf(selectedId)
+            val before = groupTabs.entries.sortedBy { it.value.position }.associate { it.key to it.value }
+            groupSelectionPreDraw?.removeListener()
+            groupSelectionPreDraw = null
+            restoringPager = true
+            try {
+                resetPageTransition()
+                selectedGroupIndex = position
+                val align = {
+                    if (position >= 0) {
+                        if (groupPager.currentItem != position) groupPager.setCurrentItem(position, false)
+                        val tab = tabLayout.getTabAt(position)
+                        if (tab?.isSelected == false) tabLayout.selectTab(tab, false)
+                        for ((id, item) in groupTabs) item.view.isSelected = id == selectedId
+                    }
+                }
+                val motion = groupPillMotion
+                if (motion != null && !isHidden && tabLayout.isShown && tabLayout.isLaidOut && before.isNotEmpty()) {
+                    motion.change(before, ids, selectedId, revealSelection, { replaceGroups(groups) }, align)
+                } else {
+                    motion?.finish()
+                    replaceGroups(groups)
+                    align()
+                    for ((id, tab) in groupTabs) (tab.customView as? GroupTabPill)?.settleSelected(id == selectedId)
+                }
+                if (selectedId != null) {
+                    groupSelection.pendingId?.let(groupSelection::complete)
+                    onGroupPageSettled(position)
+                }
+            } finally {
+                restoringPager = false
             }
         }
 
@@ -1687,31 +1812,29 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         override suspend fun groupRestored(group: ProxyGroup) {
-            tabLayout.post { if (view != null && adapter === this@GroupPagerAdapter) reload() }
+            onMainDispatcher {
+                if (view == null || adapter !== this@GroupPagerAdapter) return@onMainDispatcher
+                restoredGroups.add(group.id)
+                reload()
+            }
         }
 
         override suspend fun groupRemoved(groupId: Long) {
-            tabLayout.post {
-                if (view == null || adapter !== this@GroupPagerAdapter) return@post
-                val index = groupList.indexOfFirst { it.id == groupId }
-                if (index < 0) return@post
-                val current = groupSelection.pendingId ?: if (select) groupList.getOrNull(groupPager.currentItem)?.id
-                    else DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
-                io.nekohasekai.sagernet.database.groupAfterRemoval(groupList.map { it.id }, groupId, current ?: -1L)
-                    ?.let(groupSelection::request)
-                groupFragments.remove(groupId)
+            onMainDispatcher {
+                if (view == null || adapter !== this@GroupPagerAdapter) return@onMainDispatcher
                 reload()
             }
         }
 
         override suspend fun groupUpdated(group: ProxyGroup) {
             tabLayout.post {
+                if (view == null || adapter !== this@GroupPagerAdapter) return@post
                 val index = groupList.indexOfFirst { it.id == group.id }
                 if (index < 0) return@post
                 val orderChanged = groupList[index].userOrder != group.userOrder
                 groupList[index] = group
                 if (orderChanged) reload() else {
-                    tabLayout.getTabAt(index)?.let { GroupTabPill.bindTab(it, group.displayName()) }
+                    groupTabs[group.id]?.let { GroupTabPill.bindTab(it, group.displayName()) }
                 }
             }
         }
@@ -1735,9 +1858,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         override suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean) = Unit
 
         override suspend fun onRemoved(groupId: Long, profileId: Long) {
-            val group = groupList.find { it.id == groupId } ?: return
-            if (group.ungrouped && SagerDatabase.proxyDao.countByGroup(groupId) == 0L) {
-                reload()
+            val ungrouped = onMainDispatcher { groupList.any { it.id == groupId && it.ungrouped } }
+            if (ungrouped && SagerDatabase.proxyDao.countByGroup(groupId) == 0L) onMainDispatcher {
+                if (view != null && adapter === this@GroupPagerAdapter) reload()
             }
         }
     }

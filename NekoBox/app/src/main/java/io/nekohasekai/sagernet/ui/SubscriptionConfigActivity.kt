@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.Build
 import android.text.InputType
 import android.text.format.Formatter
 import android.view.KeyEvent
@@ -15,8 +18,7 @@ import android.view.MenuItem
 import android.view.ViewGroup.MarginLayoutParams
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
-import android.widget.LinearLayout
+import android.widget.ImageButton
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.TooltipCompat
@@ -41,7 +43,6 @@ import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
-import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.CancellationException
@@ -54,9 +55,12 @@ import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.text.Content
+import io.github.rosemoe.sora.widget.CodeEditor
+import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
-import io.github.rosemoe.sora.widget.style.builtin.HandleStyleDrop
+import io.github.rosemoe.sora.widget.style.SelectionHandleStyle
+import io.github.rosemoe.sora.R as SoraR
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
 import java.util.regex.PatternSyntaxException
@@ -94,11 +98,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private val previousDocuments = ArrayDeque<Content>()
     private val nextDocuments = ArrayDeque<Content>()
     private var originalDocument: Content? = null
-    private lateinit var findInput: EditText
-    private lateinit var replacementInput: EditText
-    private lateinit var matchCase: MaterialButton
-    private lateinit var wholeWord: MaterialButton
-    private lateinit var regex: MaterialButton
+    private val findInput get() = binding.configFindInput
+    private val replacementInput get() = binding.configReplacementInput
 
     private enum class SearchAction { COUNT, NEXT, PREVIOUS, REPLACE, REPLACE_ALL }
 
@@ -173,12 +174,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
             scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, getColour(R.color.pre26_card_canvas))
             scheme.setColor(EditorColorScheme.TEXT_NORMAL, getColour(R.color.surge_text_primary))
             scheme.setColor(EditorColorScheme.SELECTION_INSERT, getColour(R.color.surge_text_primary))
-            scheme.setColor(EditorColorScheme.SELECTION_HANDLE, getColour(R.color.surge_text_primary))
+            scheme.setColor(EditorColorScheme.SELECTION_HANDLE, getColour(R.color.config_editor_handle))
             setColorScheme(scheme)
-            setCursorWidth(dp2px(2).toFloat())
+            setCursorWidth(1.5f * dpUnit)
             setCursorAnimationEnabled(false)
             setCursorBlinkPeriod(0)
-            setSelectionHandleStyle(HandleStyleDrop(this@SubscriptionConfigActivity))
+            setSelectionHandleStyle(ConfigEditorHandle(dpUnit))
+            styleTextActions(this)
             subscribeAlways(ContentChangeEvent::class.java) { change ->
                 documentVersion++
                 cachedSearchText = null
@@ -219,6 +221,34 @@ class SubscriptionConfigActivity : ThemedActivity() {
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)
+    }
+
+    private fun styleTextActions(editor: CodeEditor) {
+        // Keep Sora's popup positioning, gestures, and clipboard actions.
+        val panel = editor.getComponent(EditorTextActionWindow::class.java).view
+        panel.background = GradientDrawable().apply {
+            cornerRadius = 24f * editor.dpUnit
+            setColor(getColour(R.color.pre26_card_surface))
+        }
+        panel.clipToOutline = true
+        val tint = ColorStateList(
+            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(getColour(R.color.surge_text_secondary), 128),
+                getColour(R.color.surge_text_primary),
+            ),
+        )
+        fun action(id: Int, label: Int) {
+            panel.findViewById<ImageButton>(id).apply {
+                imageTintList = tint
+                if (label != 0) contentDescription = getString(label)
+            }
+        }
+        action(SoraR.id.panel_btn_select_all, android.R.string.selectAll)
+        action(SoraR.id.panel_btn_copy, android.R.string.copy)
+        action(SoraR.id.panel_btn_paste, android.R.string.paste)
+        action(SoraR.id.panel_btn_cut, android.R.string.cut)
+        action(SoraR.id.panel_btn_long_select, 0)
     }
 
     private fun setupQuickActions() {
@@ -278,24 +308,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun setupSearchPanel() {
-        fun field(label: Int) = EditText(this).apply {
-            setHint(label)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_SEARCH
-            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = EditText.IMPORTANT_FOR_AUTOFILL_NO
-            setSingleLine()
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        fun button(label: Int, glyph: String? = null, action: () -> Unit) =
-            MaterialButton(this, null, R.attr.borderlessButtonStyle).apply {
-                text = glyph ?: getString(label)
-                contentDescription = getString(label)
-                minimumWidth = dp2px(40)
-                minWidth = dp2px(40)
-                setPadding(dp2px(4), 0, dp2px(4), 0)
-                isAllCaps = false
-                setOnClickListener { action() }
-            }
         fun bindOption(control: MaterialButton, label: Int) = control.apply {
             isCheckable = true
             // MaterialButton toggles in performClick; the listener makes the view clickable.
@@ -310,25 +322,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 invalidateSearch()
             }
         }
-        findInput = field(R.string.subscription_config_find)
-        findInput.id = R.id.config_find_input
-        replacementInput = field(R.string.subscription_config_replacement)
-        replacementInput.id = R.id.config_replacement_input
-        val panel = binding.searchPanel
-        panel.addView(LinearLayout(this).apply {
-            addView(findInput)
-            addView(button(R.string.subscription_config_previous_match, "↑") { runSearch(SearchAction.PREVIOUS) })
-            addView(button(R.string.subscription_config_next_match, "↓") { runSearch(SearchAction.NEXT) })
-            addView(button(R.string.subscription_config_close_search, "×") { showSearchPanel(false) })
-        }, 0)
-        panel.addView(LinearLayout(this).apply {
-            addView(replacementInput)
-            addView(button(R.string.subscription_config_replace) { runSearch(SearchAction.REPLACE) })
-            addView(button(R.string.subscription_config_replace_all) { runSearch(SearchAction.REPLACE_ALL) })
-        })
-        matchCase = bindOption(binding.searchMatchCase, R.string.config_editor_match_case)
-        wholeWord = bindOption(binding.searchWholeWord, R.string.config_editor_whole_word)
-        regex = bindOption(binding.searchRegex, R.string.config_editor_regex)
+        bindOption(binding.searchMatchCase, R.string.config_editor_match_case)
+        bindOption(binding.searchWholeWord, R.string.config_editor_whole_word)
+        bindOption(binding.searchRegex, R.string.config_editor_regex)
+        binding.searchPrevious.setOnClickListener { runSearch(SearchAction.PREVIOUS) }
+        binding.searchNext.setOnClickListener { runSearch(SearchAction.NEXT) }
+        binding.searchClose.setOnClickListener { showSearchPanel(false) }
+        binding.searchReplace.setOnClickListener { runSearch(SearchAction.REPLACE) }
+        binding.searchReplaceAll.setOnClickListener { runSearch(SearchAction.REPLACE_ALL) }
         findInput.addTextChangedListener { invalidateSearch() }
         replacementInput.addTextChangedListener {
             replacementInput.error = null
@@ -370,7 +371,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
         cancelSearch()
         searchResults = null
         presentedMatch = null
-        if (!::findInput.isInitialized) return
         findInput.error = null
         replacementInput.error = null
         runSearch(SearchAction.COUNT)
@@ -394,7 +394,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun runSearch(action: SearchAction, from: Int? = null) {
         if (!ready || isBusy || !binding.searchPanel.isVisible) return
-        val query = ConfigEditorSearch.Query(findInput.text.toString(), matchCase.isChecked, wholeWord.isChecked, regex.isChecked)
+        val query = ConfigEditorSearch.Query(findInput.text.toString(), binding.searchMatchCase.isChecked,
+            binding.searchWholeWord.isChecked, binding.searchRegex.isChecked)
         if (query.text.isEmpty()) {
             binding.searchMatchCount.text = getString(R.string.config_editor_match_total, 0)
             return
@@ -834,4 +835,36 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 .putExtra(EXTRA_GROUP_ID, groupId)
                 .putExtra(EXTRA_FOCUS_DNS, focusDns)
     }
+}
+
+private class ConfigEditorHandle(private val dpUnit: Float) : SelectionHandleStyle {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val drop = Path().apply {
+        moveTo(0f, 0f)
+        cubicTo(4f, 5f, 9f, 8f, 9f, 13f)
+        cubicTo(9f, 18f, 5f, 22f, 0f, 22f)
+        cubicTo(-5f, 22f, -9f, 18f, -9f, 13f)
+        cubicTo(-9f, 8f, -4f, 5f, 0f, 0f)
+        close()
+    }
+    private var alpha = 255
+    private var scale = 1f
+
+    override fun draw(
+        canvas: Canvas, handleType: Int, x: Float, y: Float, rowHeight: Int, color: Int,
+        descriptor: SelectionHandleStyle.HandleDescriptor,
+    ) {
+        val size = dpUnit * scale
+        val save = canvas.save()
+        canvas.translate(x, y)
+        canvas.scale(size, size)
+        paint.color = color
+        paint.alpha = alpha
+        canvas.drawPath(drop, paint)
+        canvas.restoreToCount(save)
+        descriptor.set(x - 9f * size, y, x + 9f * size, y + 22f * size, SelectionHandleStyle.ALIGN_CENTER)
+    }
+
+    override fun setAlpha(alpha: Int) { this.alpha = alpha }
+    override fun setScale(factor: Float) { scale = factor }
 }

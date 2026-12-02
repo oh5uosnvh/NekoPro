@@ -36,9 +36,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     fun saveState(state: Bundle) { pendingExport?.let { state.putLong("native.group.export", it) } }
     fun bindUndo() {
         val activity = host.activity as? MainActivity ?: return
-        undo = DurableUndoSnackbar(activity, host.viewLifecycleOwner).also { snackbar ->
-            snackbar.restore(DeleteUndoScope.GROUPS, onRestored = ::reloadGroups)
-        }
+        undo = DurableUndoSnackbar(activity, host.viewLifecycleOwner).also { it.restore(DeleteUndoScope.GROUPS) }
     }
 
     fun close() {
@@ -46,9 +44,6 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         undo = null
     }
 
-    private fun reloadGroups() {
-        if (host.isAdded && host.view != null) host.adapter.reload()
-    }
     private fun launch(block: suspend () -> Unit) = host.lifecycleScope.launch {
         try { block() }
         catch (e: CancellationException) { throw e }
@@ -98,7 +93,8 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
                 }
                 val message = if (delete) host.getString(R.string.native_group_deleted, group.displayName()) else null
                 if (undo == null) bindUndo()
-                undo?.show(batch, message, onRestored = ::reloadGroups)
+                // DurableDeleteManager dispatches groupRestored or postReload after committing undo.
+                undo?.show(batch, message)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

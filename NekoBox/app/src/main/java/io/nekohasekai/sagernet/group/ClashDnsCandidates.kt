@@ -65,7 +65,7 @@ internal object ClashDnsCandidates {
     // These are common public examples, not proof that every other host is private.
     private val publicDohDomains = setOf(
         "dns.google", "dns.google.com", "cloudflare-dns.com", "one.one.one.one",
-        "quad9.net", "opendns.com", "dns.alidns.com", "doh.pub", "doh.360.cn",
+        "quad9.net", "opendns.com", "dns.alidns.com", "dns.pub", "doh.pub", "dot.pub", "doh.360.cn",
         "dns.adguard.com", "adguard-dns.com", "dns0.eu", "cleanbrowsing.org", "dns.sb",
         "controld.com", "freedns.controld.com", "doh.opendns.com", "dns.nextdns.io",
     )
@@ -147,9 +147,9 @@ internal object ClashDnsCandidates {
      */
     fun parseOrScanInteractive(text: String, nodeAddresses: Collection<String>? = null): Profile {
         val structured = parse(text, nodeAddresses)
-        if (structured.hasDns && structured.rows.any { it.selectable != null }) {
-            return structured
-        }
+        // Scanning a declared DNS section can reinterpret unsupported entries or URL fragments
+        // without the category, listener and routing context that made them unsafe.
+        if (structured.hasDns || structured.malformed) return structured
         val scannedRows = scanEmbeddedEncryptedDnsRows(text)
         if (scannedRows.isEmpty()) return structured
         val mergedRows = (structured.rows + scannedRows).take(MAX_ROWS)

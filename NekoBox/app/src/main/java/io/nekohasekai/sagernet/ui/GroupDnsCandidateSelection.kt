@@ -5,29 +5,29 @@ import io.nekohasekai.sagernet.group.ClashDnsCandidates
 /** Only the validated, node-scoped resolver chain can fill DoH automatically. */
 internal fun detectedDohDraft(profile: ClashDnsCandidates.Profile): String = profile.auto.joinToString("\n")
 
-/** Applying a picker must not silently remove or move manually entered, unlisted resolvers. */
+/** Apply the chosen order to candidate slots while keeping unlisted manual resolvers. */
 internal fun mergeDetectedDoh(current: String, chosen: String, selectable: Set<String>): String {
     val ordered = current.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
     val choices = chosen.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
-    val keep = choices.toSet()
-    return (ordered.filter { it !in selectable || it in keep } + choices.filterNot { it in ordered }).joinToString("\n")
+    val remaining = choices.iterator()
+    return buildList {
+        for (endpoint in ordered) {
+            if (endpoint !in selectable) add(endpoint)
+            else if (remaining.hasNext()) add(remaining.next())
+        }
+        while (remaining.hasNext()) add(remaining.next())
+    }.joinToString("\n")
 }
 
 /** One ordered selection even when the same resolver appears in several categories. */
 internal class GroupDnsCandidateSelection(
     profile: ClashDnsCandidates.Profile,
     initialEndpoints: String,
-    selectPolicies: Boolean,
 ) {
     private val selectable = profile.rows.mapNotNull { it.selectable }.toSet()
     private val selected = initialEndpoints.lineSequence().map(String::trim)
         .filter { it in selectable }.toCollection(linkedSetOf())
-
-    init {
-        if (selectPolicies) {
-            profile.auto.filter { it in selectable }.forEach(selected::add)
-        }
-    }
+    private val allowDeselectAll = selected.isNotEmpty()
 
     val chosen: Set<String> get() = selected
 
@@ -37,5 +37,5 @@ internal class GroupDnsCandidateSelection(
     }
 
     fun canConfirm(allowEmpty: Boolean): Boolean =
-        selected.isNotEmpty() || allowEmpty && selectable.isNotEmpty()
+        selected.isNotEmpty() || allowEmpty && allowDeselectAll
 }

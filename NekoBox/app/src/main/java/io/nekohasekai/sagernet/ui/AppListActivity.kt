@@ -35,6 +35,7 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.utils.PackageCache
 import io.nekohasekai.sagernet.widget.ListListener
+import io.nekohasekai.sagernet.widget.useCardSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -275,7 +276,7 @@ class AppListActivity : ThemedActivity() {
                     binding.list,
                     if (success) R.string.action_export_msg else R.string.action_export_err,
                     Snackbar.LENGTH_LONG
-                ).show()
+                ).useCardSurface().show()
                 return true
             }
 
@@ -289,14 +290,14 @@ class AppListActivity : ThemedActivity() {
                         DataStore.routePackages = apps
                         Snackbar.make(
                             binding.list, R.string.action_import_msg, Snackbar.LENGTH_LONG
-                        ).show()
+                        ).useCardSurface().show()
                         initProxiedUids(apps)
                         appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
                         return true
                     } catch (_: IllegalArgumentException) {
                     }
                 }
-                Snackbar.make(binding.list, R.string.action_import_err, Snackbar.LENGTH_LONG).show()
+                Snackbar.make(binding.list, R.string.action_import_err, Snackbar.LENGTH_LONG).useCardSurface().show()
             }
         }
         return super.onOptionsItemSelected(item)

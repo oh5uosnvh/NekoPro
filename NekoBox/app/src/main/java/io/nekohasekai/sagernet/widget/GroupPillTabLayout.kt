@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.widget
 
 import android.content.Context
+import android.graphics.Canvas
 import android.util.AttributeSet
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.R
@@ -10,6 +11,20 @@ class GroupPillTabLayout @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = R.attr.tabStyle,
 ) : TabLayout(context, attrs, defStyleAttr) {
     var manualCentering = false
+    internal var drawLeavingPills: ((Canvas) -> Unit)? = null
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        // Children are in strip coordinates. Ghosts use viewport coordinates so
+        // they can still draw past the new strip edge after deleting the last tab.
+        drawLeavingPills?.let { draw ->
+            val save = canvas.save()
+            canvas.translate(scrollX.toFloat(), 0f)
+            canvas.clipRect(0, 0, width, height)
+            draw(canvas)
+            canvas.restoreToCount(save)
+        }
+    }
 
     // Separate from click centering: a tab rebuild must also reject animator/property
     // writes and HorizontalScrollView's computeScroll (which bypasses scrollTo).
@@ -24,6 +39,12 @@ class GroupPillTabLayout @JvmOverloads constructor(
 
     internal fun restoreViewport() {
         lockedScrollX?.let { super.scrollTo(it, 0) }
+    }
+
+    /** Retarget after measuring the new strip, without starting another scroller. */
+    internal fun updateLockedViewport(scrollX: Int) {
+        lockedScrollX = scrollX
+        restoreViewport()
     }
 
     internal fun unlockViewport() {
@@ -66,6 +87,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
     }
     override fun selectTab(tab: Tab?, updateIndicator: Boolean) {
         // Preserve selected Tab metadata/callbacks, but do not launch a competing scroll animator.
+        if (isViewportLocked && tab != null && tab.position == selectedTabPosition) return
         super.selectTab(tab, updateIndicator && !manualCentering && !isViewportLocked)
     }
 }

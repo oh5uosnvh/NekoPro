@@ -13,6 +13,7 @@
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">Enable group DoH</string>
     <string name="group_dns_manager_manual_priority">Manual DNS in group settings takes priority over this DoH setting.</string>
+    <string name="group_dns_manager_preview">Detected group DNS preview. Use Detect and confirm the selection to save it as an override.</string>
     <string name="group_dns_manager_doh_hint">One resolver per line\nhttps://example.com/dns-query</string>
     <string name="group_dns_manager_hosts_hint">node.example: 192.0.2.1\nalias.example: node.example</string>
     <string name="group_dns_manager_swap">Swap original and mapped node addresses</string>
@@ -21,6 +22,8 @@
     <string name="group_dns_manager_clear">Clear</string>
     <string name="group_dns_manager_detect">Detect</string>
     <string name="group_dns_manager_save_failed">Could not save DoH or Hosts. Check the editor text and try again.</string>
+    <string name="group_dns_manager_invalid_doh">Invalid DNS resolver on line %1$d.</string>
+    <string name="group_dns_manager_invalid_hosts">Enter valid Hosts mappings.</string>
     <string name="group_dns_manager_swap_failed">Could not switch node addresses. Check the Hosts mappings.</string>
     <string name="group_dns_manager_hosts_candidates">Hosts candidates</string>
     <string name="group_dns_manager_empty_candidates">No matching entries found for this group.</string>

@@ -217,10 +217,6 @@
             app:key="connectionTestURL"
             app:persistent="false"
             app:title="@string/connection_test_url" />
-        <EditTextPreference
-            app:defaultValue="@string/default_connection_test_timeout"
-            app:key="connectionTestTimeoutMs"
-            app:title="@string/latency_timeout_title" />
         <SwitchPreference
             app:icon="@drawable/baseline_construction_24"
             app:key="enableClashAPI"
