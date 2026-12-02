@@ -284,8 +284,8 @@ object RawUpdater : GroupUpdater() {
                 check(current.type == GroupType.SUBSCRIPTION)
                 checkSnapshotRevision(current.id, SubscriptionConfigStore.read(current.id), expectedSnapshotAtMs)
                 val subscription = checkNotNull(current.subscription)
-                val adopted = if (subscription.autoAdoptNodeDns == true && current.manualNodeDns() == null) {
-                    extractClashProxyServerNameservers(editedText)
+                val adopted = if (subscription.autoAdoptNodeDns == true) {
+                    extractClashProxyServerNameservers(editedText, parsedProxies)
                 } else emptyList()
                 current to commitSubscriptionSnapshot(
                     proxyGroup = current,
@@ -294,7 +294,6 @@ object RawUpdater : GroupUpdater() {
                     adoptedNodeDnsCandidate = adopted,
                     userInterface = null,
                     byUser = byUser,
-                    clearAdoptedDnsWhenEmpty = true,
                     rawSource = editedText to SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT,
                 )
             }
@@ -414,7 +413,10 @@ object RawUpdater : GroupUpdater() {
             }
         }
         val link = subscription.link.orEmpty()
-        val requireAdoptedDns = proxyGroup.requiresNodeDnsAdoption()
+        // Once a scoped resolver is in use, an automatic refresh must not replace its snapshot
+        // with a response that omits the policy. A new/legacy group can still accept nodes and Hosts.
+        val requireAdoptedDns = !byUser && proxyGroup.requiresNodeDnsAdoption() &&
+            !subscription.adoptedNodeDns.isNullOrBlank()
         var adoptedNodeDnsCandidate: List<String> = emptyList()
         var proxies: List<AbstractBean>
         var downloadedRawText: String? = null
@@ -437,10 +439,10 @@ object RawUpdater : GroupUpdater() {
                 error(app.getString(R.string.group_dns_candidates_refresh_failed))
             }
             if (proxies.isEmpty()) error(app.getString(R.string.no_proxies_found_in_subscription))
-            if (requireAdoptedDns) {
-                adoptedNodeDnsCandidate = extractClashProxyServerNameservers(contentText)
-                if (adoptedNodeDnsCandidate.isEmpty()) error(app.getString(R.string.group_dns_candidates_auto_missing))
+            if (subscription.autoAdoptNodeDns == true) {
+                adoptedNodeDnsCandidate = extractClashProxyServerNameservers(contentText, proxies)
             }
+            if (requireAdoptedDns && adoptedNodeDnsCandidate.isEmpty()) error(app.getString(R.string.group_dns_candidates_auto_missing))
             downloadedRawText = contentText
             winningUserAgent = "content-uri"
         } else {
@@ -471,11 +473,9 @@ object RawUpdater : GroupUpdater() {
                         val parsed = parseSubscription(responseText).orEmpty()
                         if (parsed.isEmpty()) return@withSubscriptionResponse false
 
-                        val candidateDns = if (requireAdoptedDns) {
-                            extractClashProxyServerNameservers(responseText)
-                        } else {
-                            extractClashProxyServerNameservers(responseText)
-                        }
+                        val candidateDns = if (subscription.autoAdoptNodeDns == true) {
+                            extractClashProxyServerNameservers(responseText, parsed)
+                        } else emptyList()
                         if (requireAdoptedDns && candidateDns.isEmpty()) {
                             validNodesWithoutDns = true
                             return@withSubscriptionResponse false
@@ -490,7 +490,7 @@ object RawUpdater : GroupUpdater() {
                             )
                         }
                         proxies = parsed
-                        adoptedNodeDnsCandidate = if (subscription.autoAdoptNodeDns == true) candidateDns else emptyList()
+                        adoptedNodeDnsCandidate = candidateDns
                         downloadedRawText = responseText
                         winningUserAgent = candidate
                         true
@@ -530,7 +530,6 @@ object RawUpdater : GroupUpdater() {
         adoptedNodeDnsCandidate: List<String>,
         userInterface: GroupManager.Interface?,
         byUser: Boolean,
-        clearAdoptedDnsWhenEmpty: Boolean = false,
         suggestedTitle: String? = null,
         rawSource: Pair<String, String>? = null,
     ): Int {
@@ -549,11 +548,17 @@ object RawUpdater : GroupUpdater() {
         }
         var proxies = proxiesMap.values.toList()
 
-        // A group resolver must see the original node hostname, not a public DNS result.
+        // A group resolver or Hosts mapping must see the original node hostname.
         if (subscription.forceResolve == true && !proxyGroup.rewriteHosts && savedManualDns == null &&
             adoptedNodeDnsCandidate.isEmpty() && proxyGroup.effectiveNodeDnsList().isEmpty()
         ) {
-            forceResolve(proxies, proxyGroup.id, proxyGroup.effectiveNodeDnsList())
+            val hosts = if (proxyGroup.applyHosts) GroupHostMapping.effective(proxyGroup) { rawSource?.first.orEmpty() }
+                else emptyMap()
+            val unconfigured = if (hosts.isEmpty()) proxies else proxies.filter { bean ->
+                val address = GroupHostMapping.originalAddress(bean)
+                address == null || GroupHosts.nodeRelevantHosts(hosts, listOf(address)).isEmpty()
+            }
+            if (unconfigured.isNotEmpty()) forceResolve(unconfigured, proxyGroup.id)
         }
 
         val exists = SagerDatabase.proxyDao.getByGroup(proxyGroup.id)
@@ -669,11 +674,7 @@ object RawUpdater : GroupUpdater() {
                 SagerDatabase.proxyDao.updateProxy(toUpdate)
                 SagerDatabase.proxyDao.deleteProxy(toDelete)
 
-                if (adoptedNodeDnsCandidate.isNotEmpty()) {
-                    subscription.adoptedNodeDns = adoptedNodeDnsCandidate.joinToString("\n")
-                } else if (clearAdoptedDnsWhenEmpty && subscription.autoAdoptNodeDns == true && savedManualDns == null) {
-                    subscription.adoptedNodeDns = ""
-                }
+                subscription.adoptedNodeDns = adoptedNodeDnsCandidate.joinToString("\n")
                 subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
                 proxyGroup.name = SubscriptionNames.afterRefresh(currentGroup.name, suggestedTitle)
                 // Keep group settings changed while the download was in flight.
@@ -718,8 +719,9 @@ object RawUpdater : GroupUpdater() {
         return nodes
     }
 
-    /** Only the explicit node resolver or a proven listener mirror set is eligible. */
-    internal fun extractClashProxyServerNameservers(text: String): List<String> = ClashDnsCandidates.parse(text).auto
+    /** Only a portable DoH policy covering the accepted node domains is eligible. */
+    internal fun extractClashProxyServerNameservers(text: String, proxies: List<AbstractBean>? = null): List<String> =
+        ClashDnsCandidates.parse(text, proxies?.mapNotNull(GroupHostMapping::originalAddress)).auto
 
     internal suspend fun parseSubscription(text: String): List<AbstractBean>? {
         currentCoroutineContext().ensureActive()
@@ -730,6 +732,42 @@ object RawUpdater : GroupUpdater() {
 
     // Recognize YAML-looking declarations without treating URI substrings as malformed YAML.
     private val clashProxiesKey = Regex("""(?m)^[\t ]*(?:\{[\t ]*)?(?:proxies|"proxies"|'proxies')[\t ]*:""")
+
+    private fun importClashWebSocketOptions(bean: StandardV2RayBean, proxy: Map<*, *>) {
+        fun readHost(headers: Any?) {
+            (headers as? Map<*, *>)?.forEach { (key, value) ->
+                if (key?.toString().equals("host", ignoreCase = true)) {
+                    bean.host = value?.toString()
+                }
+            }
+        }
+
+        if (bean.type == "ws") {
+            bean.path = proxy["ws-path"]?.toString() ?: proxy["path"]?.toString()
+            readHost(proxy["ws-headers"])
+        }
+
+        val options = proxy["ws-opts"] as? Map<*, *> ?: return
+        // Exact modern spelling wins over a mixed-case alias and the outer fallback.
+        if (options.containsKey("path")) {
+            bean.path = options["path"]?.toString()
+        } else {
+            options.entries.firstOrNull { it.key?.toString().equals("path", ignoreCase = true) }?.let {
+                bean.path = it.value?.toString()
+            }
+        }
+
+        for ((key, value) in options) {
+            when (key?.toString()?.lowercase()) {
+                "headers" -> readHost(value)
+                "max-early-data" -> bean.wsMaxEarlyData = value?.toString()?.toIntOrNull()
+                "early-data-header-name" -> bean.earlyDataHeaderName = value?.toString()
+                "v2ray-http-upgrade" -> if (value?.toString().equals("true", ignoreCase = true)) {
+                    bean.type = "httpupgrade"
+                }
+            }
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun parseRaw(
@@ -990,6 +1028,14 @@ object RawUpdater : GroupUpdater() {
                                     }
                                 }
 
+                                // Other transport blocks share host/path fields with WebSocket.
+                                // An explicit WS network must use only its own options.
+                                if (bean.type == "ws") {
+                                    importClashWebSocketOptions(bean, proxy)
+                                    proxies.add(bean)
+                                    return@runCatching
+                                }
+
                                 val xhttpOpts = (proxy["xhttp-opts"] ?: proxy["splithttp-opts"]) as? Map<*, *>
                                 xhttpOpts?.also { opts ->
                                     bean.type = "xhttp"
@@ -1010,32 +1056,8 @@ object RawUpdater : GroupUpdater() {
                                     }
                                 }
 
-                                (proxy["ws-opts"] as? Map<*, *>)?.also { ws ->
-                                    for ((wk, wv) in ws) {
-                                        when (wk?.toString()) {
-                                            "headers" -> (wv as? Map<*, *>)?.forEach { (key, value) ->
-                                                if (key?.toString()?.lowercase() == "host") {
-                                                    bean.host = value?.toString()
-                                                }
-                                            }
-
-                                            "path" -> bean.path = wv?.toString()
-
-                                            "max-early-data" -> {
-                                                bean.wsMaxEarlyData = wv?.toString()?.toIntOrNull()
-                                            }
-
-                                            "early-data-header-name" -> {
-                                                bean.earlyDataHeaderName = wv?.toString()
-                                            }
-
-                                            "v2ray-http-upgrade" -> {
-                                                if (wv as? Boolean == true || wv?.toString().equals("true", ignoreCase = true)) {
-                                                    bean.type = "httpupgrade"
-                                                }
-                                            }
-                                        }
-                                    }
+                                if (proxy["ws-opts"] is Map<*, *>) {
+                                    importClashWebSocketOptions(bean, proxy)
                                 }
 
                                 (proxy["h2-opts"] as? Map<*, *>)?.also { h2 ->

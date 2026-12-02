@@ -13,6 +13,13 @@ import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.SingBoxDnsServerParser
 
 object GroupDnsManagement {
+    internal fun mergeDetectedHosts(
+        current: Map<String, List<String>>,
+        candidates: Map<String, List<String>>,
+        selected: Set<String>,
+    ): Map<String, List<String>> = current.filterKeys { it !in candidates || it in selected } +
+        candidates.filterKeys { it in selected && it !in current }
+
     /** Records the original body of the latest successful single-document import into a basic group. */
     suspend fun rememberImportedConfig(
         groupId: Long,
@@ -52,11 +59,14 @@ object GroupDnsManagement {
         val candidates = hosts(SubscriptionConfigStore.readImportedHosts(group.id)) +
             hosts(SubscriptionConfigStore.read(group.id)?.content)
         if (candidates.isEmpty()) return emptyMap()
-        val domains = SagerDatabase.proxyDao.getByGroup(group.id).mapNotNull {
-            GroupHostMapping.originalAddress(it.requireBean())
-        }
-        return GroupHosts.nodeRelevantHosts(candidates, domains)
+        return GroupHosts.nodeRelevantHosts(candidates, nodeAddresses(group.id))
     }
+
+    internal fun nodeAddresses(groupId: Long): List<String> = SagerDatabase.proxyDao.getByGroup(groupId).mapNotNull {
+        GroupHostMapping.originalAddress(it.requireBean())
+    }
+
+    internal fun draftHosts(source: String): Map<String, List<String>> = GroupHosts.fromDraft(source)
 
     suspend fun save(groupId: Long, doh: String?, dohEnabled: Boolean, hosts: String?) {
         withContext(Dispatchers.IO) {

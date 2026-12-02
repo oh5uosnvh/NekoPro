@@ -212,9 +212,19 @@ position=$(wait_for_view text 'DoH and hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'DoH and Hosts Manager' >/dev/null
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+fields = [n.get("text", "") for n in ET.parse(sys.stdin).iter("node") if n.get("class") == "android.widget.EditText"]
+assert fields == ["https://resolver.fixture.example/dns-query"], "Only the scoped DoH should be automatically filled"
+'
 position=$(wait_for_view text 'Hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+assert any(n.get("class") == "android.widget.EditText" and "192.0.2.53" in n.get("text", "")
+           for n in ET.parse(sys.stdin).iter("node")), "Hosts should already be filled before Detect"
+'
 position=$(wait_for_view text 'Detect')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"

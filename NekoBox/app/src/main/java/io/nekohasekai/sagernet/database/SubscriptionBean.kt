@@ -41,7 +41,7 @@ class SubscriptionBean : Serializable() {
     }
 
     override fun serializeToBuffer(output: ByteBufferOutput) {
-        output.writeInt(2)
+        output.writeInt(3)
         output.writeInt(type ?: 0)
         output.writeString(link)
         output.writeBoolean(forceResolve ?: false)
@@ -86,7 +86,9 @@ class SubscriptionBean : Serializable() {
         if (version >= 2) {
             nodeDns = input.readString()
             autoAdoptNodeDns = input.readBoolean()
-            adoptedNodeDns = input.readString()
+            val previousAdoption = input.readString()
+            // v2 did not require a node-scoped policy. Keep manual DNS and discard unproven adoption.
+            adoptedNodeDns = if (version >= 3) previousAdoption else ""
         }
     }
 

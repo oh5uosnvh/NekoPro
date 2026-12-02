@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
@@ -19,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
+import androidx.core.view.MenuItemCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
@@ -32,11 +34,8 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutSubscriptionConfigBinding
-import io.nekohasekai.sagernet.group.ClashDnsCandidates
-import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
@@ -118,7 +117,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
-            setTitle(R.string.subscription_config_title)
+            setTitle(R.string.subscription_config_card_btn)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
@@ -184,14 +183,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun setupQuickActions() {
-        binding.btnJumpDns.setOnClickListener {
-            jumpToDnsSection(showToastWhenMissing = true)
-        }
         binding.btnExtractDns.setOnClickListener {
-            extractPrivateDnsFromEditor()
-        }
-        binding.btnPreviewDnsSnippet.setOnClickListener {
-            showDnsSnippetDialog()
+            openDnsManager()
         }
     }
 
@@ -380,9 +373,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.configLoadingProgress.isVisible = isBusy
         val editable = ready && !isBusy
         binding.actionTab.isEnabled = editable
-        binding.btnJumpDns.isEnabled = editable
         binding.btnExtractDns.isEnabled = editable
-        binding.btnPreviewDnsSnippet.isEnabled = editable
         invalidateOptionsMenu()
     }
 
@@ -395,13 +386,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
         hasUnsavedEdits = false
     }
 
-    private fun updateMetaBanner(group: ProxyGroup, stored: StoredSubscriptionConfig?) {
-        supportActionBar?.subtitle = group.displayName()
+    private fun updateMetaBanner(stored: StoredSubscriptionConfig?) {
+        binding.subscriptionConfigDate.isVisible = stored != null
         binding.subscriptionConfigMeta.text = if (stored != null) {
             val formattedSize = Formatter.formatFileSize(this, stored.sizeBytes.toLong())
-            val formattedTime = Util.timeStamp2Text(stored.updatedAtMs)
+            binding.subscriptionConfigDate.text = Util.timeStamp2Text(stored.updatedAtMs)
             val uaLabel = stored.userAgent.ifBlank { "auto" }
-            getString(R.string.subscription_config_meta_cached, formattedSize, uaLabel, formattedTime)
+            getString(R.string.subscription_config_cache_line, formattedSize, uaLabel)
         } else if (canFetch) {
             getString(R.string.subscription_config_meta_uncached)
         } else getString(R.string.subscription_config_source_missing)
@@ -415,10 +406,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 return@launch
             }
             basicGroup = group.type == GroupType.BASIC
-            if (basicGroup) supportActionBar?.setTitle(R.string.group_config_title)
             canFetch = !group.subscription?.link.isNullOrBlank()
             snapshotAtMs = cached?.updatedAtMs ?: 0L
-            updateMetaBanner(group, cached?.takeIf { it.updatedAtMs >= 0L })
+            updateMetaBanner(cached?.takeIf { it.updatedAtMs >= 0L })
             if (snapshotAtMs < 0L) binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
             if (cached != null) {
                 ready = true
@@ -446,70 +436,15 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
-    private fun showDnsSnippetDialog() {
-        val currentText = binding.editor.text?.toString().orEmpty()
-        val snippet = SubscriptionConfigStore.extractDnsSectionSnippet(currentText)
-        if (snippet.isNullOrBlank()) {
-            Toast.makeText(this, R.string.subscription_config_dns_not_found, Toast.LENGTH_SHORT).show()
-            return
-        }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.subscription_config_view_dns_only)
-            .setMessage(snippet)
-            .setPositiveButton(R.string.subscription_config_extract_dns) { _, _ ->
-                extractPrivateDnsFromEditor()
-            }
-            .setNeutralButton(R.string.action_copy) { _, _ ->
-                val copied = SagerNet.trySetPrimaryClip(snippet)
-                Toast.makeText(
-                    this,
-                    if (copied) R.string.action_export_msg else R.string.action_export_err,
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
-        dialog.show()
-    }
-
-    private fun extractPrivateDnsFromEditor() {
-        val currentText = binding.editor.text?.toString().orEmpty()
-        if (currentText.isBlank()) {
-            Toast.makeText(this, R.string.subscription_config_dns_not_found, Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun openDnsManager() {
+        if (!ready || isBusy) return
+        val document = binding.editor.text
+        val version = documentVersion
         lifecycleScope.launch {
-            val (group, profile) = withContext(Dispatchers.IO) {
-                val grp = SagerDatabase.groupDao.getById(groupId)
-                val parsed = ClashDnsCandidates.parseOrScanInteractive(currentText)
-                grp to parsed
-            }
-            if (group == null || isFinishing || isDestroyed) return@launch
-            if (!profile.hasDns || profile.rows.isEmpty()) {
-                Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_candidates_no_dns_meta, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            PrivateDnsDialogHelper.showCandidatePickerDialog(
-                context = this@SubscriptionConfigActivity,
-                profile = profile,
-                initialEndpoints = group.dohOverride ?: group.subscription?.adoptedNodeDns.orEmpty(),
-                selectPolicies = group.dohOverride == null,
-            ) { selectedEndpoints ->
-                lifecycleScope.launch {
-                    try {
-                        GroupDnsManagement.saveDetectedDoh(groupId, selectedEndpoints)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_manager_save_failed, Toast.LENGTH_SHORT).show()
-                        return@launch
-                    }
-                    Toast.makeText(
-                        this@SubscriptionConfigActivity,
-                        R.string.private_dns_saved_toast,
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
+            val source = if (hasUnsavedEdits) withContext(Dispatchers.Default) { document.toString() } else null
+            if (version == documentVersion && !isFinishing && !isDestroyed) {
+                PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId,
+                    autoInspectDns = source != null, draftSource = source)
             }
         }
     }
@@ -534,6 +469,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (!isFinishing && !isDestroyed) {
                     ready = true
                     binding.subscriptionConfigMeta.setText(R.string.subscription_config_remote_draft)
+                    binding.subscriptionConfigDate.isVisible = false
                     replaceDocument(document)
                     if (focusDnsOnLoad) {
                         binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
@@ -648,13 +584,18 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         menu.findItem(R.id.action_fetch_remote_config)?.apply { isVisible = canFetch; isEnabled = !isBusy }
+        val foreground = getColour(R.color.surge_text_primary)
+        fun tintHistoryIcon(item: MenuItem) {
+            val color = if (item.isEnabled) foreground else androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 130)
+            MenuItemCompat.setIconTintList(item, ColorStateList.valueOf(color))
+        }
         menu.findItem(R.id.action_editor_undo)?.apply {
             isEnabled = ready && !isBusy && (binding.editor.canUndo() || previousDocuments.isNotEmpty())
-            icon?.mutate()?.alpha = if (isEnabled) 255 else 96
+            tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_editor_redo)?.apply {
             isEnabled = ready && !isBusy && (binding.editor.canRedo() || nextDocuments.isNotEmpty())
-            icon?.mutate()?.alpha = if (isEnabled) 255 else 96
+            tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_apply)?.apply {
             isEnabled = ready && !isBusy && hasUnsavedEdits

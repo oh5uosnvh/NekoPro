@@ -44,14 +44,17 @@
     <PreferenceCategory app:title="@string/group_custom_dns">
         <EditTextPreference
             app:key="subscriptionNodeDns"
+            app:iconSpaceReserved="true"
             app:title="@string/group_custom_server_dns"
             app:summary="@string/group_dns_multi_hint" />
         <EditTextPreference
             app:key="groupDirectDns"
+            app:iconSpaceReserved="true"
             app:title="@string/group_custom_direct_dns"
             app:summary="@string/group_dns_multi_hint" />
         <Preference
             app:key="groupDnsManager"
+            app:icon="@drawable/ic_action_dns"
             app:persistent="false"
             app:title="@string/group_dns_manager_title" />
     </PreferenceCategory>

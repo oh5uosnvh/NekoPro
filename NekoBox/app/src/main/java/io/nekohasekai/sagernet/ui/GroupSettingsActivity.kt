@@ -534,6 +534,7 @@ class GroupSettingsActivity(
 
     companion object {
         const val EXTRA_GROUP_ID = "id"
+        internal const val EXTRA_CREATED_GROUP_ID = "created_group_id"
     }
 
     @SuppressLint("CommitTransaction")
@@ -610,6 +611,11 @@ class GroupSettingsActivity(
             if (group.type == GroupType.SUBSCRIPTION && !group.subscription?.link.isNullOrBlank()) {
                 GroupUpdater.startUpdate(group, true)
             }
+            onMainDispatcher {
+                setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_CREATED_GROUP_ID, group.id))
+                finish()
+            }
+            return
         } else if (needSave()) {
             val entity = SagerDatabase.groupDao.getById(editingId)
             if (entity != null) {

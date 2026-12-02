@@ -1,0 +1,69 @@
+package io.nekohasekai.sagernet.ui
+
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+class CreatedGroupNavigationTest {
+    private val ui = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+        .flatMap { sequenceOf(File(it, "app"), File(it, "NekoBox/app")) }
+        .map { File(it, "src/main/java/io/nekohasekai/sagernet/ui") }
+        .first { File(it, "ConfigurationFragment.kt").isFile }
+
+    @Test fun hotPagerWaitsForTheNewIdAndIgnoresAutomaticCallbacksUntilCentered() {
+        val selection = ConfigurationGroupSelection()
+        selection.request(42L)
+        assertEquals(-1, selection.pendingPosition(listOf(4L, 8L)))
+        assertFalse(selection.acceptsPagerCallback(position = 0, currentPosition = 0))
+        selection.restore(listOf(8L, 42L, 4L), preferredId = 4L)
+        assertEquals(1, selection.pendingPosition(listOf(8L, 42L, 4L)))
+        assertFalse(selection.complete(8L))
+        assertFalse(selection.acceptsPagerCallback(position = 1, currentPosition = 1))
+        assertTrue(selection.complete(42L))
+        assertFalse(selection.acceptsPagerCallback(position = 0, currentPosition = 1))
+        assertTrue(selection.acceptsPagerCallback(position = 1, currentPosition = 1))
+    }
+
+    @Test fun coldPagerRestoresSavedEmptyGroupAfterDefaultGroupDisappears() {
+        val selection = ConfigurationGroupSelection()
+        val emptyBasicId = 42L
+        // The pager aligns from group rows, including rows with no profiles.
+        val groups = listOf(8L, emptyBasicId, 12L)
+        selection.restore(groups, preferredId = emptyBasicId)
+        assertEquals(1, selection.pendingPosition(groups))
+        assertTrue(selection.complete(emptyBasicId))
+        val reopened = ConfigurationGroupSelection()
+        val reordered = listOf(12L, 8L, emptyBasicId)
+        reopened.restore(reordered, preferredId = emptyBasicId)
+        assertEquals(2, reopened.pendingPosition(reordered))
+    }
+
+    @Test fun newerRequestSupersedesOldPositionAndMissingGroupFallsBackOnFreshReload() {
+        val selection = ConfigurationGroupSelection()
+        selection.request(42L)
+        selection.request(97L)
+        assertFalse(selection.complete(42L))
+        selection.restore(listOf(8L, 42L, 97L), preferredId = 42L)
+        assertEquals(2, selection.pendingPosition(listOf(8L, 42L, 97L)))
+        selection.restore(listOf(8L, 42L), preferredId = 97L)
+        assertTrue(selection.complete(8L))
+    }
+
+    @Test fun bothNewGroupMenusReturnTheInsertedIdToTopLevelConfiguration() {
+        fun source(name: String) = File(ui, "$name.kt").readText()
+        val save = source("GroupSettingsActivity").substringAfter("suspend fun saveAndExit()")
+            .substringBefore("else if (needSave())")
+        assertTrue(save.contains("GroupManager.createGroup("))
+        assertTrue(save.contains("putExtra(EXTRA_CREATED_GROUP_ID, group.id)"))
+        assertTrue(save.contains("GroupUpdater.startUpdate(group, true)"))
+        for (entry in listOf("ConfigurationFragment", "GroupFragment")) {
+            val menu = source(entry).substringAfter("R.id.action_new_group ->").substringBefore("R.id.action_")
+            assertTrue("$entry must use the MainActivity launcher", menu.contains("launchNewGroup()"))
+        }
+        val main = source("MainActivity")
+        assertTrue(main.contains("openConfigurationAt(result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID"))
+        val navigation = main.substringAfter("private fun openPendingConfigurationGroup()").substringBefore("internal fun openGroupAt")
+        assertTrue(navigation.contains("configuration.selectGroupWhenReady(groupId)"))
+        assertTrue(navigation.contains("displayFragment(configuration)"))
+    }
+}

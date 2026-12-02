@@ -8,6 +8,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsCandidateSelectionTest {
+    @Test fun detectKeepsUnlistedManualResolversInPlaceAndAddsOnlyCheckedCandidates() {
+        val current = "https://manual.example/path\n$regular"
+        assertEquals("$current\n$policy", mergeDetectedDoh(current, "$regular\n$policy", setOf(regular, policy)))
+        assertEquals("https://manual.example/path\n$policy", mergeDetectedDoh(current, policy, setOf(regular, policy)))
+    }
     @Test
     fun automaticDraftPrefersNodeDohAndLeavesUnrelatedUrlsForManualReview() {
         val node = "https://node-resolver.example/dns-query"
@@ -16,7 +21,7 @@ class GroupDnsCandidateSelectionTest {
         val plain = Row(Category.NODE, null, "203.0.113.10", Status.SELECTABLE)
         val default = Row(Category.DEFAULT, null, other, Status.SELECTABLE)
         assertEquals(node, detectedDohDraft(Profile(listOf(default, plain), listOf(node), true, false)))
-        assertEquals(other, detectedDohDraft(Profile(listOf(scanned, plain, default, default), emptyList(), true, false)))
+        assertEquals("", detectedDohDraft(Profile(listOf(scanned, plain, default, default), emptyList(), true, false)))
         assertEquals("", detectedDohDraft(Profile(listOf(scanned, plain), emptyList(), true, false)))
         assertEquals("", detectedDohDraft(Profile(listOf(default), emptyList(), true, false, malformed = true)))
     }
@@ -30,13 +35,14 @@ class GroupDnsCandidateSelectionTest {
         Row(Category.POLICY, "another.example", longPolicy, Status.SELECTABLE),
         Row(Category.POLICY, "policy.example", policy, Status.SELECTABLE),
         Row(Category.POLICY, "local.example", invalid, Status.LOCAL),
-    ), emptyList(), true, false)
+    ), listOf(longPolicy), true, false)
 
-    @Test fun policiesAppendInOrderAndDuplicateRowsShareOneUnmodifiedEndpoint() {
+    @Test fun onlyProvenPoliciesPreselectAndDuplicateRowsShareOneEndpoint() {
         val selection = GroupDnsCandidateSelection(profile, "$regular\n$invalid\n", selectPolicies = true)
-        assertEquals(listOf(regular, longPolicy, policy), selection.chosen.toList())
+        assertEquals(listOf(regular, longPolicy), selection.chosen.toList())
         selection.setChecked(longPolicy, false)
         selection.setChecked(invalid, true)
+        selection.setChecked(policy, true)
         selection.setChecked(longPolicy, true)
         assertEquals(listOf(regular, policy, longPolicy), selection.chosen.toList())
     }

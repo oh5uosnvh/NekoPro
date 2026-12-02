@@ -62,7 +62,19 @@ internal object ClashDnsCandidates {
     private const val MAX_YAML_ALIASES = 8
     private const val MAX_YAML_NESTING_DEPTH = 20
     private val portableSchemes = setOf("udp", "tcp", "tls", "https", "quic", "h3")
-    private val uuidSegment = Regex("[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+    // These are common public examples, not proof that every other host is private.
+    private val publicDohDomains = setOf(
+        "dns.google", "dns.google.com", "cloudflare-dns.com", "one.one.one.one",
+        "quad9.net", "opendns.com", "dns.alidns.com", "doh.pub", "doh.360.cn",
+        "dns.adguard.com", "adguard-dns.com", "dns0.eu", "cleanbrowsing.org", "dns.sb",
+        "controld.com", "freedns.controld.com", "doh.opendns.com", "dns.nextdns.io",
+    )
+    private val publicDohAddresses = setOf(
+        "1.0.0.1", "1.1.1.1", "8.8.4.4", "8.8.8.8", "9.9.9.9", "149.112.112.112",
+        "208.67.222.222", "208.67.220.220", "223.5.5.5", "223.6.6.6", "119.29.29.29",
+        "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8844",
+        "2001:4860:4860::8888", "2620:fe::fe", "2620:fe::9",
+    ).mapTo(hashSetOf(), InetAddresses::forString)
     private val ambiguousNumericHost = Regex("(?i)(?:0x[0x0-9a-f]+|[0-9]+)(?:\\.(?:0x[0-9a-f]+|[0-9]+))*")
     private val ambiguousPathEscape = Regex("(?i)%(?:00|0[ad]|2f|5c)")
     private val listenerAddress = Regex("(\\[[^\\[\\]]+]|[^:]*):([0-9]{1,5})")
@@ -90,7 +102,7 @@ internal object ClashDnsCandidates {
      * Parses Clash/Mihomo YAML, sing-box JSON, or Surge `.conf` profile text strictly for DNS
      * candidates without performing network requests or hostname resolution.
      */
-    fun parse(text: String): Profile {
+    fun parse(text: String, nodeAddresses: Collection<String>? = null): Profile {
         val cleaned = text.removePrefix("\uFEFF")
         if (surgeSectionRegex.containsMatchIn(cleaned) && !cleaned.trimStart().startsWith('{')) {
             return parseSurgeConfig(cleaned)
@@ -122,7 +134,10 @@ internal object ClashDnsCandidates {
         if (isSingBoxProfile && !isClashProfile && dns["servers"] is List<*>) {
             return parseSingBoxDns(dns)
         }
-        return parseClashDns(dns)
+        val addresses = nodeAddresses ?: (root["proxies"] as? List<*>).orEmpty().mapNotNull {
+            (it as? Map<*, *>)?.get("server") as? String
+        }
+        return parseClashDns(dns, addresses)
     }
 
     /**
@@ -130,8 +145,8 @@ internal object ClashDnsCandidates {
      * (including YAML/conf comments and custom provider fields) for valid encrypted DNS URLs.
      * Intended for interactive user inspection inside the Subscription Config / Private DNS UI.
      */
-    fun parseOrScanInteractive(text: String): Profile {
-        val structured = parse(text)
+    fun parseOrScanInteractive(text: String, nodeAddresses: Collection<String>? = null): Profile {
+        val structured = parse(text, nodeAddresses)
         if (structured.hasDns && structured.rows.any { it.selectable != null }) {
             return structured
         }
@@ -147,7 +162,7 @@ internal object ClashDnsCandidates {
         )
     }
 
-    private fun parseClashDns(dns: Map<*, *>): Profile {
+    private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }
         val preferH3 = dns["prefer-h3"] == true
         val rows = mutableListOf<Row>()
@@ -182,35 +197,69 @@ internal object ClashDnsCandidates {
             }
         }
 
-        fun strictList(value: Any?): List<Endpoint> {
-            val raw = value as? List<*> ?: return emptyList()
-            if (raw.isEmpty() || raw.size > MAX_ROWS || raw.any { it !is String }) return emptyList()
-            return raw.map { inspect(it, listener, preferH3) }
-        }
-        val node = strictList(dns[Category.NODE.key])
-        // WHY: Providers frequently append `system` or `dhcp://auto` after their private DoH URL
-        // in `proxy-server-nameserver` as an OS fallback. Ignoring only benign system keywords
-        // (never `127.0.0.1` loopback sockets) preserves strict safety while adopting the DoH URL.
-        val nonSystemNode = node.filterNot { it.isSystemKeyword }
-        val automatic = when {
-            dns["enable"] == false || nonSystemNode.isEmpty() -> emptyList()
-            nonSystemNode.all { it.status == Status.SELECTABLE && it.unambiguous } ->
-                nonSystemNode.mapNotNull { it.label }.distinct()
-            nonSystemNode.all { it.status == Status.SELF_REFERENCE } && dns["respect-rules"] != true -> {
-                val mirrors = strictList(dns[Category.DEFAULT.key])
-                val path = mirrors.firstOrNull()?.path
-                if (path != null && path.split('/').any(uuidSegment::matches) && mirrors.all {
-                        it.status == Status.SELECTABLE && (it.scheme == "https" || it.scheme == "h3") && it.path == path
-                    }
-                ) {
-                    mirrors.mapNotNull { it.label }.distinct()
-                } else {
-                    emptyList()
-                }
-            }
-            else -> emptyList()
+        val automatic = if (truncated || dns["enable"] != true) emptyList() else {
+            scopedResolvers(dns, nodeAddresses, listener, preferH3)
         }
         return Profile(rows, automatic, true, truncated)
+    }
+
+    private fun scopedResolvers(
+        dns: Map<*, *>, nodeAddresses: Collection<String>, listener: String?, preferH3: Boolean,
+    ): List<String> {
+        val domains = nodeAddresses.asSequence().map(String::trim).filterNot(GroupHosts::isIp)
+            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.toSet()
+        if (domains.isEmpty()) return emptyList()
+
+        val nodeResolvers = dns[Category.NODE.key] as? List<*>
+        if (dns.containsKey(Category.NODE.key) && nodeResolvers == null) return emptyList()
+        if (nodeResolvers != null && nodeResolvers.any { it !is String || !safeText(it) || it.isBlank() }) {
+            return emptyList()
+        }
+        val policyKey = when {
+            !nodeResolvers.isNullOrEmpty() && dns.containsKey(Category.NODE_POLICY.key) -> Category.NODE_POLICY.key
+            nodeResolvers.isNullOrEmpty() && !dns.containsKey(Category.NODE_POLICY.key) -> Category.POLICY.key
+            // A proven loopback to this YAML's own listener reaches its ordinary domain policy.
+            !nodeResolvers.isNullOrEmpty() && dns["respect-rules"] != true &&
+                nodeResolvers.all { inspect(it, listener, preferH3).status == Status.SELF_REFERENCE } -> Category.POLICY.key
+            else -> return emptyList()
+        }
+        if (policyKey == Category.POLICY.key && dns["respect-rules"] == true) return emptyList()
+        val rawPolicy = dns[policyKey] as? Map<*, *> ?: return emptyList()
+        val policies = linkedMapOf<String, Any?>()
+        for ((key, value) in rawPolicy) {
+            if (key !is String || !safeText(key)) return emptyList()
+            for (pattern in key.split(',')) {
+                val domain = runCatching { GroupHosts.pattern(pattern) }.getOrNull() ?: return emptyList()
+                // Reject catch-alls, dynamic rule selectors and ambiguous duplicate patterns.
+                val suffix = domain.removePrefix("+").removePrefix("*").removePrefix(".")
+                if ('.' !in suffix || GroupHosts.isIp(suffix) || pattern != pattern.trim()) return emptyList()
+                // Mihomo expands `+.` to an exact match plus the subdomain wildcard.
+                val keys = if (domain.startsWith("+.")) listOf(suffix, ".$suffix") else listOf(domain)
+                for (key in keys) {
+                    if (policies.size == 2 * MAX_ROWS || key in policies) return emptyList()
+                    policies[key] = value
+                }
+            }
+        }
+        val checked = mutableMapOf<String, List<String>>()
+        var common: List<String>? = null
+        for (domain in domains) {
+            val key = GroupHosts.bestMatch(policies, domain) ?: return emptyList()
+            val endpoints = checked.getOrPut(key) {
+                val value = policies[key]
+                val entries = value as? List<*> ?: listOf(value)
+                if (entries.isEmpty() || entries.size > MAX_ROWS) return emptyList()
+                entries.map { entry ->
+                    val endpoint = inspect(entry, listener, preferH3)
+                    if (endpoint.status != Status.SELECTABLE || !endpoint.privateDoh) return emptyList()
+                    checkNotNull(endpoint.label)
+                }.distinct()
+            }
+            // The group has one resolver chain. It cannot reproduce different per-node policies.
+            if (common != null && common != endpoints) return emptyList()
+            common = endpoints
+        }
+        return common.orEmpty()
     }
 
     private fun parseSingBoxDns(dns: Map<*, *>): Profile {
@@ -331,10 +380,7 @@ internal object ClashDnsCandidates {
     private class Endpoint(
         val status: Status,
         val label: String? = null,
-        val scheme: String? = null,
-        val path: String? = null,
-        val unambiguous: Boolean = false,
-        val isSystemKeyword: Boolean = false,
+        val privateDoh: Boolean = false,
     )
 
     private fun safeText(s: String): Boolean = s.length <= MAX_ENDPOINT_LENGTH &&
@@ -398,7 +444,7 @@ internal object ClashDnsCandidates {
         if (lower == "system" || lower == "local" || lower.startsWith("dhcp://") ||
             lower == "system://" || lower == "local://"
         ) {
-            return Endpoint(Status.LOCAL, input, isSystemKeyword = true)
+            return Endpoint(Status.LOCAL, input)
         }
         val normalized = normalizePortableEndpoint(input, preferH3)
             ?: return Endpoint(Status.UNSAFE, input)
@@ -432,7 +478,12 @@ internal object ClashDnsCandidates {
         if (options.type in setOf("https", "h3") && options.path == null) {
             return Endpoint(Status.UNSUPPORTED, input)
         }
-        return Endpoint(Status.SELECTABLE, normalized, options.type, options.path, explicit || ip != null)
+        val public = if (ip != null) ip in publicDohAddresses else publicDohDomains.any {
+            host == it || host.endsWith(".$it")
+        }
+        val lossyFlags = input.substringAfter('#', "").split('&').any { it.trim().startsWith("ecs", ignoreCase = true) }
+        return Endpoint(Status.SELECTABLE, normalized,
+            privateDoh = options.type in setOf("https", "h3") && !public && !lossyFlags)
     }
 
     private fun numericAddress(host: String): InetAddress? =

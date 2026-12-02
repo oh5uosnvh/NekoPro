@@ -11,6 +11,7 @@ internal object GroupDnsTargetPolicy {
         val hosts: String,
         val hasDetectedDoh: Boolean = false,
         val detectedDoh: String = "",
+        val hasSource: Boolean = false,
     )
 
     fun eligible(group: ProxyGroup): Boolean = group.type == GroupType.BASIC || group.type == GroupType.SUBSCRIPTION

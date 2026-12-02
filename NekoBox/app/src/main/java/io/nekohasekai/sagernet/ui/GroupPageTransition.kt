@@ -28,6 +28,7 @@ internal class GroupPageTransition(
     private val tabs: TabLayout,
     private val ids: () -> List<Long>,
     private val onSettled: (Int) -> Unit,
+    private val ignoreAutomaticCallbacks: () -> Boolean,
     private val isReady: () -> Boolean = { true },
 ) : ViewPager2.OnPageChangeCallback() {
     private var desired: Long? = null
@@ -198,7 +199,7 @@ internal class GroupPageTransition(
     }
 
     override fun onPageScrolled(position: Int, offset: Float, pixels: Int) {
-        if (clicking) return
+        if (clicking || ignoreAutomaticCallbacks()) return
         if (lastSwipePosition != position) {
             if (lastSwipePosition >= 0) {
                 pill(lastSwipePosition)?.updateProgress(0f, false)
@@ -212,12 +213,15 @@ internal class GroupPageTransition(
     }
 
     override fun onPageSelected(position: Int) {
-        if (!clicking && pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) {
+        if (!clicking && !ignoreAutomaticCallbacks() && position == pager.currentItem &&
+            pager.scrollState == ViewPager2.SCROLL_STATE_IDLE
+        ) {
             settlePills(position); onSettled(position)
         }
     }
 
     override fun onPageScrollStateChanged(state: Int) {
+        if (ignoreAutomaticCallbacks()) return
         if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
             (tabs as? io.nekohasekai.sagernet.widget.GroupPillTabLayout)?.manualCentering = false
             if (clicking) {

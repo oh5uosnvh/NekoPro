@@ -7,6 +7,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class GroupHostsTest {
+    @Test public void editorPreviewUsesOnlyDomainsInTheDraftAndKeepsAliasTargets() {
+        String draft = "proxies: [{server: new.example}, {server: 192.0.2.8}]\n" +
+                "hosts: {new.example: alias.example, alias.example: 192.0.2.2, old.example: 192.0.2.3}\n";
+        assertEquals(2, GroupHosts.fromDraft(draft).size());
+        assertTrue(GroupHosts.fromDraft(draft).containsKey("new.example"));
+        assertTrue(GroupHosts.fromDraft(draft).containsKey("alias.example"));
+        assertTrue(GroupHosts.fromDraft(draft + "dns: {use-hosts: false}\n").isEmpty());
+    }
     @Test public void supportsPre26YamlAliasesWildcardsAndMultiAddress() {
         Map<String,List<String>> h = GroupHosts.parseHosts("*.example: 192.0.2.1\n+.example: [192.0.2.2, '2001:db8::1']\nNode.Example.: alias.test\nalias.test: 192.0.2.3\n");
         assertEquals("node.example", GroupHosts.bestMatch(h, "NODE.example."));

@@ -16,97 +16,62 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/surge_canvas"
-        android:orientation="vertical"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="14dp"
         android:paddingTop="8dp"
         android:paddingEnd="14dp"
         android:paddingBottom="8dp">
 
-        <TextView
-            android:id="@+id/subscription_config_meta"
-            android:layout_width="match_parent"
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:fontFeatureSettings="tnum"
-            android:maxLines="2"
-            android:textColor="@color/surge_text_secondary"
-            android:textSize="12sp"
-            tools:text="FlClash YAML · 64.2 KB · 2026-11-22 10:15" />
+            android:layout_weight="1"
+            android:orientation="vertical">
 
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:layout_width="wrap_content"
+            <TextView
+                android:id="@+id/subscription_config_meta"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/surge_text_secondary"
+                android:textSize="12sp"
+                tools:text="Cached · 64.2 KB · UA: clash-meta" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_jump_dns"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="@string/subscription_config_jump_dns"
-                    android:textAllCaps="false"
-                    android:textColor="@color/surge_text_primary"
-                    android:textSize="12sp"
-                    app:backgroundTint="@color/pre26_card_surface"
-                    app:cornerRadius="9dp"
-                    app:strokeColor="@color/card_stroke"
-                    app:strokeWidth="1dp" />
+            <TextView
+                android:id="@+id/subscription_config_date"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:textColor="@color/surge_text_secondary"
+                android:textSize="12sp"
+                android:visibility="gone"
+                tools:text="2026-11-22 10:15"
+                tools:visibility="visible" />
+        </LinearLayout>
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_extract_dns"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="@string/subscription_config_extract_dns"
-                    android:textAllCaps="false"
-                    android:textColor="?colorPrimary"
-                    android:textSize="12sp"
-                    app:backgroundTint="@color/pre26_card_surface"
-                    app:cornerRadius="9dp"
-                    app:strokeColor="@color/card_stroke"
-                    app:strokeWidth="1dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btn_preview_dns_snippet"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="@string/subscription_config_view_dns_only"
-                    android:textAllCaps="false"
-                    android:textColor="@color/surge_text_primary"
-                    android:textSize="12sp"
-                    app:backgroundTint="@color/pre26_card_surface"
-                    app:cornerRadius="9dp"
-                    app:strokeColor="@color/card_stroke"
-                    app:strokeWidth="1dp" />
-
-            </LinearLayout>
-
-        </HorizontalScrollView>
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_extract_dns"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="112dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="@string/group_dns_manager_detect"
+            android:textAllCaps="false"
+            android:textColor="?colorPrimary"
+            android:textSize="12sp"
+            app:backgroundTint="@color/pre26_card_surface"
+            app:cornerRadius="9dp"
+            app:strokeColor="@color/card_stroke"
+            app:strokeWidth="1dp" />
 
     </LinearLayout>
 

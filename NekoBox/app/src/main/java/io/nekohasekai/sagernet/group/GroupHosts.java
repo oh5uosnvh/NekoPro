@@ -272,13 +272,33 @@ public final class GroupHosts {
         return true;
     }
     public static Map<String, List<String>> fromSubscription(String text) {
-        Map<?, ?> root = loadDocument(text);
+        return fromDocument(loadDocument(text));
+    }
+
+    private static Map<String, List<String>> fromDocument(Map<?, ?> root) {
         Object dns = root.get("dns");
         if (dns instanceof Map && Boolean.FALSE.equals(((Map<?, ?>) dns).get("use-hosts"))) return Collections.emptyMap();
         Map<String, List<String>> hosts = new LinkedHashMap<>();
         readHosts(root.get("hosts"), hosts);
         validateAliases(hosts);
         return hosts;
+    }
+
+    /** Preview an unsaved editor document using its own inline node addresses. */
+    static Map<String, List<String>> fromDraft(String text) {
+        try {
+            Map<?, ?> root = loadDocument(text);
+            if (!(root.get("proxies") instanceof List<?>)) return Collections.emptyMap();
+            Set<String> domains = new LinkedHashSet<>();
+            for (Object node : (List<?>) root.get("proxies")) {
+                if (!(node instanceof Map<?, ?>)) continue;
+                Object address = ((Map<?, ?>) node).get("server");
+                if (address instanceof String) domains.add((String) address);
+            }
+            return nodeRelevantHosts(fromDocument(root), domains);
+        } catch (IllegalArgumentException e) {
+            return Collections.emptyMap();
+        }
     }
 
     /** Local file imports retain only mappings used by nodes that were actually parsed. */

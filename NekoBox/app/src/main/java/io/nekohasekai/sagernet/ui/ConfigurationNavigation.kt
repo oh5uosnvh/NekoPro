@@ -7,3 +7,28 @@ internal object ConfigurationNavigation {
     fun cardDestination(ids: List<Long>, selectedId: Long, bottom: Boolean): Long? =
         if (bottom) ids.lastOrNull() else selectedId.takeIf(ids::contains) ?: ids.firstOrNull()
 }
+
+/** Keeps an explicit selection authoritative until both pager and tab strip are aligned. */
+internal class ConfigurationGroupSelection {
+    var pendingId: Long? = null
+        private set
+
+    fun request(id: Long) {
+        pendingId = id
+    }
+
+    fun restore(ids: List<Long>, preferredId: Long) {
+        pendingId = pendingId?.takeIf(ids::contains) ?: preferredId.takeIf(ids::contains) ?: ids.firstOrNull()
+    }
+
+    fun pendingPosition(ids: List<Long>): Int = pendingId?.let(ids::indexOf) ?: -1
+
+    fun acceptsPagerCallback(position: Int, currentPosition: Int): Boolean =
+        pendingId == null && position == currentPosition
+
+    fun complete(id: Long): Boolean {
+        if (pendingId != id) return false
+        pendingId = null
+        return true
+    }
+}

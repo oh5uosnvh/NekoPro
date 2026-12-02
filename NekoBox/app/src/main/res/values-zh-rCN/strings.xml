@@ -545,14 +545,14 @@
     <string name="subscription_node_dns">节点域名 DNS</string>
     <string name="subscription_node_dns_sum">用于解析本组节点入口域名。每行一个端点：第一行为主端点，后续为依次回退的镜像。</string>
     <string name="subscription_auto_adopt_node_dns">自动采用订阅节点 DNS</string>
-    <string name="subscription_auto_adopt_node_dns_sum">刷新时采纳 Clash YAML 的 dns.proxy-server-nameserver。手填地址优先。</string>
+    <string name="subscription_auto_adopt_node_dns_sum">使用 Clash YAML 中明确匹配节点域名的私有 DoH 策略。手填地址优先。</string>
     <string name="subscription_node_dns_status">节点 DNS 状态</string>
     <string name="group_node_dns_manual">已设置手填解析器</string>
     <string name="group_node_dns_default">未设置组解析器，使用直连 DNS</string>
     <string name="group_node_dns_adopted">正在使用从订阅采纳的解析器</string>
     <string name="group_node_dns_waiting">尚未采纳。请刷新订阅，或手填「节点域名 DNS」。</string>
     <string name="group_node_dns_invalid">节点 DNS 无效。DoH 请使用有效的 HTTPS 地址和路径，不带查询参数或片段。</string>
-    <string name="group_node_dns_refresh_missing">订阅没有提供可用的 dns.proxy-server-nameserver，已保留原节点和 DNS。可手填「节点域名 DNS」后刷新。</string>
+    <string name="group_node_dns_refresh_missing">订阅没有提供适用于节点域名的 DoH 策略，已保留原节点和 DNS。可手填「节点域名 DNS」后刷新。</string>
     <string name="group_node_dns_required">分组 %1$s 尚未取得节点 DNS。请刷新订阅或手填「节点域名 DNS」。</string>
     <string name="group_node_dns_unsupported_outbound">分组 %1$s 的此类节点无法使用组解析器。</string>
     <string name="export_config_private_dns_warning">导出的 sing-box 配置包含本组私有节点 DNS 地址（可能含有订阅凭据或令牌），请仅分享给信任的对象。是否继续？</string>
@@ -609,6 +609,7 @@
     <string name="subscription_config_view_dns_only">仅看 DNS 原文</string>
     <string name="subscription_config_dns_not_found">当前配置文件中未找到 DNS 配置段落</string>
     <string name="subscription_config_meta_cached">本地缓存 · %1$s · UA: %2$s · %3$s</string>
+    <string name="subscription_config_cache_line">本地缓存 · %1$s · UA: %2$s</string>
     <string name="subscription_config_meta_uncached">本地尚无缓存，正在拉取远程订阅配置…</string>
     <string name="subscription_config_applied_toast">已保存配置并同步 %1$d 个节点</string>
     <string name="group_config_title">分组配置</string>
@@ -619,7 +620,7 @@
     <string name="subscription_config_close_search">关闭搜索</string>
     <string name="subscription_config_replacement">替换为</string>
     <string name="subscription_config_replace">替换</string>
-    <string name="subscription_config_replace_all">全部替换</string>
+    <string name="subscription_config_replace_all">全部</string>
     <string name="subscription_config_no_matches">未找到匹配项</string>
     <string name="subscription_config_too_large">配置超出 8 MiB 限制。</string>
     <string name="subscription_config_word_wrap">自动换行</string>

@@ -35,7 +35,9 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
         assertFalse(helper.contains("reloadService()"));
         assertTrue(helper.contains("setOnDismissListener { detectionJob?.cancel() }"));
-        assertTrue(helper.contains("selectPolicies = draft.doh.shouldDefaultPolicies"));
+        assertTrue(helper.contains("draftSource: String? = null"));
+        assertTrue(helper.contains("draftSource ?: SubscriptionConfigStore.read(group.id)?.content"));
+        assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
         assertTrue(helper.contains("addView(clear)"));
         assertTrue(helper.contains("addView(cancel)"));
         assertTrue(helper.contains("addView(detect)"));
@@ -53,6 +55,20 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("ellipsize = null"));
         assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
         assertTrue(helper.contains("container.addView(CheckBox(context).apply {\n                wrapCandidate()"));
+    }
+    @Test public void editorUsesUnifiedManagerAndNodeSelectionUsesOnlyAnOutline() throws Exception {
+        String editorLayout = source("src/main/res/layout/layout_subscription_config.xml");
+        String editor = source("src/main/java/io/nekohasekai/sagernet/ui/SubscriptionConfigActivity.kt");
+        assertTrue(editorLayout.contains("@+id/subscription_config_date"));
+        assertTrue(editorLayout.contains("@+id/btn_extract_dns"));
+        assertFalse(editorLayout.contains("btn_jump_dns"));
+        assertFalse(editorLayout.contains("btn_preview_dns_snippet"));
+        assertTrue(editor.contains("PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId"));
+        assertTrue(editor.contains("MenuItemCompat.setIconTintList"));
+        assertFalse(editor.contains("supportActionBar?.subtitle"));
+        assertFalse(source("src/main/res/layout/layout_profile.xml").contains("selected_indicator"));
+        assertTrue(source("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt")
+                .contains("R.dimen.card_stroke_width_selected"));
     }
     @Test public void applicationSourceDoesNotReintroduceCaptureRestrictions() throws Exception {
         try (Stream<Path> files = Files.walk(app().resolve("src/main"))) {

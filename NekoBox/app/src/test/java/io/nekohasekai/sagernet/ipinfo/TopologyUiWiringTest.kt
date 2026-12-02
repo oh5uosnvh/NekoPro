@@ -59,7 +59,7 @@ class TopologyUiWiringTest {
         assertTrue(source.contains("dualColumnMenu.isVisible = !select && isDualColumn"))
         assertTrue(source.contains("editButton.isVisible = !select && !isDualColumn"))
         assertFalse(views.keys.any { it.startsWith("profile_speed") || it.startsWith("profile_action") })
-        assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this)"))
+        assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id)"))
     }
 
 }

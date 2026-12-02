@@ -629,14 +629,14 @@
     <string name="subscription_node_dns">Node Domain DNS</string>
     <string name="subscription_node_dns_sum">Resolvers for proxy entry hostnames in this group. One endpoint per line: the first is primary, extra lines are ordered fallbacks.</string>
     <string name="subscription_auto_adopt_node_dns">Auto-adopt Node DNS from Clash YAML</string>
-    <string name="subscription_auto_adopt_node_dns_sum">Adopt dns.proxy-server-nameserver from Clash YAML on refresh. Manual DNS takes priority.</string>
+    <string name="subscription_auto_adopt_node_dns_sum">Use a private DoH policy that explicitly matches the node domains in the Clash YAML. Manual DNS takes priority.</string>
     <string name="subscription_node_dns_status">Node DNS status</string>
     <string name="group_node_dns_manual">Manual resolver configured</string>
     <string name="group_node_dns_default">No group resolver; using direct DNS</string>
     <string name="group_node_dns_adopted">Using resolver adopted from the subscription</string>
     <string name="group_node_dns_waiting">No resolver adopted. Refresh the group, or enter Node Domain DNS manually.</string>
     <string name="group_node_dns_invalid">Invalid node DNS. For DoH, use a valid HTTPS URL with a path, without a query or fragment.</string>
-    <string name="group_node_dns_refresh_missing">The subscription does not provide a supported dns.proxy-server-nameserver. Existing nodes and DNS were kept. Enter Node Domain DNS manually to refresh this group.</string>
+    <string name="group_node_dns_refresh_missing">The subscription does not provide a supported DoH policy for its node domains. Existing nodes and DNS were kept. Enter Node Domain DNS manually to refresh this group.</string>
     <string name="group_node_dns_required">No node DNS is configured for group %1$s. Refresh the subscription or enter Node Domain DNS manually.</string>
     <string name="group_node_dns_unsupported_outbound">The group resolver cannot be applied to the selected type of node in group %1$s.</string>
     <string name="export_config_private_dns_warning">This exported sing-box configuration includes your group\'s private node DNS endpoint(s), which may contain subscription credentials or tokens. Only share it with people you trust. Continue?</string>
@@ -689,7 +689,7 @@
     <string name="subscription_config_close_search">Close search</string>
     <string name="subscription_config_replacement">Replacement</string>
     <string name="subscription_config_replace">Replace</string>
-    <string name="subscription_config_replace_all">Replace All</string>
+    <string name="subscription_config_replace_all">All</string>
     <string name="subscription_config_no_matches">No matches</string>
     <string name="subscription_config_too_large">Configuration exceeds the 8 MiB limit.</string>
     <string name="subscription_config_word_wrap">Word Wrap</string>
@@ -713,6 +713,7 @@
     <string name="subscription_config_view_dns_only">Preview DNS Block</string>
     <string name="subscription_config_dns_not_found">No DNS section found in current configuration</string>
     <string name="subscription_config_meta_cached">Cached · %1$s · UA: %2$s · %3$s</string>
+    <string name="subscription_config_cache_line">Cached · %1$s · UA: %2$s</string>
     <string name="subscription_config_meta_uncached">Not cached locally yet — fetching remote configuration…</string>
     <string name="subscription_config_applied_toast">Saved config and updated %1$d node(s)</string>
 </resources>

@@ -39,12 +39,13 @@ class ClashDnsCandidatesTest {
     }
 
     @Test
-    fun exactEnabledListenerAndPrivatePathAreNecessaryForMirrors() {
+    fun aSelfListenerNeedsAnExplicitMatchingPolicyNotPrivateLookingDefaults() {
         val path = "/dns-query/aaaaaaaa-1111-bbbb-2222-cccccccccccc"
         val endpoint = "https://mirror-a.example:44443$path"
         val other = "https://mirror-b.example$path"
         fun create(self: String, bind: String, extra: String = "", servers: String = "$endpoint, $other") =
-            profile("enable: true\nlisten: '$bind'\nproxy-server-nameserver: ['$self']\nnameserver: [$servers]\n$extra")
+            profile("enable: true\nlisten: '$bind'\nproxy-server-nameserver: ['$self']\n" +
+                "nameserver: [https://public.example/dns-query]\nnameserver-policy:\n  entry.example: [$servers]\n$extra")
         assertEquals(listOf(endpoint, other), create("tcp://127.0.0.1:7874", "0.0.0.0:7874").auto)
         assertEquals(listOf(endpoint, other), create("udp://[::1]:7874", "[::]:7874").auto)
         assertEquals(Status.SELF_REFERENCE, create("tcp://127.0.0.1:7874", "127.0.0.1:7874").rows.first().status)
@@ -57,12 +58,51 @@ class ClashDnsCandidatesTest {
             "tls://127.0.0.1:7874" to "127.0.0.1:7874",
         )) assertTrue(create(pointer, bind).auto.isEmpty())
         for (servers in listOf(
-            "https://public-a.example/dns-query, https://public-b.example/dns-query",
-            "$endpoint, https://public-b.example/dns-query",
+            "https://dns.google/dns-query, https://cloudflare-dns.com/dns-query",
+            "$endpoint, https://dns.google/dns-query",
             "$endpoint, {malformed: true}",
             "$endpoint, 'https://mirror-b.example$path#PROXY'",
         )) assertTrue(create("udp://127.0.0.1:7874", ":7874", servers = servers).auto.isEmpty())
+        assertTrue(profile("enable: true\nlisten: ':7874'\nproxy-server-nameserver: ['udp://127.0.0.1:7874']\nnameserver: [$endpoint, $other]").auto.isEmpty())
+        assertTrue(create("udp://127.0.0.1:7874", ":7874", "respect-rules: true").auto.isEmpty())
         assertTrue(profile("listen: ':7874'\nproxy-server-nameserver: ['udp://127.0.0.1:7874']\nnameserver: [$endpoint, $other]").auto.isEmpty())
+    }
+
+    @Test
+    fun onlyTheEffectivePolicyForEveryAcceptedDomainCanFillDoh() {
+        val doh = "https://resolver.example/dns-query"
+        val base = "proxies: [{server: edge.nodes.example}, {server: second.nodes.example}]\ndns:\n"
+        fun parse(dns: String, nodes: List<String>? = null) = ClashDnsCandidates.parse(base +
+            (if (dns.startsWith("enable:")) "" else "  enable: true\n") + dns.trimIndent().prependIndent("  "), nodes)
+        assertEquals(listOf(doh), parse("""
+            proxy-server-nameserver: [https://dns.google/dns-query]
+            proxy-server-nameserver-policy:
+              '+.nodes.example': $doh
+              unrelated.example: https://dns.google/dns-query
+        """).auto)
+        assertEquals(listOf(doh), parse("""
+            nameserver-policy:
+              '+.nodes.example': $doh
+        """, listOf("EDGE.NODES.EXAMPLE.", "192.0.2.8")).auto)
+        for (dns in listOf(
+            "proxy-server-nameserver: [$doh]",
+            "default-nameserver: [$doh]",
+            "fallback: [$doh]",
+            "nameserver: [$doh]",
+            "nameserver-policy: {unrelated.example: $doh}",
+            "nameserver-policy: {edge.nodes.example: $doh}",
+            "nameserver-policy: {'+.nodes.example': $doh, edge.nodes.example: https://other.example/dns-query}",
+            "nameserver-policy: {'+.nodes.example': $doh, edge.nodes.example: https://1.1.1.1/dns-query}",
+            "nameserver-policy: {'+.nodes.example': https://127.0.0.1/dns-query}",
+            "nameserver-policy: {'+.nodes.example': https://dns.google/dns-query}",
+            "nameserver-policy: {'*': $doh}",
+            "enable: false\nnameserver-policy: {'+.nodes.example': $doh}",
+            "proxy-server-nameserver: [system]\nnameserver-policy: {'+.nodes.example': $doh}",
+            "proxy-server-nameserver: ['udp://127.0.0.1:7874']\nnameserver-policy: {'+.nodes.example': $doh}",
+        )) assertTrue(parse(dns).auto.isEmpty())
+        assertTrue(parse("nameserver-policy: {'+.nodes.example': $doh}", listOf("outside.example")).auto.isEmpty())
+        assertTrue(parse("nameserver-policy: {'+.nodes.example': $doh}", emptyList()).auto.isEmpty())
+        assertTrue(ClashDnsCandidates.parse(base + "  nameserver-policy: {'+.nodes.example': $doh}").auto.isEmpty())
     }
 
     @Test
@@ -129,12 +169,12 @@ class ClashDnsCandidatesTest {
 
     @Test
     fun acceptsH3WithPathStripsBomAndRejectsYamlAliasBomb() {
-        val h3Result = profile("proxy-server-nameserver: ['h3://dns.example/dns-query']")
+        val h3Result = profile("enable: true\nnameserver-policy: {entry.example: 'h3://dns.example/dns-query'}")
         assertEquals(listOf("h3://dns.example/dns-query"), h3Result.auto)
         assertEquals(Status.SELECTABLE, h3Result.rows.single().status)
 
         val bomProfile = "\uFEFFproxies: [{name: a, type: socks5, server: entry.example, port: 1080}]\n" +
-            "dns:\n  proxy-server-nameserver: ['https://dns.example/dns-query']\n"
+            "dns:\n  enable: true\n  nameserver-policy: {entry.example: 'https://dns.example/dns-query'}\n"
         assertEquals(listOf("https://dns.example/dns-query"), ClashDnsCandidates.parse(bomProfile).auto)
 
         // Billion-laughs style nested alias expansion must safely fail as malformed without hanging.
@@ -150,11 +190,12 @@ class ClashDnsCandidatesTest {
     @Test
     fun recognizesMihomoDirectFlagsSingBoxJsonAndSurgeDohProfiles() {
         val mihomoFlags = profile("""
+            enable: true
             prefer-h3: false
-            proxy-server-nameserver:
-              - 'https://private-a.example/dns-query#DIRECT'
-              - 'https://private-b.example/dns-query#DIRECT&h3=true&ecs=114.114.114.0/24'
-              - system
+            nameserver-policy:
+              entry.example:
+                - 'https://private-a.example/dns-query#DIRECT'
+                - 'https://private-b.example/dns-query#DIRECT&h3=true'
         """)
         assertEquals(
             listOf(

@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.ui
 
 import android.Manifest.permission.POST_NOTIFICATIONS
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -17,6 +18,7 @@ import androidx.appcompat.widget.Toolbar
 import io.nekohasekai.sagernet.widget.FlMenu
 import io.nekohasekai.sagernet.widget.FlMenuPopup
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.IdRes
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -71,6 +73,16 @@ class MainActivity : ThemedActivity(),
     internal val pageSlideTransition = PageSlideTransition()
     private var navigationGeneration = 0
     private var navigatingBack = false
+    private var pendingConfigurationGroupId = 0L
+    private val createGroup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            openConfigurationAt(result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID, 0L) ?: 0L)
+        }
+    }
+
+    internal fun launchNewGroup() {
+        createGroup.launch(Intent(this, GroupSettingsActivity::class.java))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +98,7 @@ class MainActivity : ThemedActivity(),
         }
         currentNavigationId = savedInstanceState?.getInt(STATE_NAV_ID, R.id.nav_configuration)
             ?: R.id.nav_configuration
+        pendingConfigurationGroupId = savedInstanceState?.getLong(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID) ?: 0L
         binding.drawerLayout.onOpenNavigation = { showNavigationPopup() }
 
         if (savedInstanceState == null) {
@@ -196,7 +209,13 @@ class MainActivity : ThemedActivity(),
         navigationGeneration++
         pageSlideTransition.cancel()
         outState.putInt(STATE_NAV_ID, currentNavigationId)
+        outState.putLong(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID, pendingConfigurationGroupId)
         super.onSaveInstanceState(outState)
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        openPendingConfigurationGroup()
     }
 
     private fun isSubscriptionUri(uri: Uri): Boolean = when (uri.scheme?.lowercase()) {
@@ -286,12 +305,19 @@ class MainActivity : ThemedActivity(),
     }
 
     internal fun openConfigurationAt(groupId: Long) {
-        if (isFinishing || supportFragmentManager.isStateSaved) return
+        if (groupId <= 0L || isFinishing || isDestroyed) return
+        pendingConfigurationGroupId = groupId
+        openPendingConfigurationGroup()
+    }
+
+    private fun openPendingConfigurationGroup() {
+        val groupId = pendingConfigurationGroupId
+        if (groupId <= 0L || supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return
+        pendingConfigurationGroupId = 0L
+        pendingGroupJump?.cancel()
         val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
         configuration.selectGroupWhenReady(groupId)
         displayFragment(configuration)
-        currentNavigationId = R.id.nav_configuration
-        refreshNavMenu()
     }
 
     private var pendingGroupJump: kotlinx.coroutines.Job? = null
@@ -450,14 +476,9 @@ class MainActivity : ThemedActivity(),
     }
 
     internal fun openConfigurationGroup(groupId: Long) {
-        val configuration = retainedConfigurationFragment() ?: return
-        if (configuration.view == null) return
-        val position = configuration.adapter.groupList.indexOfFirst { it.id == groupId }
-        if (position < 0) return
         navigatingBack = true
-        try { displayFragment(configuration) }
+        try { openConfigurationAt(groupId) }
         finally { navigatingBack = false }
-        configuration.requestGroupPage(position)
     }
 
     private fun activeToolbarFragment(): ToolbarFragment? {

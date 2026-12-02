@@ -36,8 +36,9 @@ class Pr6ClashSnapshotRegressionTest {
     fun extractClashProxyServerNameserverValidatesStrictRules() {
         val validYaml = """
             dns:
-              proxy-server-nameserver:
-                - https://dns.example.com/dns-query/token
+              enable: true
+              nameserver-policy:
+                example.com: https://dns.example.com/dns-query/token
             proxies:
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
@@ -48,8 +49,9 @@ class Pr6ClashSnapshotRegressionTest {
 
         val suffixYaml = """
             dns:
-              proxy-server-nameserver:
-                - https://dns.example.com/dns-query#PROXY
+              enable: true
+              nameserver-policy:
+                example.com: https://dns.example.com/dns-query#PROXY
             proxies:
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
@@ -57,8 +59,9 @@ class Pr6ClashSnapshotRegressionTest {
 
         val queryYaml = """
             dns:
-              proxy-server-nameserver:
-                - https://dns.example.com/dns-query?token=1
+              enable: true
+              nameserver-policy:
+                example.com: https://dns.example.com/dns-query?token=1
             proxies:
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
@@ -86,15 +89,15 @@ class Pr6ClashSnapshotRegressionTest {
     }
 
     @Test
-    fun directNodeResolversKeepExplicitOrderEvenWhenDifferentServices() {
-        val resolvers = listOf("https://resolver-b.example:9443/first", "tls://resolver-a.example")
-        val text = "dns:\n  proxy-server-nameserver: [${resolvers.joinToString()}, ${resolvers.first()}]\n$valid"
+    fun scopedDohKeepsExplicitOrderEvenWhenDifferentServices() {
+        val resolvers = listOf("https://resolver-b.example:9443/first", "h3://resolver-a.example/dns-query")
+        val text = "dns:\n  enable: true\n  nameserver-policy:\n    example.com: [${resolvers.joinToString()}, ${resolvers.first()}]\n$valid"
         assertEquals(resolvers, RawUpdater.extractClashProxyServerNameservers(text))
     }
 
-    /** The local listener may forward to a single private DoH service with multiple mirrors. */
+    /** A local listener does not make its generic nameserver list node-specific. */
     @Test
-    fun selfPointingResolverFallsBackToNameserverMirrors() {
+    fun selfPointingResolverDoesNotFallBackToNameserverMirrors() {
         val mirrorPath = "/dns-query/01234567-89ab-cdef-0123-456789abcdef"
         val kuromis = """
             dns:
@@ -108,19 +111,7 @@ class Pr6ClashSnapshotRegressionTest {
             proxies:
               - {name: kept, type: socks5, server: entry.example, port: 1080}
         """.trimIndent()
-        assertEquals(
-            listOf(
-                "https://hydrogen1693.example:44443$mirrorPath",
-                "https://subprime7404.example:44443$mirrorPath",
-                "https://tribunal2944.example$mirrorPath",
-            ),
-            RawUpdater.extractClashProxyServerNameservers(kuromis),
-        )
-        // 不同服务的镜像（path 不同）不可合并采纳——不猜。
-        val mixedServices = kuromis.replace(mirrorPath, mirrorPath).replace(
-            "https://tribunal2944.example$mirrorPath", "https://tribunal2944.example/other-path",
-        )
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(mixedServices))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(kuromis))
     }
 
     @Test
