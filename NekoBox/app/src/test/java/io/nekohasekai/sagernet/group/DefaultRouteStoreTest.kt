@@ -13,8 +13,11 @@ class DefaultRouteStoreTest {
             arrayOf(RuleEntity.Dao::class.java)) { _, method, args ->
             when (method.name) {
                 "allRules" -> rows.values.sortedWith(compareBy({ it.userOrder }, { it.id })).map { it.copy() }
+                "enabledRules" -> rows.values.filter { it.enabled == args!![0] }
+                    .sortedBy { it.userOrder }.map { it.copy() }
                 "createRule" -> { val id = nextId++; rows[id] = (args!![0] as RuleEntity).copy(id = id); id }
                 "updateRule" -> { val row = args!![0] as RuleEntity; rows[row.id] = row.copy(); Unit }
+                "deleteById" -> if (rows.remove(args!![0] as Long) != null) 1 else 0
                 else -> error("Unexpected destructive operation: ${method.name}")
             }
         } as RuleEntity.Dao
@@ -22,6 +25,67 @@ class DefaultRouteStoreTest {
             val snapshot = rows.toMap()
             try { work() } catch (error: Exception) { rows.clear(); rows.putAll(snapshot); throw error }
         }
+    }
+
+    private fun oldSeeds() = listOf(
+        RuleEntity(id = 1, name = "屏蔽 QUIC", userOrder = 1, port = "443", network = "udp", outbound = -2),
+        RuleEntity(id = 2, name = "屏蔽广告", userOrder = 2, domains = "geosite:category-ads-all", outbound = -2),
+        RuleEntity(id = 3, name = "中国 Play 商店规则", userOrder = 3, domains = "googleapis.cn"),
+        RuleEntity(id = 4, name = "中国 域名规则", userOrder = 4, domains = "geosite:cn", outbound = 73, enabled = true),
+        RuleEntity(id = 5, name = "中国 IP 规则", userOrder = 5, ip = "geoip:cn", outbound = -1),
+    )
+
+    private fun appendedCatalog() = DefaultRouteCatalog.items.mapIndexed { index, item ->
+        val name = when (item.key) {
+            "block_quic" -> "屏蔽 QUIC"
+            "block_ads" -> "屏蔽广告"
+            "play_store_cn" -> "Play 商店规则"
+            "bypass_domain_cn" -> "中国域名规则"
+            "bypass_ip_cn" -> "中国 IP 规则"
+            else -> item.key
+        }
+        DefaultRouteCatalog.defaults(index, item, name).copy(id = 100L + index, userOrder = 6L + index)
+    }
+
+    @Test fun oldDefaultBatchIsAdoptedOnFirstOpenOrAfterDuplicateCardsWereAdded() {
+        val seeds = oldSeeds()
+        for (duplicate in listOf(false, true)) {
+            val newer = if (duplicate) appendedCatalog() else emptyList()
+            val custom = RuleEntity(id = 55, name = "Other", domains = "geosite:cn", userOrder = 50)
+            val store = Store(seeds + newer + custom)
+            store.nextId = 300
+            val result = store.ensure()
+            assertEquals(20, result.size)
+            seeds.forEach { old ->
+                val row = store.rows.getValue(old.id)
+                assertTrue(row.builtinKey.isNotBlank())
+                assertEquals(old, row.copy(builtinKey = ""))
+            }
+            assertEquals(custom, store.rows.getValue(custom.id))
+            assertEquals(result, store.ensure())
+        }
+    }
+
+    @Test fun activeRulesRepairDuplicatesWithoutAddingMissingCatalogEntries() {
+        val seeds = oldSeeds()
+        val oldOnly = Store(seeds)
+        val active = DefaultRouteStore.enabledRulesWith(oldOnly.dao) { it() }
+        assertEquals(seeds.map { it.id }.toSet(), oldOnly.rows.keys)
+        assertEquals(listOf(4L), active.map { it.id })
+        val upgraded = Store(seeds + appendedCatalog())
+        val repaired = DefaultRouteStore.enabledRulesWith(upgraded.dao) { it() }
+        assertEquals(15, repaired.size)
+        assertEquals(repaired, DefaultRouteStore.enabledRulesWith(upgraded.dao) { it() })
+    }
+
+    @Test fun editedTaggedRuleIsKeptAlongsideAmbiguousOldRow() {
+        val alreadyUpgraded = appendedCatalog()
+        val modified = alreadyUpgraded.first { it.builtinKey == "block_ads" }.apply { enabled = false }
+        val store = Store(oldSeeds() + alreadyUpgraded)
+        assertEquals(20, store.ensure().size)
+        assertEquals(modified, store.rows.getValue(modified.id))
+        assertEquals(oldSeeds()[1], store.rows.getValue(2L))
+        assertEquals(20, store.ensure().size)
     }
 
     @Test fun upgradeDoesNotGuessUserOwnershipAndRepeatedEnsureIsIdempotent() {

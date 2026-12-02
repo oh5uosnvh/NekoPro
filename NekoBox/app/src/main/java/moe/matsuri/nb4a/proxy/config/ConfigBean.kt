@@ -65,7 +65,7 @@ class ConfigBean : InternalBean() {
                         "oppa" -> "Oppa"
                         "vless" -> "VLESS"
                         "trojan" -> "Trojan"
-                        "xhttp" -> "XHTTP (Heysocks)"
+                        "xhttp" -> "XHTTP"
                         else -> "$protocol (sing-box)"
                     }
                 }

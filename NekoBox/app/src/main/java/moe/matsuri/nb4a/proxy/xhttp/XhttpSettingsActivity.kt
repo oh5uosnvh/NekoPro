@@ -17,14 +17,12 @@ class XhttpSettingsActivity : ProfileSettingsActivity<XhttpBean>() {
         initializeDefaultValues()
     }
     override fun PreferenceFragmentCompat.createPreferences(savedInstanceState: Bundle?, rootKey: String?) {
-        addPreferencesFromResource(R.xml.xhttp_preferences)
+        setPreferencesFromResource(R.xml.xhttp_preferences, rootKey)
         pbm.setPreferenceFragment(this)
         findPreference<EditTextPreference>("serverPort")!!.setOnBindEditTextListener(EditTextPreferenceModifiers.Port)
-        for (key in listOf("password", "sess", "auth")) {
-            findPreference<EditTextPreference>(key)!!.apply {
-                summaryProvider = PasswordSummaryProvider
-                setOnBindEditTextListener(EditTextPreferenceModifiers.Monospace)
-            }
+        for (key in listOf("password", "sess", "auth", "uuid")) {
+            findPreference<EditTextPreference>(key)!!
+                .setOnBindEditTextListener(EditTextPreferenceModifiers.Monospace)
         }
     }
 }

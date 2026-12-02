@@ -72,15 +72,15 @@ internal class FlMenuPopup(
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
 
-    private val surfaceColor = MenuAppearance.surfaceColor(anchor.context)
+    private val popupFill = MenuAppearance.popupSurfaceColor(anchor.context)
+    private val stateSurface = MenuAppearance.surfaceColor(anchor.context)
     private val titleColor = themeColor(android.R.attr.textColorPrimary)
     private val hintColor = themeColor(android.R.attr.textColorSecondary)
     private val accentColor = themeColor(androidx.appcompat.R.attr.colorPrimary)
-    private val pressedColor = ColorUtils.blendARGB(surfaceColor, accentColor, .16f)
-    private val selectedColor = ColorUtils.blendARGB(surfaceColor, accentColor, .10f)
+    private val pressedColor = ColorUtils.blendARGB(stateSurface, accentColor, .16f)
     
     private val surface = FrameLayout(anchor.context).apply {
-        background = MenuAppearance.background(context)
+        background = MenuAppearance.background(context, popupFill)
         clipToOutline = true
         outlineProvider = ViewOutlineProvider.BACKGROUND
         setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -376,7 +376,7 @@ internal class FlMenuPopup(
                     addState(intArrayOf(android.R.attr.state_selected, android.R.attr.state_focused),
                         SelectedMenuBackground.fromColor(context, pressedColor, dp(12).toFloat()))
                     addState(intArrayOf(android.R.attr.state_selected),
-                        SelectedMenuBackground.fromSurface(context, surfaceColor, dp(12).toFloat(), .10f))
+                        SelectedMenuBackground.fromSurface(context, stateSurface, dp(12).toFloat(), .10f))
                 }
                 addState(intArrayOf(android.R.attr.state_pressed), round(pressedColor))
                 addState(intArrayOf(android.R.attr.state_focused), round(pressedColor))
@@ -483,8 +483,8 @@ internal class FlMenuPopup(
         val pad = surface.paddingTop + surface.paddingBottom
         val outgoingWidth = (startWidth - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
         from.view.layoutParams = FrameLayout.LayoutParams(outgoingWidth, (startHeight - pad).coerceAtLeast(1))
-        from.view.setBackgroundColor(surfaceColor)
-        next.view.setBackgroundColor(surfaceColor)
+        from.view.setBackgroundColor(popupFill)
+        next.view.setBackgroundColor(popupFill)
         val params = FrameLayout.LayoutParams(innerWidth, (targetHeight - pad).coerceAtLeast(1))
         next.view.measure(View.MeasureSpec.makeMeasureSpec(innerWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(params.height, View.MeasureSpec.EXACTLY))

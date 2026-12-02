@@ -1068,7 +1068,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val column = android.widget.LinearLayout(context).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, dp(4))
-            background = io.nekohasekai.sagernet.widget.MenuAppearance.background(context)
+            background = io.nekohasekai.sagernet.widget.MenuAppearance.popupBackground(context)
         }
 
         val rows = arrayListOf<View>()

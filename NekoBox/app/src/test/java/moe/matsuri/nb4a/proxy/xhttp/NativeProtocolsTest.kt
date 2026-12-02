@@ -37,6 +37,7 @@ class NativeProtocolsTest {
         assertEquals(26, TypeMap["xhttp"])
         assertEquals("xhttp", TypeMap.reversed[26])
         val entity = ProxyEntity(id = 17, groupId = 8).putBean(bean)
+        assertEquals("XHTTP", entity.displayType())
         assertTrue(entity.haveStandardLink())
         assertTrue(entity.toStdLink().startsWith("xhttp://[2001:db8::1]:9443?"))
         val restored = KryoConverters.deserializeStrict(ProxyEntity(), KryoConverters.serialize(entity))
@@ -77,6 +78,8 @@ class NativeProtocolsTest {
         assertTrue(RawOutboundJson.parse(json, false)!!.single() is XhttpBean)
         val raw = ConfigBean().apply { type = 1; config = json; initializeDefaultValues() }
         val e = ProxyEntity(id = 99, groupId = 7).putBean(raw)
+        assertEquals("XHTTP", raw.displayType())
+        assertEquals("XHTTP", e.displayType())
         assertTrue(e.requireBean() is XhttpBean)
         assertEquals(99L, e.id); assertEquals(7L, e.groupId)
         for (invalid in listOf("broken", """{"type":"xhttp","server":"x","server_port":0}""")) {

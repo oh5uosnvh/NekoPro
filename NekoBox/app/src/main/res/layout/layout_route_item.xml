@@ -9,8 +9,7 @@
     app:cardBackgroundColor="@color/pre26_card_surface"
     app:cardCornerRadius="@dimen/ui_unified_card_radius"
     app:cardElevation="1dp"
-    app:strokeColor="@color/pre26_card_outline"
-    app:strokeWidth="1dp">
+    app:strokeWidth="0dp">
 
     <LinearLayout
         android:id="@+id/content_lin"
@@ -100,11 +99,10 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
+            android:gravity="bottom"
             android:orientation="horizontal"
             android:paddingStart="12dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="8dp">
+            android:paddingEnd="8dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -120,10 +118,14 @@
                     android:textColor="?android:textColorSecondary" />
 
                 <TextView
-                    android:layout_marginTop="4dp"
                     android:id="@+id/route_outbound"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:layout_marginBottom="12dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:gravity="center_vertical"
+                    android:minHeight="40dp"
                     android:textAppearance="?android:attr/textAppearanceSmall"
                     android:textColor="?android:textColorSecondary" />
 
@@ -132,7 +134,8 @@
             <io.nekohasekai.sagernet.widget.ReferenceSwitch
                 android:id="@+id/enable"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp" />
 
         </LinearLayout>
 

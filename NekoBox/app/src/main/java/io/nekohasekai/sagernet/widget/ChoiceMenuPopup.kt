@@ -23,7 +23,7 @@ internal class ChoiceMenuPopup(
     private var onClosed: ((Int?) -> Unit)?,
 ) : PopupWindow(anchor.context), View.OnAttachStateChangeListener {
     private val surface = FrameLayout(anchor.context).apply {
-        background = MenuAppearance.background(context)
+        background = MenuAppearance.popupBackground(context)
         setPadding(0, ThemedChoiceStyle.dp(context, 6), 0, ThemedChoiceStyle.dp(context, 6))
         clipToOutline = true
         layoutDirection = anchor.layoutDirection

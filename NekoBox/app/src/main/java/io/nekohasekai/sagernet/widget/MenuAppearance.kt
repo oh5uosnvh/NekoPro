@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.widget
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 
 /** Resolve on each popup creation, never cache colors across a day/night change. */
@@ -12,10 +13,18 @@ object MenuAppearance {
         return try { a.getColor(0, Color.GRAY) } finally { a.recycle() }
     }
 
-    fun background(context: Context): GradientDrawable = GradientDrawable().apply {
-        setColor(surfaceColor(context))
+    fun popupSurfaceColor(context: Context): Int =
+        ContextCompat.getColor(context, R.color.pre26_card_surface)
+
+    // The TopBarController group picker uses the theme-derived surface.
+    fun background(context: Context): GradientDrawable = background(context, surfaceColor(context))
+
+    fun popupBackground(context: Context): GradientDrawable = background(context, popupSurfaceColor(context))
+
+    fun background(context: Context, fill: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(fill)
         cornerRadius = context.resources.getDimension(R.dimen.ui_unified_popup_radius)
         setStroke(context.resources.getDimensionPixelSize(R.dimen.card_stroke_width),
-            androidx.core.content.ContextCompat.getColor(context, R.color.card_stroke))
+            ContextCompat.getColor(context, R.color.card_stroke))
     }
 }

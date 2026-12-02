@@ -44,7 +44,7 @@ class CompactCardTextPolicyTest {
         assertEquals("SS", TwoColumnProtocolLabel.display("Shadowsocks", true))
         assertEquals("SSR", TwoColumnProtocolLabel.display("ShadowsocksR", true))
         assertEquals("Shadowsocks", TwoColumnProtocolLabel.display("Shadowsocks", false))
-        for (label in listOf("VLESS", "Hysteria2", "WireGuard", "Trojan", "XHTTP (Heysocks)")) {
+        for (label in listOf("VLESS", "Hysteria2", "WireGuard", "Trojan", "XHTTP")) {
             assertEquals(label, TwoColumnProtocolLabel.display(label, true))
             assertEquals(label, TwoColumnProtocolLabel.display(label, false))
         }

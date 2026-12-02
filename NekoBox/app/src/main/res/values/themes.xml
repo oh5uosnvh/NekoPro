@@ -180,7 +180,9 @@
     <style name="ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet" tools:targetApi="28">
         <item name="android:dialogCornerRadius">@dimen/ui_unified_popup_radius</item>
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Dialog</item>
-        <item name="colorSurface">@color/surge_surface</item>
+        <item name="colorSurface">@color/pre26_card_surface</item>
+        <item name="android:colorBackground">@color/pre26_card_surface</item>
+        <item name="elevationOverlayEnabled">false</item>
         <item name="shapeAppearanceMediumComponent">@style/ShapeAppearance.SagerNet.Dialog</item>
         <item name="buttonBarPositiveButtonStyle">
             @style/Widget.MaterialComponents.Button.TextButton.Dialog.Primary

@@ -125,13 +125,52 @@ class RouteSettingsActivity(
         return DataStore.dirty || (DataStore.editingId == 0L && hasRuleContent())
     }
 
-    fun PreferenceFragmentCompat.createPreferences(
-        savedInstanceState: Bundle?,
-        rootKey: String?,
-    ) {
-        addPreferencesFromResource(R.xml.route_preferences)
+    fun PreferenceFragmentCompat.createPreferences(rootKey: String?) {
+        setPreferencesFromResource(R.xml.route_preferences, rootKey)
 
         editConfigPreference = findPreference(Key.SERVER_CONFIG)!!
+        val editingId = DataStore.editingId
+        val edited = SagerDatabase.rulesDao.getById(editingId) ?: return
+        val source = DefaultRouteCatalog.remoteItems.firstOrNull { it.key == edited.builtinKey } ?: return
+
+        // Bind to the preference screen once, before the view's adapter is attached.
+        // Cached criteria are subscription-owned and editing them could race an update.
+        listOf(Key.ROUTE_DOMAIN, Key.ROUTE_IP, Key.SERVER_CONFIG).forEach { key ->
+            findPreference<Preference>(key)?.isEnabled = false
+        }
+        findPreference<Preference>("routeRemoteSource")!!.apply {
+            summary = source.remoteUrl
+            isVisible = true
+        }
+        val scope = lifecycleScope
+        findPreference<Preference>("routeRemoteUpdate")!!.apply {
+            summary = edited.lastUpdateError.takeIf { it.isNotBlank() }
+            isVisible = true
+            setOnPreferenceClickListener {
+                if (!isEnabled || DataStore.editingId != editingId) return@setOnPreferenceClickListener true
+                isEnabled = false
+                scope.launch {
+                    try {
+                        val result = RemoteRouteUpdater.update(source.key)
+                        val fresh = withContext(Dispatchers.IO) {
+                            SagerDatabase.rulesDao.getById(editingId)
+                        }
+                        // Keep unsaved editor fields and avoid writing into a different editor.
+                        if (fresh != null && fresh.builtinKey == source.key && DataStore.editingId == editingId) {
+                            DataStore.routeDomain = fresh.domains
+                            DataStore.routeIP = fresh.ip
+                        }
+                        summary = getString(R.string.route_configured_rules, result.count)
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        summary = getString(R.string.route_update_error_detail)
+                    } finally {
+                        isEnabled = true
+                    }
+                }
+                true
+            }
+        }
     }
 
     override fun onResume() {
@@ -182,45 +221,6 @@ class RouteSettingsActivity(
             } else {
                 true
             }
-        }
-
-        val edited = SagerDatabase.rulesDao.getById(DataStore.editingId)
-        val source = DefaultRouteCatalog.remoteItems.firstOrNull { it.key == edited?.builtinKey }
-        if (source != null) {
-            // Cached conditions are subscription-owned; editing these would race an update.
-            listOf(Key.ROUTE_DOMAIN, Key.ROUTE_IP, Key.SERVER_CONFIG).forEach { key ->
-                findPreference<Preference>(key)?.isEnabled = false
-            }
-            preferenceScreen.addPreference(Preference(requireContext()).apply {
-                title = getString(R.string.route_source_url)
-                summary = source.remoteUrl
-                isSelectable = false
-            })
-            preferenceScreen.addPreference(Preference(requireContext()).apply {
-                title = getString(R.string.route_update_one)
-                summary = edited?.lastUpdateError?.takeIf { it.isNotBlank() }
-                setOnPreferenceClickListener {
-                    isEnabled = false
-                    lifecycleScope.launch {
-                        try {
-                            val result = RemoteRouteUpdater.update(source.key)
-                            val fresh = withContext(Dispatchers.IO) {
-                                SagerDatabase.rulesDao.getById(DataStore.editingId)
-                            }
-                            // Do not reinitialize name/outbound or other unsaved editor fields.
-                            if (fresh != null) {
-                                DataStore.routeDomain = fresh.domains
-                                DataStore.routeIP = fresh.ip
-                            }
-                            summary = getString(R.string.route_configured_rules, result.count)
-                        } catch (error: Exception) {
-                            if (error is kotlinx.coroutines.CancellationException) throw error
-                            summary = getString(R.string.route_update_error_detail)
-                        } finally { isEnabled = true }
-                    }
-                    true
-                }
-            })
         }
 
         apps.setOnPreferenceClickListener {
@@ -407,7 +407,7 @@ class RouteSettingsActivity(
             preferenceManager.preferenceDataStore = DataStore.profileCacheStore
             try {
                 activity = (requireActivity() as RouteSettingsActivity).apply {
-                    createPreferences(savedInstanceState, rootKey)
+                    createPreferences(rootKey)
                 }
             } catch (e: Exception) {
                 Toast.makeText(

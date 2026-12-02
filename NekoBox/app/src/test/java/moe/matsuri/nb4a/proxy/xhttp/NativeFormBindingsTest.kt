@@ -41,10 +41,18 @@ class NativeFormBindingsTest {
         val xml = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder().parse(source("res/xml/xhttp_preferences.xml"))
         val fields = xml.getElementsByTagName("EditTextPreference")
-        val keys = (0 until fields.length).map {
-            fields.item(it).attributes.getNamedItemNS("http://schemas.android.com/apk/res-auto", "key").nodeValue
-        }.toSet()
-        assertEquals(bindings.items.map { it.cacheName }.toSet(), keys)
+        val appNamespace = "http://schemas.android.com/apk/res-auto"
+        val elements = (0 until fields.length).map { fields.item(it) as org.w3c.dom.Element }
+        val keys = elements.map { it.getAttributeNS(appNamespace, "key") }
+        assertEquals(bindings.items.map { it.cacheName }.toSet(), keys.toSet())
+        assertEquals(listOf("name", "serverAddress", "serverPort", "password", "sess", "auth",
+            "uuid", "paddingLen", "landingServer", "landingPort"), keys)
+        assertTrue(elements.all { it.hasAttributeNS(appNamespace, "icon") })
+        assertTrue(elements.last().parentNode === elements[elements.lastIndex - 1].parentNode)
+        assertTrue(elements.takeLast(2).all { it.getAttributeNS(appNamespace, "selectable") == "false" })
+        for (key in listOf("password", "sess", "auth")) {
+            assertEquals("true", elements[keys.indexOf(key)].getAttributeNS(appNamespace, "useSimpleSummaryProvider"))
+        }
     }
 
     @Test fun mpwBindingActuallyLoadsSavesAndSurvivesKryoReopen() {

@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.ui
 
 import android.content.Intent
 import android.os.Bundle
-import android.text.format.Formatter
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +22,7 @@ import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.widget.FlMenu
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.QRCodeDialog
 import io.nekohasekai.sagernet.widget.UndoSnackbarManager
@@ -35,10 +35,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.matsuri.nb4a.utils.Util
-import moe.matsuri.nb4a.utils.toBytesString
-import java.lang.NumberFormatException
-import java.util.*
 
 class GroupFragment : ToolbarFragment(R.layout.layout_group),
     Toolbar.OnMenuItemClickListener {
@@ -371,8 +367,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     inner class GroupHolder(binding: LayoutGroupItemBinding) :
-        RecyclerView.ViewHolder(binding.root),
-        PopupMenu.OnMenuItemClickListener {
+        RecyclerView.ViewHolder(binding.root) {
 
         lateinit var proxyGroup: ProxyGroup
         val groupName = binding.groupName
@@ -385,7 +380,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val updateButton = binding.groupUpdate
         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
 
-        override fun onMenuItemClick(item: MenuItem): Boolean {
+        private fun onGroupMenuItemClick(item: MenuItem, menuGroup: ProxyGroup): Boolean {
 
             fun export(link: String) {
                 val success = SagerNet.trySetPrimaryClip(link)
@@ -396,16 +391,16 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             when (item.itemId) {
                 R.id.action_universal_qr -> {
                     QRCodeDialog(
-                        proxyGroup.toUniversalLink(), proxyGroup.displayName()
+                        menuGroup.toUniversalLink(), menuGroup.displayName()
                     ).showAllowingStateLoss(parentFragmentManager)
                 }
 
                 R.id.action_universal_clipboard -> {
-                    export(proxyGroup.toUniversalLink())
+                    export(menuGroup.toUniversalLink())
                 }
 
                 R.id.action_export_clipboard -> {
-                    val groupId = proxyGroup.id
+                    val groupId = menuGroup.id
                     viewLifecycleOwner.lifecycleScope.launch {
                         try {
                             val (links, unresolved) = groupExport(groupId)
@@ -419,8 +414,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
 
                 R.id.action_export_file -> {
-                    pendingExportGroupId = proxyGroup.id
-                    startFilesForResult(exportProfiles, "profiles_${proxyGroup.displayName()}.txt")
+                    pendingExportGroupId = menuGroup.id
+                    startFilesForResult(exportProfiles, "profiles_${menuGroup.displayName()}.txt")
                 }
 
                 R.id.action_clear -> {
@@ -428,7 +423,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                         .setMessage(R.string.clear_profiles_message)
                         .setPositiveButton(R.string.yes) { _, _ ->
                             runOnDefaultDispatcher {
-                                GroupManager.clearGroup(proxyGroup.id)
+                                GroupManager.clearGroup(menuGroup.id)
                             }
                         }
                         .setNegativeButton(android.R.string.cancel, null)
@@ -453,7 +448,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             groupJump.setOnClickListener {
                 (activity as? MainActivity)?.openConfigurationGroup(group.id)
             }
-            groupTraffic.isGone = true
+            groupStatus.text = ""
 
             editButton.setOnClickListener {
                 startActivity(Intent(it.context, GroupSettingsActivity::class.java).apply {
@@ -472,8 +467,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 if (!isSubscription) {
                     popup.menu.removeItem(R.id.action_share_subscription)
                 }
-                popup.setOnMenuItemClickListener(this)
-                popup.show()
+                FlMenu.show(it, popup.menu) { item ->
+                    view != null && isAdded && onGroupMenuItemClick(item, group)
+                }
             }
 
             if (proxyGroup.id in GroupUpdater.updating) {
@@ -506,77 +502,23 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
 
             val subscription = proxyGroup.subscription
-            val bytesUsed = subscription?.bytesUsed ?: 0L
-            val bytesRemaining = subscription?.bytesRemaining ?: 0L
-            if (subscription != null && bytesUsed > 0L) { // SIP008 & Open Online Config
-                groupTraffic.isVisible = true
-                groupTraffic.text = if (bytesRemaining > 0L) {
-                    app.getString(
-                        R.string.subscription_traffic, Formatter.formatFileSize(
-                            app, bytesUsed
-                        ), Formatter.formatFileSize(
-                            app, bytesRemaining
-                        )
-                    )
-                } else {
-                    app.getString(
-                        R.string.subscription_used, Formatter.formatFileSize(
-                            app, bytesUsed
-                        )
-                    )
-                }
-                groupStatus.setPadding(0)
-            } else if (subscription != null && !subscription.subscriptionUserinfo.isNullOrBlank()) { // Raw
-                var text = ""
-                val userInfo = subscription.subscriptionUserinfo.orEmpty()
-
-                fun get(regex: String): String? {
-                    return regex.toRegex().findAll(userInfo).mapNotNull {
-                        if (it.groupValues.size > 1) it.groupValues[1] else null
-                    }.firstOrNull()
-                }
-
-                try {
-                    var used: Long = 0
-                    get("upload=([0-9]+)")?.apply {
-                        used += toLong()
-                    }
-                    get("download=([0-9]+)")?.apply {
-                        used += toLong()
-                    }
-                    val total = get("total=([0-9]+)")?.toLong() ?: 0
-                    val remain = total - used
-                    if (used > 0 || total > 0) {
-                        text += if (remain > 0) {
-                            app.getString(
-                                R.string.subscription_traffic,
-                                used.toBytesString(),
-                                remain.toBytesString()
-                            )
-                        } else {
-                            app.getString(R.string.subscription_used, used.toBytesString())
-                        }
-                    }
-                    get("expire=([0-9]+)")?.apply {
-                        text += "\n"
-                        text += app.getString(
-                            R.string.subscription_expire,
-                            Util.timeStamp2Text(this.toLong() * 1000)
-                        )
-                    }
-                } catch (_: NumberFormatException) {
-                    // ignore
-                }
-
-                if (text.isNotEmpty()) {
-                    groupTraffic.isVisible = true
-                    groupTraffic.text = text
-                    groupStatus.setPadding(0)
-                }
-            } else {
-                groupTraffic.isVisible = false
-                groupStatus.setPadding(0, 0, 0, dp2px(4))
+            val details = subscription?.takeIf { isSubscription }?.let {
+                SubscriptionCardDetails.from(it.subscriptionUserinfo, it.bytesUsed, it.bytesRemaining, it.expiryDate)
             }
+            val usage = details?.let {
+                val used = SubscriptionCardDetails.compactBytes(it.used, spaced = true)
+                when {
+                    it.total != null -> getString(R.string.subscription_card_quota, used,
+                        SubscriptionCardDetails.compactBytes(it.total))
+                    it.used > 0 -> getString(R.string.subscription_used, used)
+                    else -> null
+                }
+            }
+            val expiry = details?.expiry
+            groupTraffic.text = if (usage != null && expiry != null) {
+                getString(R.string.subscription_card_expiry, usage, expiry)
+            } else usage ?: expiry.orEmpty()
+            groupTraffic.isVisible = groupTraffic.text.isNotEmpty()
 
             groupUser.text = subscription?.username ?: ""
 
@@ -585,7 +527,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 val size = SagerDatabase.proxyDao.countByGroup(boundGroupId)
                 onMainDispatcher {
                     if (!isAdded || proxyGroup.id != boundGroupId) return@onMainDispatcher
-                    @Suppress("DEPRECATION") when (group.type) {
+                    when (group.type) {
                         GroupType.BASIC -> {
                             if (size == 0L) {
                                 groupStatus.setText(R.string.group_status_empty)
@@ -595,18 +537,14 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                         }
 
                         GroupType.SUBSCRIPTION -> {
-                            val lastUpdatedSec = group.subscription?.lastUpdated ?: 0
                             groupStatus.text = if (size == 0L) {
                                 app.getString(R.string.group_status_empty_subscription)
-                            } else if (lastUpdatedSec > 0) {
-                                val date = Date(lastUpdatedSec * 1000L)
+                            } else {
                                 app.getString(
                                     R.string.group_status_proxies_subscription,
                                     size,
-                                    "${date.month + 1} - ${date.date}"
+                                    SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong()),
                                 )
-                            } else {
-                                app.getString(R.string.group_status_proxies, size)
                             }
 
                         }

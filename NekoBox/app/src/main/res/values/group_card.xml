@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="subscription_card_quota">Used %1$s/%2$s</string>
+    <string name="subscription_card_expiry" translatable="false">%1$s · %2$s</string>
+</resources>

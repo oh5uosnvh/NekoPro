@@ -2,6 +2,8 @@ package io.nekohasekai.sagernet.widget
 
 import android.app.Dialog
 import android.content.DialogInterface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
@@ -116,8 +118,10 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
         val ta = themeCtx.obtainStyledAttributes(
             intArrayOf(android.R.attr.editTextBackground)
         )
-        et.background = ta.getDrawable(0)
+        val underline = ta.getDrawable(0)
         ta.recycle()
+        val fill = ColorDrawable(androidx.core.content.ContextCompat.getColor(themeCtx, R.color.pre26_card_surface))
+        et.background = if (underline == null) fill else LayerDrawable(arrayOf(fill, underline))
 
         // 3) 多行、自动换行。
         //    自带是单行横向滚动：UUID / 订阅链接这类长文本在框里左右跳，

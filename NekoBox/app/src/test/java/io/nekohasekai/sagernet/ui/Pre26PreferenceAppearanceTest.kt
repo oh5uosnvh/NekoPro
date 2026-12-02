@@ -47,11 +47,38 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("?attr/colorPrimary", title.getAttributeNS(android, "textColor"))
     }
 
-    @Test fun appCompatAndMaterialDialogsShareTheCornerRadius() {
-        val styles = xml("values/themes.xml").elements("style").associateBy { it.getAttribute("name") }
+    private fun styles() = xml("values/themes.xml").elements("style").associateBy { it.getAttribute("name") }
+
+    private fun Element.item(name: String) = elements("item").single { it.getAttribute("name") == name }.textContent.trim()
+
+    @Test fun dayAndNightSwatchesReachTheCardListsAndSettingsEditors() {
+        val swatches = mapOf(
+            "values" to ("#EEECEF" to "#FCF8F9"),
+            "values-night" to ("#121315" to "#252628"),
+        )
+        for ((qualifier, swatch) in swatches) {
+            val colors = xml("$qualifier/pre26_card_colors.xml").elements("color").associateBy { it.getAttribute("name") }
+            assertEquals(swatch.first, colors.getValue("pre26_card_canvas").textContent.trim())
+            assertEquals(swatch.second, colors.getValue("pre26_card_surface").textContent.trim())
+            val surge = xml("$qualifier/colors.xml").elements("color").associateBy { it.getAttribute("name") }
+            assertEquals("@color/pre26_card_canvas", surge.getValue("surge_canvas").textContent.trim())
+        }
+        for (layout in listOf("route", "group", "profile_list", "config_settings", "settings_activity", "chain_settings")) {
+            assertEquals("$layout canvas", "@color/surge_canvas", xml("layout/layout_$layout.xml").getAttributeNS(android, "background"))
+        }
+        for (layout in listOf("edit_config", "subscription_config")) {
+            assertEquals("$layout canvas", "@color/pre26_card_canvas", xml("layout/layout_$layout.xml").getAttributeNS(android, "background"))
+        }
+        val appBar = xml("layout/layout_appbar.xml")
+        assertEquals("@color/pre26_card_canvas", appBar.getAttributeNS(android, "background"))
+        val toolbar = appBar.elements("*").single { it.getAttributeNS(android, "id") == "@+id/toolbar" }
+        assertEquals("@color/pre26_card_canvas", toolbar.getAttributeNS(android, "background"))
+    }
+
+    @Test fun appCompatAndMaterialDialogsShareTheCornerRadiusAndFill() {
+        val styles = styles()
         val material = "ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet"
         val appCompat = "ThemeOverlay.SagerNet.AlertDialog"
-        fun Element.item(name: String) = elements("item").single { it.getAttribute("name") == name }.textContent.trim()
         for (theme in listOf("Theme.SagerNet", "Theme.SagerNet.Dialog")) {
             assertEquals("@style/$appCompat", styles.getValue(theme).item("alertDialogTheme"))
             assertEquals("@style/$material", styles.getValue(theme).item("materialAlertDialogTheme"))
@@ -62,5 +89,53 @@ class Pre26PreferenceAppearanceTest {
             .single().getAttributeNS(android, "radius")
         assertEquals("@dimen/ui_unified_popup_radius", radius)
         assertEquals(radius, styles.getValue(material).item("android:dialogCornerRadius"))
+        assertEquals("@color/pre26_card_surface", styles.getValue(material).item("colorSurface"))
+        assertEquals("false", styles.getValue(material).item("elevationOverlayEnabled"))
+        val fill = xml("drawable/pre26_dialog_background.xml").elements("solid").single()
+        assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
+        val field = xml("layout/layout_password_dialog.xml")
+            .elements("com.google.android.material.textfield.TextInputLayout").single()
+        assertEquals("@color/pre26_card_surface", field.getAttributeNS(app, "boxBackgroundColor"))
+    }
+
+    @Test fun listPopupsUseTheSwatchWithoutChangingThePickerDefault() {
+        val styles = styles()
+        val fill = xml("drawable/bg_surge_popup_menu.xml").elements("solid").single()
+        assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
+        for (theme in listOf("Theme.SagerNet", "ThemeOverlay.NekoPro.PopupMenu")) {
+            val style = styles.getValue(theme).item("listPopupWindowStyle").removePrefix("@style/")
+            assertEquals("@drawable/bg_surge_popup_menu", styles.getValue(style).item("android:popupBackground"))
+        }
+        assertEquals("@color/surge_surface", styles.getValue("Theme.SagerNet").item("colorSurface"))
+        fun source(path: String) = File(main, "java/$path.kt").readText()
+        val packageDir = "io/nekohasekai/sagernet"
+        val preference = source("moe/matsuri/nb4a/ui/SimpleMenuPreference")
+        val choice = source("$packageDir/widget/ChoiceMenuPopup")
+        val flMenu = source("$packageDir/widget/FlMenu")
+        val appearance = source("$packageDir/widget/MenuAppearance")
+        val picker = source("$packageDir/ui/TopBarController")
+        assertTrue(preference.contains("ChoiceMenuPopup(target,"))
+        assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
+        assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
+        assertTrue(flMenu.contains("SelectedMenuBackground.fromSurface(context, stateSurface,"))
+        assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.pre26_card_surface)"))
+        assertTrue(appearance.contains("background(context, surfaceColor(context))"))
+        assertTrue(picker.contains("MenuAppearance.background(context)"))
+    }
+
+    @Test fun routeCardUsesPre26ElevationAndOutboundAlignment() {
+        val card = xml("layout/layout_route_item.xml")
+        val views = card.elements("*").associateBy { it.getAttributeNS(android, "id") }
+        val outbound = views.getValue("@+id/route_outbound")
+        val toggle = views.getValue("@+id/enable")
+        assertEquals("@color/pre26_card_surface", card.getAttributeNS(app, "cardBackgroundColor"))
+        assertEquals("1dp", card.getAttributeNS(app, "cardElevation"))
+        assertEquals("0dp", card.getAttributeNS(app, "strokeWidth"))
+        assertEquals("bottom", (toggle.parentNode as Element).getAttributeNS(android, "gravity"))
+        assertEquals("2dp", toggle.getAttributeNS(android, "layout_marginBottom"))
+        assertEquals("40dp", outbound.getAttributeNS(android, "minHeight"))
+        assertEquals("center_vertical", outbound.getAttributeNS(android, "gravity"))
+        assertEquals("12dp", outbound.getAttributeNS(android, "layout_marginBottom"))
+        assertEquals("?attr/selectableItemBackgroundBorderless", outbound.getAttributeNS(android, "background"))
     }
 }

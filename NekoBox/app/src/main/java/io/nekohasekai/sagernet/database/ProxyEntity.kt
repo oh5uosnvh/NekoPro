@@ -313,7 +313,7 @@ data class ProxyEntity(
             TYPE_MASQUE -> "MASQUE"
             TYPE_CHAIN -> chainName
             TYPE_NEKO -> nekoBean!!.displayType()
-            TYPE_XHTTP -> "XHTTP (Heysocks)"
+            TYPE_XHTTP -> "XHTTP"
             TYPE_CONFIG -> configBean!!.displayType()
             else -> "Undefined type $type"
         }

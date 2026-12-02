@@ -109,7 +109,7 @@
             android:layout_height="16dp" />
 
         <!-- 第三行：流量与到期信息占用整行，不受右侧更新按钮列限制。 -->
-        <TextView
+        <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/group_traffic"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -120,7 +120,10 @@
             android:textAppearance="?android:attr/textAppearanceSmall"
             android:textColor="?android:textColorSecondary"
             android:visibility="gone"
-            tools:text="已用 16.24GB / 200GB · 2029-04-02" />
+            app:autoSizeTextType="uniform"
+            app:autoSizeMinTextSize="11sp"
+            app:autoSizeMaxTextSize="14sp"
+            tools:text="已用 12.33 GB/300GB · 2026-6-4" />
 
         <!-- 第四行：配置数量与更新时间，更新按钮独立靠右。 -->
         <LinearLayout
@@ -129,16 +132,16 @@
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:layout_marginBottom="4dp"
-            android:gravity="bottom">
+            android:gravity="center_vertical"
+            android:baselineAligned="false">
 
             <TextView
                 android:id="@+id/group_status"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8.5dp"
-                android:layout_marginBottom="8dp"
                 android:layout_weight="1"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:ellipsize="end"
                 android:textAppearance="?android:attr/textAppearanceSmall"
                 android:textColor="?android:textColorSecondary"
@@ -150,6 +153,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
+                android:textAppearance="?android:attr/textAppearanceSmall"
                 android:text="@string/group_update"
                 android:textColor="?android:textColorSecondary" />
         </LinearLayout>

@@ -372,6 +372,12 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
         override suspend fun onAdd(rule: RuleEntity) {
             ruleListView.post {
+                if (view == null || ruleListView.adapter !== this) return@post
+                // A concurrent reload may already include this newly persisted row.
+                if (ruleList.any { it.id == rule.id }) {
+                    needReload()
+                    return@post
+                }
                 ruleList.add(rule)
                 ruleAdapter.notifyItemInserted(ruleList.size)
                 needReload()

@@ -43,4 +43,7 @@ interface ConfigBuildEnvironment {
     val globalAllowInsecure get() = DataStore.globalAllowInsecure
 }
 
-internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment
+internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
+    override fun rules(): List<RuleEntity> =
+        io.nekohasekai.sagernet.database.DefaultRouteStore.enabledRules(SagerDatabase.instance)
+}

@@ -61,4 +61,15 @@
             app:title="outbound"
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
+    <Preference
+        app:isPreferenceVisible="false"
+        app:key="routeRemoteSource"
+        app:persistent="false"
+        app:selectable="false"
+        app:title="@string/route_source_url" />
+    <Preference
+        app:isPreferenceVisible="false"
+        app:key="routeRemoteUpdate"
+        app:persistent="false"
+        app:title="@string/route_update_one" />
 </PreferenceScreen>
