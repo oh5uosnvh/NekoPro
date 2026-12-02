@@ -298,6 +298,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
             }
         fun bindOption(control: MaterialButton, label: Int) = control.apply {
             isCheckable = true
+            // MaterialButton toggles in performClick; the listener makes the view clickable.
+            setOnClickListener { }
             setTextColor(ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(getColour(R.color.surge_text_primary), getColour(R.color.surge_text_secondary)),
@@ -429,8 +431,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 cachedSearchText = version to results.text
                 findInput.error = null
                 val matches = results.matches
-                updateMatchStatus(matches)
-                if (action == SearchAction.COUNT || matches.size == 0) return@launch
+                if (action == SearchAction.COUNT || matches.size == 0) {
+                    updateMatchStatus(matches)
+                    return@launch
+                }
                 val backwards = action == SearchAction.PREVIOUS
                 val activeMatch = selected ?: matches.selected(start, end)
                 val sameSelection = { editor.cursor.left == start && editor.cursor.right == end }
@@ -438,6 +442,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 else matches.navigate(from ?: if (backwards) start else end, backwards, activeMatch.takeIf { from == null }) ?: return@launch
                 if (!isReplacement) {
                     if (from != null || sameSelection()) showMatch(matches, index)
+                    else updateMatchStatus(matches)
                     return@launch
                 }
                 val match = matches[index]
@@ -529,6 +534,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         nextDocuments.clear()
         originalDocument = document
         installDocument(document)
+        cachedSearchText = documentVersion to content
         hasUnsavedEdits = false
     }
 

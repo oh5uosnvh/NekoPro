@@ -118,6 +118,9 @@ internal class ConfigEditorSearch(private val query: Query) {
     }
 
     private val regex = if (query.regex && query.text.isNotEmpty()) compileRegex() else null
+    private val foldedLiteral = if (!query.regex && !query.caseSensitive && query.text.isNotEmpty()) {
+        Pattern.compile(query.text, Pattern.LITERAL or Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
+    } else null
 
     private class CompiledRegex(val pattern: Pattern, val hasWordBoundaries: Boolean = false)
 
@@ -140,7 +143,7 @@ internal class ConfigEditorSearch(private val query: Query) {
     }
 
     fun findAll(text: String, checkActive: () -> Unit = {}): Matches =
-        Matches(if (regex == null) query.text.length else 0).also { matches ->
+        Matches(if (regex == null && foldedLiteral == null) query.text.length else 0).also { matches ->
             visit(text, checkActive) { start, end, _ ->
                 matches.add(start, end)
                 true
@@ -210,26 +213,42 @@ internal class ConfigEditorSearch(private val query: Query) {
                 if (!splitsSurrogate(text, start) && !splitsSurrogate(text, end) &&
                     (regex.hasWordBoundaries || isWordMatch(text, start, end)) && !onMatch(start, end, matcher)) break
             }
+        } else if (foldedLiteral != null) {
+            val matcher = foldedLiteral.matcher(text)
+            var next = 0
+            while (next < text.length) {
+                checkActive()
+                val stop = minOf(text.length, next + 32_768)
+                // Keep cancellation points without copying the document or splitting matches at chunk boundaries.
+                val limit = minOf(text.length.toLong(), stop.toLong() + query.text.length * 3L).toInt()
+                matcher.region(next, limit)
+                while (matcher.find()) {
+                    val start = matcher.start()
+                    if (start >= stop) break
+                    val end = matcher.end()
+                    if (isWordMatch(text, start, end)) {
+                        if (!onMatch(start, end, null)) return
+                        next = end
+                    } else {
+                        matcher.region(start + Character.charCount(text.codePointAt(start)), limit)
+                    }
+                }
+                next = maxOf(stop, next)
+                if (splitsSurrogate(text, next)) next++
+            }
         } else {
-            // Scan bounded chunks so a missing term can also be cancelled. Include overlap at chunk edges.
+            // String.indexOf uses the runtime's optimized case-sensitive search.
             val lastStart = text.length - query.text.length
             var next = 0
             while (next <= lastStart) {
                 checkActive()
-                val stop = minOf(lastStart + 1, next + 8192)
-                val part = text.substring(next, stop + query.text.length - 1)
-                var from = 0
-                while (from < stop - next) {
-                    val relative = part.indexOf(query.text, from, ignoreCase = !query.caseSensitive)
-                    if (relative < 0) break
-                    val start = next + relative
-                    val end = start + query.text.length
-                    if (isWordMatch(text, start, end)) {
-                        if (!onMatch(start, end, null)) return
-                        from = relative + query.text.length
-                    } else from = relative + 1
-                }
-                next += maxOf(stop - next, from)
+                val start = text.indexOf(query.text, next)
+                if (start < 0) break
+                val end = start + query.text.length
+                if (isWordMatch(text, start, end)) {
+                    if (!onMatch(start, end, null)) return
+                    next = end
+                } else next = start + 1
             }
         }
         checkActive()
