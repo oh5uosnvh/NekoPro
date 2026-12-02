@@ -117,23 +117,26 @@ class GroupPillTabLayout @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         val row = getChildAt(0)
+        val stripSave = canvas.save()
         if (tabCount > 0 && row.width > 0 && row.height > 0) {
-            track.set(row.left.toFloat(), row.top.toFloat(), row.right.toFloat(), row.bottom.toFloat())
+            // Keep the outer capsule stationary when the labels overflow the viewport.
+            val left = maxOf(row.left, scrollX + paddingLeft)
+            val right = minOf(row.right, scrollX + width - paddingRight)
+            track.set(left.toFloat(), row.top.toFloat(), right.toFloat(), row.bottom.toFloat())
             val radius = track.height() / 2f
             paint.color = surface
             canvas.drawRoundRect(track, radius, radius, paint)
+            path.rewind()
+            path.addRoundRect(track, radius, radius, Path.Direction.CW)
+            canvas.clipPath(path)
             if (indicatorBounds()) {
-                val save = canvas.save()
-                path.rewind()
-                path.addRoundRect(track, radius, radius, Path.Direction.CW)
-                canvas.clipPath(path)
                 paint.color = accent
                 val selectionRadius = indicator.height() / 2f
                 canvas.drawRoundRect(indicator, selectionRadius, selectionRadius, paint)
-                canvas.restoreToCount(save)
             }
         }
         super.dispatchDraw(canvas)
+        canvas.restoreToCount(stripSave)
         // Children are in strip coordinates. Ghosts use viewport coordinates so
         // they can still draw past the new strip edge after deleting the last tab.
         drawLeavingPills?.let { draw ->

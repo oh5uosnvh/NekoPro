@@ -35,6 +35,8 @@
         android:id="@+id/group_tab"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
         android:background="@android:color/transparent"
         android:elevation="0dp"
         android:visibility="gone"
@@ -46,8 +48,8 @@
         app:tabMode="scrollable"
         app:tabPaddingStart="4dp"
         app:tabPaddingEnd="4dp"
-        app:tabPaddingTop="7dp"
-        app:tabPaddingBottom="7dp"
+        app:tabPaddingTop="4dp"
+        app:tabPaddingBottom="4dp"
         app:tabRippleColor="@android:color/transparent"
         app:tabUnboundedRipple="false" />
 

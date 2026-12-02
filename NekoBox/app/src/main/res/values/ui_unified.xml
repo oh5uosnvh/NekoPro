@@ -26,7 +26,5 @@
     <style name="ThemeOverlay.UiUnified.Preferences" parent="PreferenceThemeOverlay.v14.Material">
         <item name="preferenceStyle">@style/Widget.UiUnified.Preference</item>
         <item name="preferenceCategoryStyle">@style/Widget.UiUnified.PreferenceCategory</item>
-        <item name="android:scrollbarSize">4dp</item>
-        <item name="android:scrollbarThumbVertical">@drawable/scrollbar_thumb_primary</item>
     </style>
 </resources>

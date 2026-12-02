@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.View
-import android.view.ViewTreeObserver
 import android.widget.TextView
 import io.nekohasekai.sagernet.widget.DottedLatencyDrawable
 import kotlin.math.roundToInt
@@ -42,13 +41,8 @@ internal class CardLatencyBinding(private val label: TextView) {
         setBounds(0, 0, size, size)
     }
     private val visibleBounds = Rect()
-    private var observer: ViewTreeObserver? = null
     private var pending = false
     private var fading = false
-    private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        updateVisibility()
-        true
-    }
 
     fun showPending(tint: Int) {
         if (!pending) {
@@ -67,23 +61,17 @@ internal class CardLatencyBinding(private val label: TextView) {
         if (animate) {
             fading = true
             label.alpha = 0f
-            observe()
             label.animate().alpha(1f).setDuration(180L).withEndAction {
                 fading = false
-                stopObserving()
             }.start()
         }
     }
 
     fun attach() {
-        if (pending) {
-            observe()
-            updateVisibility()
-        }
+        if (pending) updateVisibility()
     }
 
     fun detach() {
-        stopObserving()
         spinner.stop()
         stopFade()
     }
@@ -97,26 +85,14 @@ internal class CardLatencyBinding(private val label: TextView) {
     private fun isOnScreen() = label.isAttachedToWindow && label.isShown &&
         label.windowVisibility == View.VISIBLE && label.getGlobalVisibleRect(visibleBounds)
 
-    private fun observe() {
-        if (observer != null || !label.isAttachedToWindow) return
-        observer = label.viewTreeObserver.also { it.addOnPreDrawListener(preDraw) }
-    }
-
-    private fun stopObserving() {
-        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
-        observer = null
-    }
-
     fun updateVisibility() {
-        if (observer == null) return
-        if (isOnScreen()) {
+        // RecyclerView detaches recycled rows. Attached rows can enter the viewport
+        // by scrolling without a visibility callback, so keep their spinner ready.
+        if (label.isAttachedToWindow && label.isShown && label.windowVisibility == View.VISIBLE) {
             if (pending) spinner.start()
         } else {
             spinner.stop()
-            if (fading) {
-                stopFade()
-                stopObserving()
-            }
+            if (fading) stopFade()
         }
     }
 

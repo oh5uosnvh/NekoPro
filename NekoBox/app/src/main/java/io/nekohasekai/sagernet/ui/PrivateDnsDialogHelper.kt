@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ui
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.InputType
@@ -126,7 +127,7 @@ object PrivateDnsDialogHelper {
                 val domains = if (draftSource == null && group.type == GroupType.SUBSCRIPTION) {
                     GroupDnsManagement.nodeAddresses(group.id)
                 } else null
-                detectedDohDraft(ClashDnsCandidates.parse(it, domains))
+                recommendedDohDraft(ClashDnsCandidates.parse(it, domains))
             }.orEmpty()
         } else ""
         return Target(group, doh, hosts, detected.isNotEmpty(), detected, SubscriptionConfigStore.exists(group.id))
@@ -138,6 +139,8 @@ object PrivateDnsDialogHelper {
         }).trimEnd()
 
     private fun candidateScroll(context: Context, container: LinearLayout) = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
         addView(container, FrameLayout.LayoutParams(-1, -2))
     }
 
@@ -161,6 +164,7 @@ object PrivateDnsDialogHelper {
         profile: ClashDnsCandidates.Profile,
         initialEndpoints: String,
         manager: Boolean = false,
+        suggestDefaults: Boolean = false,
         onSelected: (String) -> Unit,
     ): AlertDialog {
         val pad = dp2px(DIALOG_PADDING_DP)
@@ -186,7 +190,7 @@ object PrivateDnsDialogHelper {
             addParagraph(context.getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
         }
 
-        val selection = GroupDnsCandidateSelection(profile, initialEndpoints)
+        val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
         val dialog = MaterialAlertDialogBuilder(context)
@@ -303,28 +307,42 @@ object PrivateDnsDialogHelper {
             addView(swap)
         })
 
-        fun tab(label: Int) = MaterialButton(activity, null, R.attr.materialButtonOutlinedStyle).apply {
+        fun tab(label: Int) = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
             setText(label)
             isAllCaps = false
-            cornerRadius = resources.getDimensionPixelSize(R.dimen.ui_unified_input_radius)
-            val selectedColor = MaterialColors.getColor(this, R.attr.colorPrimary, 0xFF607D8B.toInt())
+            minWidth = 0
+            minimumWidth = 0
+            insetTop = 0
+            insetBottom = 0
+            setPadding(dp2px(12), 0, dp2px(12), 0)
+            val selectedColor = MaterialColors.getColor(this, R.attr.colorOnPrimary, 0xFFFFFFFF.toInt())
             val normalColor = MaterialColors.getColor(this, R.attr.colorOnSurface, 0xFF777777.toInt())
             fun colors(active: Int, idle: Int) = android.content.res.ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()), intArrayOf(active, idle),
             )
             setTextColor(colors(selectedColor, normalColor))
-            strokeWidth = 0
-            backgroundTintList = android.content.res.ColorStateList.valueOf(
-                androidx.core.content.ContextCompat.getColor(activity, R.color.pre26_inset_surface),
-            )
+            background = null
+            backgroundTintList = null
         }
         val doh = tab(R.string.group_dns_manager_doh)
         val hosts = tab(R.string.group_dns_manager_hosts)
-        root.addView(LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(doh, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp2px(8) })
-            addView(hosts, LinearLayout.LayoutParams(0, -2, 1f))
+        val tabStrip = FrameLayout(activity).apply {
+            minimumHeight = dp2px(44)
+            clipChildren = false
+        }
+        val selectedPill = View(activity).apply {
+            background = androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.private_dns_selected_pill)
+        }
+        tabStrip.addView(selectedPill, FrameLayout.LayoutParams(0, dp2px(36)).apply {
+            gravity = Gravity.CENTER_VERTICAL
         })
+        tabStrip.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(doh, LinearLayout.LayoutParams(-2, dp2px(44)))
+            addView(hosts, LinearLayout.LayoutParams(-2, dp2px(44)))
+        }, FrameLayout.LayoutParams(-1, -1))
+        root.addView(tabStrip)
 
         val manualDnsNotice = group.manualNodeDns()?.let {
             TextView(activity).apply {
@@ -346,7 +364,8 @@ object PrivateDnsDialogHelper {
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine(false)
             setHorizontallyScrolling(false)
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             gravity = Gravity.TOP or Gravity.START
             typeface = Typeface.MONOSPACE
             textSize = 14f
@@ -356,8 +375,9 @@ object PrivateDnsDialogHelper {
                 cornerRadius = dp2px(14).toFloat()
             }
         }
-        val editorHeight = (activity.resources.configuration.screenHeightDp * 0.42f).toInt().coerceIn(128, 260)
-        root.addView(input, LinearLayout.LayoutParams(-1, dp2px(editorHeight)).apply {
+        fun editorHeight(focused: Boolean) = (activity.resources.configuration.screenHeightDp *
+            if (focused) 0.58f else 0.42f).toInt().coerceIn(128, 360)
+        root.addView(input, LinearLayout.LayoutParams(-1, dp2px(editorHeight(false))).apply {
             topMargin = dp2px(10)
         })
         input.setOnTouchListener { view, event ->
@@ -397,14 +417,13 @@ object PrivateDnsDialogHelper {
         }
         val config = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
             setText(R.string.subscription_config_card_btn)
+            background = androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.private_dns_selected_pill)
+            setTextColor(MaterialColors.getColor(this, R.attr.colorOnPrimary, 0xFFFFFFFF.toInt()))
             isAllCaps = false
             textSize = 14f
             minWidth = 0
             minimumWidth = 0
             setSingleLine(true)
-            insetTop = dp2px(6)
-            insetBottom = dp2px(6)
-            cornerRadius = dp2px(10)
             setPaddingRelative(dp2px(8), 0, dp2px(8), 0)
             visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
             contentDescription = activity.getText(R.string.subscription_config_view_edit)
@@ -423,7 +442,7 @@ object PrivateDnsDialogHelper {
                 )
                 setTypeface(typeface, Typeface.BOLD)
             }, LinearLayout.LayoutParams(0, dp2px(48), 1f).apply { marginEnd = dp2px(4) })
-            addView(config, LinearLayout.LayoutParams(-2, dp2px(48)))
+            addView(config, LinearLayout.LayoutParams(-2, dp2px(36)))
         }
         val dialog = MaterialAlertDialogBuilder(activity)
             .setCustomTitle(title)
@@ -459,10 +478,27 @@ object PrivateDnsDialogHelper {
             dialog.setCanceledOnTouchOutside(!busy)
         }
 
+        fun animateSelectedPill(isHosts: Boolean) {
+            val target = if (isHosts) hosts else doh
+            val targetWidth = target.width.coerceAtLeast(dp2px(1))
+            val targetX = target.left.toFloat()
+            val params = selectedPill.layoutParams as FrameLayout.LayoutParams
+            if (selectedPill.width == 0) {
+                params.width = targetWidth
+                selectedPill.layoutParams = params
+                selectedPill.x = targetX
+            } else {
+                selectedPill.animate().x(targetX).setDuration(180).start()
+                params.width = targetWidth
+                selectedPill.layoutParams = params
+            }
+        }
+
         fun showTab(isHosts: Boolean) {
             hostsTab = isHosts
             doh.isSelected = !isHosts
             hosts.isSelected = isHosts
+            tabStrip.post { animateSelectedPill(hostsTab) }
             if (!isHosts) draft.doh.autofill(target.detectedDoh)
             rendering = true
             toggle.visibility = if (isHosts) View.GONE else View.VISIBLE
@@ -506,6 +542,27 @@ object PrivateDnsDialogHelper {
         dialog.show()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        val visible = Rect()
+        val position = IntArray(2)
+        val activityDecor = activity.window.decorView
+        var lastShift = 0f
+        body.viewTreeObserver.addOnGlobalLayoutListener {
+            activityDecor.getWindowVisibleDisplayFrame(visible)
+            activityDecor.getLocationOnScreen(position)
+            val keyboardShown = position[1] + activityDecor.height - visible.bottom > dp2px(120) ||
+                ViewCompat.getRootWindowInsets(body)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+            val editing = input.hasFocus() && keyboardShown
+            val height = dp2px(editorHeight(editing))
+            if (input.layoutParams.height != height) input.layoutParams = input.layoutParams.apply { this.height = height }
+            val decor = dialog.window?.decorView ?: return@addOnGlobalLayoutListener
+            decor.getLocationOnScreen(position)
+            val baseTop = position[1] - decor.translationY
+            val shift = if (editing) (baseTop - visible.top - dp2px(8)).coerceIn(0f, dp2px(96).toFloat()) else 0f
+            if (lastShift != shift) {
+                lastShift = shift
+                decor.animate().translationY(-shift).setDuration(180).start()
+            }
+        }
 
         fun <T> runChange(failure: Int, change: suspend () -> T, completed: (T) -> Unit) {
             busy = true
@@ -574,7 +631,7 @@ object PrivateDnsDialogHelper {
                     val result = withContext(Dispatchers.IO) { loadCandidates(group, forHosts, draftSource) }
                     if (!dialog.isShowing || hostsTab != forHosts || busy) return@launch
                     if (automatic && !forHosts && result.doh != null && group.manualNodeDns() == null &&
-                        draft.doh.autofill(detectedDohDraft(result.doh))
+                        draft.doh.autofill(recommendedDohDraft(result.doh))
                     ) {
                         showTab(false)
                     } else if (automatic) {
@@ -594,6 +651,7 @@ object PrivateDnsDialogHelper {
                         showCandidatePickerDialog(
                             activity, result.doh, draft.doh.text,
                             manager = true,
+                            suggestDefaults = draft.doh.canAutofill,
                         ) { text ->
                             val selectable = result.doh.rows.mapNotNull { it.selectable }.toSet()
                             val selected = mergeDetectedDoh(draft.doh.text, text, selectable)

@@ -18,6 +18,7 @@ abstract class Pre26PreferenceFragment : PreferenceFragmentCompat() {
         setDivider(null)
         setDividerHeight(0)
         listView.apply {
+            isVerticalScrollBarEnabled = false
             setBackgroundColor(ContextCompat.getColor(context, R.color.pre26_card_canvas))
         }
     }

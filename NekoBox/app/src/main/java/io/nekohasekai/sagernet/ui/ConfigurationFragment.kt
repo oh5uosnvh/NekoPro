@@ -460,7 +460,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                     onGroupPageSettled(position)
                 }
             },
-            isReady = { getCurrentGroupFragment()?.let { it.view != null && it.adapter?.isPageReady() == true } == true },
         ).also { groupPager.registerOnPageChangeCallback(it) }
     }
 
@@ -1054,8 +1053,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 action()
                 return
             }
-            // Selection is delivered only after the animated window has detached.
-            popup.dismissAnimated(action)
+            // Start navigation immediately. Waiting for the popup exit animation here
+            // made menu selection feel stuck before the pager could react.
+            action()
+            popup.dismiss()
         }
 
         fun menuItem(label: String, action: () -> Unit): TextView {
@@ -2119,7 +2120,11 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             if (!select) {
                 ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
-                    ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
+                    // GridLayoutManager reports cross-column targets through LEFT/RIGHT.
+                    // Include all four axes so onMove can apply the same stable-id reorder
+                    // transaction for same-column, cross-column, and cross-row drags.
+                    ItemTouchHelper.UP or ItemTouchHelper.DOWN or
+                        ItemTouchHelper.START or ItemTouchHelper.END, 0
                 ) {
                     override fun interpolateOutOfBoundsScroll(
                         recyclerView: RecyclerView,
@@ -2256,8 +2261,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val item = holder.itemView
                 val margins = item.layoutParams as RecyclerView.LayoutParams
                 val verticalMargin = item.resources.getDimensionPixelSize(
-                    if (layoutManager is GridLayoutManager) R.dimen.profile_grid_card_margin
-                    else R.dimen.rule_card_vertical_margin,
+                    // Keep the grid row gap identical to the single-column card gap.
+                    // layout_profile.xml still supplies the shared horizontal inset.
+                    R.dimen.rule_card_vertical_margin,
                 )
                 if (margins.topMargin != verticalMargin || margins.bottomMargin != verticalMargin) {
                     margins.topMargin = verticalMargin

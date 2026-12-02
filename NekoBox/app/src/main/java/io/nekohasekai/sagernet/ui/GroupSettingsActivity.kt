@@ -419,8 +419,9 @@ class GroupSettingsActivity(
         if (profile.truncated) paragraph(getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
 
         val selectable = profile.rows.mapNotNull { it.selectable }.toSet()
-        val selected = DataStore.subscriptionNodeDns.lineSequence().map { it.trim() }
-            .filter { it in selectable }.toCollection(linkedSetOf())
+        val initialEndpoints = DataStore.subscriptionNodeDns
+        val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults = true)
+        val selected = selection.chosen
         val boxes = mutableListOf<Pair<String, CheckBox>>()
         val dialog = AlertDialog.Builder(this).setTitle(R.string.group_dns_candidates_title)
             .setView(ScrollView(this).apply { addView(content) })
@@ -448,7 +449,7 @@ class GroupSettingsActivity(
             if (endpoint != null) {
                 val box = CheckBox(this).apply {
                     setOnClickListener {
-                        if (isChecked) selected.add(endpoint) else selected.remove(endpoint)
+                        selection.setChecked(endpoint, isChecked)
                         updateOrder()
                     }
                 }
@@ -469,7 +470,8 @@ class GroupSettingsActivity(
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (selected.isNotEmpty() && DataStore.subscriptionLink == link && DataStore.groupType == GroupType.SUBSCRIPTION) {
-                fragment.findPreference<EditTextPreference>(Key.SUBSCRIPTION_NODE_DNS)?.text = selected.joinToString("\n")
+                fragment.findPreference<EditTextPreference>(Key.SUBSCRIPTION_NODE_DNS)?.text =
+                    mergeDetectedDoh(initialEndpoints, selected.joinToString("\n"), selectable)
                 DataStore.dirty = true
                 updateNodeDnsStatus(fragment)
             }

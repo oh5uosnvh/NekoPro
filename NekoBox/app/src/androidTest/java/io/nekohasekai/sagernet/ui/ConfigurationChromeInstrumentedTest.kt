@@ -106,6 +106,31 @@ class ConfigurationChromeInstrumentedTest {
         frame.recycle()
     }
 
+    @Test fun overflowingTabsKeepBothRoundedEndsInTheViewport() = onMain { context ->
+        val strip = GroupPillTabLayout(context).apply {
+            tabMode = TabLayout.MODE_SCROLLABLE
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        repeat(20) { index ->
+            strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group $index") }, false)
+        }
+        layout(strip, 240, 160)
+        val row = strip.getChildAt(0)
+        assertTrue(row.width > strip.width)
+        val color = ContextCompat.getColor(context, R.color.pre26_card_surface)
+        for (offset in listOf(0, (row.width - strip.width) / 2, row.width - strip.width)) {
+            strip.scrollTo(offset, 0)
+            val frame = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(frame)
+            canvas.translate(-strip.scrollX.toFloat(), 0f)
+            strip.draw(canvas)
+            assertEquals(Color.TRANSPARENT, frame.getPixel(0, row.top))
+            assertEquals(Color.TRANSPARENT, frame.getPixel(frame.width - 1, row.top))
+            assertEquals(color, frame.getPixel(frame.width / 2, row.top + 3))
+            frame.recycle()
+        }
+    }
+
     @Test fun emptySearchShowsThemeSpecificStroke() = onMain { context ->
         for ((mode, stroke) in listOf(Configuration.UI_MODE_NIGHT_NO to Color.BLACK,
             Configuration.UI_MODE_NIGHT_YES to Color.WHITE)) {

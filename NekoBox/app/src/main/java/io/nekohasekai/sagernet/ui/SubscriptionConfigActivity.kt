@@ -165,6 +165,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun setupEditorAndKeyboard() {
         binding.editor.apply {
+            isVerticalScrollBarEnabled = false
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setTextSize(14f)
             setTypefaceText(android.graphics.Typeface.MONOSPACE)

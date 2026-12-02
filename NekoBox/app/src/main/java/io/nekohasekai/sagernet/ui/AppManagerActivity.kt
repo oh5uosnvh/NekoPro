@@ -13,6 +13,8 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.UiThread
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.widget.addTextChangedListener
@@ -256,7 +258,15 @@ class AppManagerActivity : ThemedActivity() {
             startActivity(intent)
         }
 
-        setSupportActionBar(binding.toolbar)
+        val toolbar = binding.appbar.toolbar
+        val iconColor = ContextCompat.getColor(this, R.color.surge_text_primary)
+        toolbar.setNavigationIconTint(iconColor)
+        val overflowIcon = toolbar.overflowIcon?.mutate()
+        if (overflowIcon != null) {
+            DrawableCompat.setTint(overflowIcon, iconColor)
+            toolbar.overflowIcon = overflowIcon
+        }
+        setSupportActionBar(toolbar)
         supportActionBar?.apply {
             setTitle(R.string.proxied_apps)
             setDisplayHomeAsUpEnabled(true)
@@ -407,10 +417,13 @@ class AppManagerActivity : ThemedActivity() {
         return list
     }
 
-    override fun supportNavigateUpTo(upIntent: Intent) =
-        super.supportNavigateUpTo(upIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+    override fun onSupportNavigateUp(): Boolean {
+        finish()
+        return true
+    }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?) = if (keyCode == KeyEvent.KEYCODE_MENU) {
-        if (binding.toolbar.isOverflowMenuShowing) binding.toolbar.hideOverflowMenu() else binding.toolbar.showOverflowMenu()
+        val toolbar = binding.appbar.toolbar
+        if (toolbar.isOverflowMenuShowing) toolbar.hideOverflowMenu() else toolbar.showOverflowMenu()
     } else super.onKeyUp(keyCode, event)
 }

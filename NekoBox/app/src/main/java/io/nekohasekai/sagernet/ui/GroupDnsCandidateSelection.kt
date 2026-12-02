@@ -5,6 +5,8 @@ import io.nekohasekai.sagernet.group.ClashDnsCandidates
 /** Only the validated, node-scoped resolver chain can fill DoH automatically. */
 internal fun detectedDohDraft(profile: ClashDnsCandidates.Profile): String = profile.auto.joinToString("\n")
 
+internal fun recommendedDohDraft(profile: ClashDnsCandidates.Profile): String = profile.recommended.joinToString("\n")
+
 /** Apply the chosen order to candidate slots while keeping unlisted manual resolvers. */
 internal fun mergeDetectedDoh(current: String, chosen: String, selectable: Set<String>): String {
     val ordered = current.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
@@ -23,9 +25,11 @@ internal fun mergeDetectedDoh(current: String, chosen: String, selectable: Set<S
 internal class GroupDnsCandidateSelection(
     profile: ClashDnsCandidates.Profile,
     initialEndpoints: String,
+    suggestDefaults: Boolean = false,
 ) {
     private val selectable = profile.rows.mapNotNull { it.selectable }.toSet()
-    private val selected = initialEndpoints.lineSequence().map(String::trim)
+    private val defaults = if (suggestDefaults && initialEndpoints.isBlank()) recommendedDohDraft(profile) else initialEndpoints
+    private val selected = defaults.lineSequence().map(String::trim)
         .filter { it in selectable }.toCollection(linkedSetOf())
     private val allowDeselectAll = selected.isNotEmpty()
 

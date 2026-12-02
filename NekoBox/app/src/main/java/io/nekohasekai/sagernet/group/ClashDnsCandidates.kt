@@ -41,6 +41,7 @@ internal object ClashDnsCandidates {
         val hasDns: Boolean,
         val truncated: Boolean,
         val malformed: Boolean = false,
+        val recommended: List<String> = auto,
     )
 
     /**
@@ -200,7 +201,32 @@ internal object ClashDnsCandidates {
         val automatic = if (truncated || dns["enable"] != true) emptyList() else {
             scopedResolvers(dns, nodeAddresses, listener, preferH3)
         }
-        return Profile(rows, automatic, true, truncated)
+        val recommended = automatic.ifEmpty {
+            if (truncated || dns["enable"] != true) emptyList() else {
+                // A shared private chain can be suggested, but cannot silently replace node DNS.
+                val key = if (dns.containsKey(Category.NODE_POLICY.key)) Category.NODE_POLICY.key else Category.POLICY.key
+                commonPrivatePolicy(dns[key], listener, preferH3)
+            }
+        }
+        return Profile(rows, automatic, true, truncated, recommended = recommended)
+    }
+
+    private fun commonPrivatePolicy(value: Any?, listener: String?, preferH3: Boolean): List<String> {
+        val policies = value as? Map<*, *> ?: return emptyList()
+        var common: List<String>? = null
+        for ((key, raw) in policies) {
+            if (key !is String || key.isBlank() || !safeText(key)) return emptyList()
+            val entries = raw as? List<*> ?: listOf(raw)
+            if (entries.isEmpty() || entries.size > MAX_ROWS) return emptyList()
+            val chain = entries.map {
+                val endpoint = inspect(it, listener, preferH3)
+                if (endpoint.status != Status.SELECTABLE || !endpoint.privateDoh) return emptyList()
+                checkNotNull(endpoint.label)
+            }.distinct()
+            if (common != null && common != chain) return emptyList()
+            common = chain
+        }
+        return common.orEmpty()
     }
 
     private fun scopedResolvers(

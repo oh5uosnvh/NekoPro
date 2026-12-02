@@ -78,4 +78,31 @@ class GroupDnsCandidateSelectionTest {
         assertTrue(GroupDnsCandidateSelection(parsed, draft.doh.text).chosen.isEmpty())
         assertEquals(listOf(regular), GroupDnsCandidateSelection(parsed, regular).chosen.toList())
     }
+
+    @Test fun sharedPrivatePolicyIsPreselectedWithoutSilentlyAdoptingIt() {
+        val text = """
+            proxies: [{server: actual-node.example}]
+            dns:
+              enable: true
+              nameserver: [https://doh.pub/dns-query, https://dns.alidns.com/dns-query]
+              nameserver-policy:
+                normal.example: [$longPolicy, $policy]
+                pro.example: [$longPolicy, $policy]
+        """.trimIndent()
+        val parsed = io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(text)
+        assertTrue(parsed.auto.isEmpty())
+        assertEquals(listOf(longPolicy, policy), parsed.recommended)
+        val draft = GroupDnsEditorDraft(null, "", true, null, "")
+        assertTrue(draft.doh.autofill(recommendedDohDraft(parsed)))
+        assertFalse(draft.hasChanges)
+        assertEquals(listOf(longPolicy, policy), GroupDnsCandidateSelection(parsed, "", true).chosen.toList())
+        assertEquals(listOf(policy), GroupDnsCandidateSelection(parsed, policy, true).chosen.toList())
+        draft.doh.clear()
+        assertTrue(GroupDnsCandidateSelection(parsed, draft.doh.text, draft.doh.canAutofill).chosen.isEmpty())
+
+        val conflicting = text.replace("pro.example: [$longPolicy, $policy]", "pro.example: [$policy, $longPolicy]")
+        assertTrue(io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(conflicting).recommended.isEmpty())
+        val mixed = text.replace(policy, "https://doh.pub/dns-query")
+        assertTrue(io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(mixed).recommended.isEmpty())
+    }
 }
