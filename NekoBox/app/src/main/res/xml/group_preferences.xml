@@ -41,6 +41,21 @@
         app:title="@string/landing_proxy"
         app:useSimpleSummaryProvider="true" />
 
+    <PreferenceCategory app:title="@string/group_custom_dns">
+        <EditTextPreference
+            app:key="subscriptionNodeDns"
+            app:title="@string/group_custom_server_dns"
+            app:summary="@string/group_dns_multi_hint" />
+        <EditTextPreference
+            app:key="groupDirectDns"
+            app:title="@string/group_custom_direct_dns"
+            app:summary="@string/group_dns_multi_hint" />
+        <Preference
+            app:key="groupDnsManager"
+            app:persistent="false"
+            app:title="@string/group_dns_manager_title" />
+    </PreferenceCategory>
+
     <PreferenceCategory
         app:key="groupSubscription"
         app:title="@string/subscription_settings">

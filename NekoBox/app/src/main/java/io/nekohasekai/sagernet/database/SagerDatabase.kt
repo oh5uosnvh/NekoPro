@@ -17,7 +17,7 @@ import kotlinx.coroutines.asExecutor
 
 @Database(
     entities = [ProxyGroup::class, ProxyEntity::class, RuleEntity::class],
-    version = 15,
+    version = 16,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -110,11 +110,20 @@ abstract class SagerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE `proxy_groups` ADD COLUMN `directDnsOverride` TEXT")
+                database.execSQL("ALTER TABLE `proxy_groups` ADD COLUMN `dohOverride` TEXT")
+                database.execSQL("ALTER TABLE `proxy_groups` ADD COLUMN `dohEnabled` INTEGER NOT NULL DEFAULT 1")
+                database.execSQL("ALTER TABLE `proxy_groups` ADD COLUMN `rewriteHosts` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()

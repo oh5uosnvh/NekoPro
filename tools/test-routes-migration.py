@@ -50,6 +50,7 @@ assert 'GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)' in fragment
 assert 'R.menu.route_unified' in fragment and 'rulesDao.reset()' not in fragment
 assert 'ChoiceMenuPopup' not in fragment
 assert 'FlMenu.show' in (app/'src/main/java/io/nekohasekai/sagernet/ui/RouteOutboundMenu.kt').read_text()
-assert 'output.writeInt(3)' in (app/'src/main/java/io/nekohasekai/sagernet/database/ProxyGroup.kt').read_text()
+group_codec=(app/'src/main/java/io/nekohasekai/sagernet/database/ProxyGroup.kt').read_text()
+assert 'output.writeInt(4)' in group_codec and 'if (version >= 3)' in group_codec
 print('PASS: actual migration SQL preserves all v13 fields and opaque blobs, matches v14 schema')
-print('PASS: new metadata defaults; route resource uniqueness; single toolbar action; FlMenu/drag API; group serialized v3')
+print('PASS: new metadata defaults; route resource uniqueness; single toolbar action; FlMenu/drag API; group v3 compatibility')

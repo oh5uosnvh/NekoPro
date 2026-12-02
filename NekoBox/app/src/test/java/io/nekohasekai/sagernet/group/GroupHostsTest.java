@@ -33,6 +33,16 @@ public class GroupHostsTest {
         assertFalse(GroupHosts.matches(".example", "example"));
         assertTrue(GroupHosts.matches("+.example", "example"));
     }
+    @Test public void importedYamlKeepsMatchedHostsAndAliasDependenciesOnly() {
+        String yaml = "dns:\n  use-hosts: true\nhosts:\n"
+            + "  first.example: target.example\n  target.example: 192.0.2.10\n"
+            + "  other.example: 192.0.2.11\nproxies:\n  - server: first.example\n";
+        Map<String, List<String>> imported = GroupHosts.fromImportedFile(yaml, Arrays.asList("FIRST.example", "bad value"));
+        assertEquals(Arrays.asList("target.example"), imported.get("first.example"));
+        assertEquals(Arrays.asList("192.0.2.10"), imported.get("target.example"));
+        assertEquals(2, imported.size());
+        assertTrue(GroupHosts.fromImportedFile("dns:\n  use-hosts: true\nproxies: []", Arrays.asList("first.example")).isEmpty());
+    }
     @Test public void limitsAliasDepthAndEntrySize() {
         StringBuilder cyclic = new StringBuilder();
         for (int i=0;i<18;i++) cyclic.append("n").append(i).append(".test: n").append(i+1).append(".test\n");

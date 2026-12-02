@@ -22,6 +22,8 @@ import moe.matsuri.nb4a.proxy.anytls.parseAnytls
 import moe.matsuri.nb4a.utils.JavaUtil.gson
 import moe.matsuri.nb4a.utils.Util
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import io.nekohasekai.sagernet.group.SubscriptionNames
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -138,7 +140,8 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
     }
 
     fun String.parseLink(entities: ArrayList<AbstractBean>, allowHttpSubscription: Boolean) {
-        if (!forSubscription && (startsWith("clash://install-config?") || startsWith("sn://subscription?"))) {
+        if (!forSubscription && (startsWith("clash://install-config?", ignoreCase = true) ||
+                startsWith("sn://subscription?", ignoreCase = true))) {
             throw SubscriptionFoundException(this)
         }
 
@@ -167,12 +170,9 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
             if (forSubscription && !hasExplicitProxyPortOrCredentials()) {
                 return
             }
-            Logs.d("Try parse http link")
-            runCatching {
-                entities.add(parseHttp(this))
-            }.onFailure {
-                Logs.w(it)
-                if (!forSubscription && allowHttpSubscription && pendingSubscriptionLink == null) {
+            val url = toHttpUrlOrNull() ?: return
+            if (!forSubscription && SubscriptionNames.isSubscriptionUrl(url)) {
+                if (allowHttpSubscription && pendingSubscriptionLink == null) {
                     pendingSubscriptionLink = HttpUrl.Builder()
                         .scheme("https")
                         .host("install-config")
@@ -181,6 +181,13 @@ suspend fun parseProxies(text: String, forSubscription: Boolean = false): List<A
                         .toString()
                         .replaceFirst("https://", "clash://")
                 }
+                return
+            }
+            Logs.d("Try parse http link")
+            runCatching {
+                entities.add(parseHttp(this))
+            }.onFailure {
+                Logs.w(it)
             }
         } else if (lower.startsWith("vmess://")) {
             Logs.d("Try parse v2ray link")

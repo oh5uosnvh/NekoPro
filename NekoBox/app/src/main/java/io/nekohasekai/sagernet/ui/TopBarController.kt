@@ -118,8 +118,6 @@ internal class TopBarController(
     private data class PickerViewport(val groupId: Long, val offset: Int)
     private var pickerViewport: PickerViewport? = null
 
-    /** ⊙ 点击循环进度：false=下次去选定节点分组，true=下次去第一个分组 */
-    private val jumpSequence = SelectedJumpSequence()
     private var jumpGeneration = 0L
 
     /** ⊙ 长按判定时长：0.25s */
@@ -129,8 +127,9 @@ internal class TopBarController(
         val v = pressedView ?: return@Runnable
         longPressFired = true
         when (v) {
-            jumpView -> onLongPress()
+            jumpView -> v.performLongClick()
             groupView -> showGroupPicker(v)
+            titleView -> v.performLongClick()
         }
     }
     private var longPressFired = false
@@ -141,6 +140,7 @@ internal class TopBarController(
     interface Callbacks {
         fun onOpenDrawer()
         fun onTitleClicked()
+        fun onTitleLongClicked() = Unit
         fun onAddClicked(anchor: View)
         fun onMoreClicked(anchor: View)
     }
@@ -160,7 +160,6 @@ internal class TopBarController(
         this.toolbarRef = toolbar
         iconColor = resolveForeground(toolbar)
 
-        jumpSequence.reset()
         jumpGeneration++
         longPressFired = false
         pressedView = null
@@ -243,7 +242,6 @@ internal class TopBarController(
         pressedView = null
         searchField?.animate()?.cancel()
         searchField?.setOnQueryTextFocusChangeListener(null)
-        jumpSequence.reset()
         dismissGroupPicker(immediate = true)
         searchExpanded = false
         searchField?.let { sv ->
@@ -271,7 +269,7 @@ internal class TopBarController(
     private fun buildRow(container: ViewGroup, hidingToolbar: Boolean) {
         val barHeight = actionBarSizePx()
 
-        val containerRow = LinearLayout(context).apply {
+        val containerRow = ConfigurationToolbarRow(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             // 左右各 6dp：配合图标自身的 6dp 内边距，第一个图标左边缘落在 12dp，
@@ -312,11 +310,18 @@ internal class TopBarController(
             isClickable = true
             isFocusable = true
             setOnClickListener { callbacks.onTitleClicked() }
+            setOnLongClickListener { callbacks.onTitleLongClicked(); true }
+            setOnTouchListener(this@TopBarController)
         }
 
         // ⊙ 跳转分组（单击双态循环 / 长按跳末尾，走自定义触摸）
         jumpView = iconView(R.drawable.ic_topbar_jump, R.string.jump_to_group)
-            .apply { setOnClickListener { onJumpTap() }; id = R.id.native_topbar_jump; setOnTouchListener(this@TopBarController) }
+            .apply {
+                id = R.id.native_topbar_jump
+                setOnClickListener { onJumpTap() }
+                setOnLongClickListener { onLongPress(); true }
+                setOnTouchListener(this@TopBarController)
+            }
 
         // ☴ 分组快速列表
         groupView = iconView(R.drawable.ic_topbar_group, R.string.topbar_group_desc)
@@ -347,29 +352,40 @@ internal class TopBarController(
         container.addView(containerRow, 0)
     }
 
-    fun updateGroupName(group: ProxyGroup?) {
-        titleView?.apply {
-            text = group?.displayName() ?: "Neko"
-            contentDescription = text
-        }
-    }
-
-    /** Keep all actions visible, with the remaining width reserved for the group name. */
+    /** Pre26 distributes surplus width between the title and the six action slots. */
     private fun showPersistent() {
         val container = row ?: return
         container.removeAllViews()
-        order.forEach { v ->
+        order.forEachIndexed { index, v ->
             (v.parent as? ViewGroup)?.removeView(v)
             container.addView(
-                v,
-                if (v === titleView) LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f,
-                ) else LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
+                v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT),
             )
-            if (v === titleView) (v as TextView).gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+            if (index != order.lastIndex) container.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+    }
+
+    private inner class ConfigurationToolbarRow(context: Context) : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val title = titleView
+            if (title != null && title.parent === this && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                val available = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+                val icons = order.filterIsInstance<ImageView>()
+                if (icons.isEmpty()) {
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                    return
+                }
+                val titleWidth = kotlin.math.ceil(title.paint.measureText(title.text.toString())).toInt() + dp(2)
+                val iconWidth = dp(24 + 2 * ICON_PAD)
+                val effectiveWidth = minOf(iconWidth, maxOf(dp(24), (available - titleWidth) / icons.size), available / icons.size)
+                val iconPadding = ((effectiveWidth - dp(24)) / 2).coerceAtLeast(0)
+                icons.forEach { icon ->
+                    icon.layoutParams.width = effectiveWidth
+                    if (icon.paddingLeft != iconPadding) icon.setPadding(iconPadding, 0, iconPadding, 0)
+                }
+                title.layoutParams.width = minOf(titleWidth, available - icons.size * effectiveWidth)
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
 
@@ -549,8 +565,9 @@ internal class TopBarController(
                 v.isPressed = false
                 if (!longPressFired && pressedView === v) {
                     when (v) {
-                        jumpView -> onJumpTap()
+                        jumpView -> v.performClick()
                         groupView -> showGroupPicker(v)
+                        titleView -> v.performClick()
                     }
                 }
                 longPressFired = false
@@ -558,7 +575,7 @@ internal class TopBarController(
                 return true
             }
 
-            MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                 v.removeCallbacks(longPressRunnable)
                 v.isPressed = false
                 longPressFired = false
@@ -578,30 +595,19 @@ internal class TopBarController(
         return false
     }
 
-    /** First click locates the selected group/card; only a consecutive second click goes first. */
     private fun onJumpTap() {
         host.cancelSelectedCardJump()
         val token = ++jumpGeneration
         val selectedId = host.selectedItem?.id ?: DataStore.selectedProxy
-        if (selectedId <= 0L) { jumpSequence.reset(); jumpToFirstGroup(); return }
+        if (selectedId <= 0L) { jumpToFirstGroup(); return }
         runOnDefaultDispatcher {
             val groupId = SagerDatabase.proxyDao.getById(selectedId)?.groupId ?: 0L
             onMainDispatcher {
                 if (token != jumpGeneration || !host.isAdded || host.viewLifecycleOwnerLiveData.value == null ||
                     (host.selectedItem?.id ?: DataStore.selectedProxy) != selectedId) return@onMainDispatcher
                 val list = groups()
-                val visibleId = list.getOrNull(host.groupPager.currentItem)?.id ?: 0L
-                if (groupId <= 0L || list.none { it.id == groupId }) {
-                    jumpSequence.reset()
-                    jumpToFirstGroup()
-                } else if (jumpSequence.returnToFirst(selectedId, groupId, visibleId)) {
-                    jumpToFirstGroup()
-                } else {
-                    // ⊙ 已经完成“选定分组 + 选定卡片”这一步；随后点 Neko
-                    // 标题应进入循环的返回顶部步，不得再重复启动选定卡片动画。
-                    host.armTitleJumpAfterSelected(selectedId, groupId)
-                    host.requestSelectedCardJump(groupId, selectedId)
-                }
+                val selectedIndex = list.indexOfFirst { it.id == groupId }
+                jumpTo(ConfigurationNavigation.groupDestination(host.groupPager.currentItem, selectedIndex))
             }
         }
     }
@@ -609,7 +615,6 @@ internal class TopBarController(
     /** ⊙ 长按（0.25s）：跳到末尾分组 */
     private fun onLongPress() {
         longPressFired = true
-        jumpSequence.reset()
         jumpGeneration++
         host.cancelSelectedCardJump()
         jumpToLastGroup()
@@ -633,27 +638,6 @@ internal class TopBarController(
     private fun jumpToFirstGroup() = jumpTo(0)
 
     private fun jumpToLastGroup() = jumpTo(groups().size - 1)
-
-    private fun jumpToSelectedGroup() {
-        val list = groups()
-        if (list.isEmpty()) {
-            host.snackbar(R.string.jump_hint_none)
-            return
-        }
-        val selectedId = host.selectedItem?.id ?: DataStore.selectedProxy
-        if (selectedId <= 0L) { jumpToFirstGroup(); return }
-        runOnDefaultDispatcher {
-            val groupId = SagerDatabase.proxyDao.getById(selectedId)?.groupId
-            onMainDispatcher {
-                if (!host.isAdded || host.viewLifecycleOwnerLiveData.value == null) return@onMainDispatcher
-                val index = groups().indexOfFirst { it.id == groupId }
-                if (index >= 0) {
-                    jumpTo(index)
-                    host.snackbar(R.string.jump_hint_selected)
-                } else jumpToFirstGroup()
-            }
-        }
-    }
 
     // ------------------------------------------------------------ 分组快速列表
 

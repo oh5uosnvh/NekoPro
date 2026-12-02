@@ -22,16 +22,37 @@ public class GroupHostsUiWiringTest {
     private String source(String relative) throws Exception {
         return new String(Files.readAllBytes(app().resolve(relative)), StandardCharsets.UTF_8);
     }
-    @Test public void defaultDohPageHasVisibleHostsEntryAndStableTitles() throws Exception {
+    @Test public void unifiedManagerKeepsBothTabsAndActionsWired() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.current(groups, selectedId)"));
-        assertTrue(helper.contains("setText(R.string.group_hosts_entry)"));
-        assertTrue(helper.contains("setOnClickListener { showHostsManagerForGroup(activity, group.id, onSaved) }"));
-        assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(all, nodeDomains)"));
-        String resources = source("src/main/res/values/group_hosts.xml");
-        assertTrue(resources.contains("DoH and hosts"));
-        assertTrue(resources.contains("Hosts mapping"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected)"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.candidates("));
+        assertTrue(helper.contains("tab(R.string.group_dns_manager_doh)"));
+        assertTrue(helper.contains("tab(R.string.group_dns_manager_hosts)"));
+        assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
+        assertTrue(helper.contains("var mapped = group.rewriteHosts"));
+        assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
+        assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
+        assertFalse(helper.contains("reloadService()"));
+        assertTrue(helper.contains("setOnDismissListener { detectionJob?.cancel() }"));
+        assertTrue(helper.contains("selectPolicies = draft.doh.shouldDefaultPolicies"));
+        assertTrue(helper.contains("addView(clear)"));
+        assertTrue(helper.contains("addView(cancel)"));
+        assertTrue(helper.contains("addView(detect)"));
+        assertTrue(helper.contains("addView(save)"));
+        assertTrue(helper.contains("draft.hasChanges"));
+        assertTrue(source("src/main/res/values/group_dns_manager.xml").contains("DoH and Hosts Manager"));
+    }
+
+    @Test public void editorAndCandidateRowsAreMultilineAndNotEllipsized() throws Exception {
+        String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
+        assertTrue(helper.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE"));
+        assertTrue(helper.contains("setSingleLine(false)"));
+        assertTrue(helper.contains("setHorizontallyScrolling(false)"));
+        assertTrue(helper.contains("maxLines = Int.MAX_VALUE"));
+        assertTrue(helper.contains("ellipsize = null"));
+        assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
+        assertTrue(helper.contains("container.addView(CheckBox(context).apply {\n                wrapCandidate()"));
     }
     @Test public void applicationSourceDoesNotReintroduceCaptureRestrictions() throws Exception {
         try (Stream<Path> files = Files.walk(app().resolve("src/main"))) {

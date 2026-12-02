@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_custom_dns">Custom DNS</string>
+    <string name="group_custom_server_dns">Custom server DNS</string>
+    <string name="group_custom_direct_dns">Custom direct DNS</string>
+    <string name="group_direct_dns_invalid">Enter a valid direct DNS address.</string>
+    <string name="group_settings_updating">Wait for the subscription update to finish.</string>
+    <string name="group_dns_manager_title">DoH and Hosts Manager</string>
+    <string name="group_dns_manager_current">Current group · %1$s</string>
+    <string name="group_dns_manager_pick">Choose a group</string>
+    <string name="group_dns_manager_no_groups">No groups have DoH or Hosts settings.</string>
+    <string name="group_dns_manager_doh">DoH</string>
+    <string name="group_dns_manager_hosts">Hosts</string>
+    <string name="group_dns_manager_doh_enabled">Enable group DoH</string>
+    <string name="group_dns_manager_manual_priority">Manual DNS in group settings takes priority over this DoH setting.</string>
+    <string name="group_dns_manager_doh_hint">One resolver per line\nhttps://example.com/dns-query</string>
+    <string name="group_dns_manager_hosts_hint">node.example: 192.0.2.1\nalias.example: node.example</string>
+    <string name="group_dns_manager_swap">Swap original and mapped node addresses</string>
+    <string name="group_dns_manager_mapping_on">Mapped node addresses applied</string>
+    <string name="group_dns_manager_mapping_off">Original node addresses restored</string>
+    <string name="group_dns_manager_clear">Clear</string>
+    <string name="group_dns_manager_detect">Detect</string>
+    <string name="group_dns_manager_save_failed">Could not save DoH or Hosts. Check the editor text and try again.</string>
+    <string name="group_dns_manager_swap_failed">Could not switch node addresses. Check the Hosts mappings.</string>
+    <string name="group_dns_manager_hosts_candidates">Hosts candidates</string>
+    <string name="group_dns_manager_empty_candidates">No matching entries found for this group.</string>
+    <string name="group_dns_manager_candidates_help">Choose the resolvers in priority order. Use selection puts them in the DoH editor.</string>
+</resources>

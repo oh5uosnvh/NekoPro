@@ -46,6 +46,7 @@ import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.PluginEntry
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
+import io.nekohasekai.sagernet.group.SubscriptionNames
 import io.nekohasekai.sagernet.ktx.alert
 import io.nekohasekai.sagernet.ktx.isPlay
 import io.nekohasekai.sagernet.ktx.isPreview
@@ -234,7 +235,8 @@ class MainActivity : ThemedActivity(),
 
             // cleartext format
             subscription.link = url
-            group.name = uri.getQueryParameter("name")
+            group.name = SubscriptionNames.fromLinkHints(uri.getQueryParameter("name"), uri.fragment)
+                ?: SubscriptionNames.fromUrl(url)
         } else {
             val data = uri.encodedQuery.takeIf { !it.isNullOrBlank() } ?: return
             try {
@@ -251,17 +253,14 @@ class MainActivity : ThemedActivity(),
             }
         }
 
-        val rawName = group.name.takeIf { !it.isNullOrBlank() } ?: group.subscription?.link
-            ?: group.subscription?.token
-        if (rawName.isNullOrBlank()) return
+        val link = group.subscription?.link?.takeIf { it.isNotBlank() }
+            ?: group.subscription?.token?.takeIf { it.isNotBlank() } ?: return
+        val rawName = SubscriptionNames.explicitTitle(group.name) ?: link
         val displayName = if (DataStore.hideNodeAddress) {
             io.nekohasekai.sagernet.ipinfo.AddressRedactor.scrub(rawName)
         } else {
             rawName
         }
-
-        group.name = group.name.takeIf { !it.isNullOrBlank() }
-            ?: ("Subscription #" + System.currentTimeMillis())
 
         onMainDispatcher {
 

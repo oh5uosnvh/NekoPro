@@ -46,14 +46,17 @@ fun ConfigBean.toNativeXhttpOrNull(): XhttpBean? {
     }.getOrNull()
 }
 
-/** Percent-encode every credential and metadata field; preserve plus/hash/colon and IPv6. */
+/** Match pre26's password separator while escaping query delimiters and preserving IPv6. */
 fun XhttpBean.toUri(): String {
     fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     val fields = linkedMapOf("password" to password, "sess" to sess, "auth" to auth,
-        "uuid" to uuid, "padding_len" to paddingLen, "landing_server" to landingServer,
-        "landing_port" to landingPort?.toString(), "outbound_extra" to outboundExtraJson,
+        "uuid" to uuid, "padding_len" to paddingLen?.takeUnless { it == "8-64" }, "landing_server" to landingServer,
+        "landing_port" to landingPort?.takeUnless { it == 0 }?.toString(), "outbound_extra" to outboundExtraJson,
         "custom_outbound" to customOutboundJson, "custom_config" to customConfigJson)
-    val query = fields.filterValues { !it.isNullOrEmpty() }.entries.joinToString("&") { "${it.key}=${encode(it.value!!)}" }
+    val query = fields.filterValues { !it.isNullOrEmpty() }.entries.joinToString("&") { (key, value) ->
+        val encoded = encode(requireNotNull(value))
+        "$key=${if (key == "password") encoded.replace("%3A", ":") else encoded}"
+    }
     return "xhttp://${serverAddress!!.wrapIPV6Host()}:$serverPort" +
         (if (query.isNotEmpty()) "?$query" else "") + (if (!name.isNullOrEmpty()) "#${encode(name!!)}" else "")
 }

@@ -24,11 +24,11 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutSubscriptionConfigBinding
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
@@ -272,16 +272,17 @@ class SubscriptionConfigActivity : ThemedActivity() {
             PrivateDnsDialogHelper.showCandidatePickerDialog(
                 context = this@SubscriptionConfigActivity,
                 profile = profile,
-                initialEndpoints = group.manualNodeDns().orEmpty(),
+                initialEndpoints = group.dohOverride ?: group.subscription?.adoptedNodeDns.orEmpty(),
+                selectPolicies = group.dohOverride == null,
             ) { selectedEndpoints ->
                 lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        val freshGroup = SagerDatabase.groupDao.getById(groupId) ?: return@withContext
-                        freshGroup.saveManualNodeDns(selectedEndpoints)
-                        GroupManager.updateGroup(freshGroup)
-                    }
-                    if (DataStore.serviceState.connected) {
-                        SagerNet.reloadService()
+                    try {
+                        GroupDnsManagement.saveDetectedDoh(groupId, selectedEndpoints)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_manager_save_failed, Toast.LENGTH_SHORT).show()
+                        return@launch
                     }
                     Toast.makeText(
                         this@SubscriptionConfigActivity,

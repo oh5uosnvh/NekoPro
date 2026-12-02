@@ -41,6 +41,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.tabs.TabLayoutMediator
+import io.nekohasekai.sagernet.widget.GroupTabPill
 import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.Key
@@ -76,7 +77,6 @@ import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.ktx.runOnLifecycleDispatcher
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
-import io.nekohasekai.sagernet.ktx.scrollTo
 import io.nekohasekai.sagernet.ktx.showAllowingStateLoss
 import io.nekohasekai.sagernet.ktx.snackbar
 import io.nekohasekai.sagernet.ktx.startFilesForResult
@@ -185,11 +185,44 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private var lastHideNodeAddress: Boolean? = null
 
-    private var groupTabDivider: View? = null
     private val topBar = TopBarController(this)
     private val searchScope = SearchScopeController()
-    private val titleJumpSequence = SelectedJumpSequence()
     private var groupTabsMediator: TabLayoutMediator? = null
+    private val groupPillProgress = object : ViewPager2.OnPageChangeCallback() {
+        private var dragging = false
+        private var previous = TabLayout.Tab.INVALID_POSITION
+
+        private fun pill(position: Int) = tabLayout.getTabAt(position)?.customView as? GroupTabPill
+
+        override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+            if (!dragging) return
+            if (previous != TabLayout.Tab.INVALID_POSITION && previous != position) {
+                pill(previous)?.updateProgress(0f, false)
+                pill(previous + 1)?.updateProgress(0f, false)
+            }
+            val rtl = groupPager.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            pill(position)?.updateProgress(1f - positionOffset, !rtl)
+            pill(position + 1)?.updateProgress(positionOffset, rtl)
+            previous = position
+        }
+
+        override fun onPageScrollStateChanged(state: Int) {
+            when (state) {
+                ViewPager2.SCROLL_STATE_DRAGGING -> dragging = true
+                ViewPager2.SCROLL_STATE_IDLE -> if (dragging) {
+                    for (position in 0 until tabLayout.tabCount) {
+                        pill(position)?.settleSelected(position == groupPager.currentItem)
+                    }
+                    reset()
+                }
+            }
+        }
+
+        fun reset() {
+            dragging = false
+            previous = TabLayout.Tab.INVALID_POSITION
+        }
+    }
     private val tabLongPressBindings = java.util.WeakHashMap<View, QuickLongPress>()
     private val groupActions = ConfigurationGroupActions(this)
     private var searchQueryText = ""
@@ -221,14 +254,10 @@ class ConfigurationFragment @JvmOverloads constructor(
     val updateSelectedCallback = object : ViewPager2.OnPageChangeCallback() {
         override fun onPageSelected(position: Int) {
             if (!select) {
-                topBar.updateGroupName(adapter.groupList.getOrNull(position))
                 adapter.groupList.getOrNull(position)?.let { DataStore.selectedGroup = it.id }
             }
             if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText)
-            trySelectedCardJump()
-        }
-        override fun onPageScrollStateChanged(state: Int) {
-            if (state == ViewPager2.SCROLL_STATE_IDLE) trySelectedCardJump()
+            cancelSelectedCardJump()
         }
     }
 
@@ -265,6 +294,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
                 }
                 override fun onTitleClicked() = scrollToSelectedProfile()
+                override fun onTitleLongClicked() = scrollToSelectedProfile(bottom = true)
                 override fun onAddClicked(anchor: View) {
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_add)?.subMenu,
                         anchor, { onMenuItemClick(it) })
@@ -280,15 +310,15 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
-        groupTabDivider = view.findViewById(R.id.group_tab_divider)
         adapter = GroupPagerAdapter()
         ProfileManager.addListener(adapter)
         GroupManager.addListener(adapter)
         groupPager.adapter = adapter
         groupPager.offscreenPageLimit = 2
         groupTabsMediator = TabLayoutMediator(tabLayout, groupPager) { tab, position ->
-            val groupId = adapter.groupList.getOrNull(position)?.id
-            tab.text = adapter.groupList.getOrNull(position)?.displayName()
+            val group = adapter.groupList.getOrNull(position)
+            val groupId = group?.id
+            GroupTabPill.bindTab(tab, group?.displayName())
             tabLongPressBindings.remove(tab.view)?.unbind()
             tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
                 val group = adapter.groupList.firstOrNull { it.id == groupId }
@@ -298,6 +328,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 } else false
             }
         }.also { it.attach() }
+        groupPager.registerOnPageChangeCallback(groupPillProgress)
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
@@ -309,89 +340,26 @@ class ConfigurationFragment @JvmOverloads constructor(
         updateDisplayMenuItems()
     }
 
-    /** The ⊙ jump already completed the first leg of the title's two-step cycle. */
-    internal fun armTitleJumpAfterSelected(profileId: Long, groupId: Long) {
-        titleJumpSequence.returnToFirst(profileId, groupId, groupId)
-    }
-
-    /** Title click alternates selected card and this group's top, both in 500ms. */
-    private fun scrollToSelectedProfile() {
+    private fun scrollToSelectedProfile(bottom: Boolean = false) {
         val fragment = getCurrentGroupFragment() ?: return
         val nodes = fragment.adapter ?: return
         val selectedProxy = selectedItem?.id ?: DataStore.selectedProxy
-        val visibleGroupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id ?: 0L
-        val selectedHere = selectedProxy > 0L && selectedProxy in nodes.configurationIdList
-        val goTop = if (selectedHere) {
-            titleJumpSequence.returnToFirst(selectedProxy, visibleGroupId, visibleGroupId)
-        } else {
-            titleJumpSequence.reset()
-            false
-        }
-        // 如果 ⊙ 的定位动画刚把卡片送进视口，标题点击只负责把这次
-        // “已定位”状态交给二次标题循环，不要先 cancel 动画再重算一遍。
-        // cancel 在这里会让 RecyclerView 从当前帧重新落位，表现为上下轻抖。
-        // 已经在当前视口的选定卡片不重复启动滚动。尤其是 ⊙ 刚完成定位后，
-        // 再点 Neko 不能从同一位置重新跑一遍动画造成上下微抖。
-        if (!goTop && selectedProxy > 0L) {
-            val lm = fragment.layoutManager as? LinearLayoutManager
-            val index = nodes.configurationIdList.indexOf(selectedProxy)
-            if (lm != null && index >= 0 && index in
-                lm.findFirstVisibleItemPosition()..lm.findLastVisibleItemPosition()) return
-        }
         cancelSelectedCardJump()
-        if (selectedProxy > 0L && !selectedHere) {
-            runOnDefaultDispatcher {
-                val groupId = SagerDatabase.proxyDao.getById(selectedProxy)?.groupId
-                onMainDispatcher {
-                    if (isAdded && viewLifecycleOwnerLiveData.value != null && groupId != null &&
-                        (selectedItem?.id ?: DataStore.selectedProxy) == selectedProxy) {
-                        titleJumpSequence.returnToFirst(selectedProxy, groupId, visibleGroupId)
-                        requestSelectedCardJump(groupId, selectedProxy)
-                    }
-                }
-            }
-            return
-        }
-        val target = if (goTop) nodes.configurationIdList.firstOrNull()
-            else selectedProxy.takeIf { it in nodes.configurationIdList } ?: nodes.configurationIdList.firstOrNull()
-        if (target == null) return
+        val target = ConfigurationNavigation.cardDestination(nodes.configurationIdList, selectedProxy, bottom) ?: return
         selectedCardScroller = SelectedProfileScroller(fragment.configurationListView).also {
             it.scrollTo(target) { nodes.configurationIdList.toList() }
         }
     }
 
 
-    private data class SelectedCardJump(val groupId: Long, val profileId: Long)
-    private var selectedCardJump: SelectedCardJump? = null
     private var selectedCardScroller: SelectedProfileScroller? = null
     internal fun cancelSelectedCardJump() {
-        selectedCardJump = null
         selectedCardScroller?.close()
         selectedCardScroller = null
     }
     fun requestGroupPage(position: Int) {
         if (position !in adapter.groupList.indices) return
         groupPager.setCurrentItem(position, true)
-    }
-    internal fun requestSelectedCardJump(groupId: Long, profileId: Long) {
-        cancelSelectedCardJump()
-        val position = adapter.groupList.indexOfFirst { it.id == groupId }
-        if (position < 0) return
-        selectedCardJump = SelectedCardJump(groupId, profileId)
-        requestGroupPage(position)
-        trySelectedCardJump()
-    }
-    private fun trySelectedCardJump() {
-        val request = selectedCardJump ?: return
-        if (groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE ||
-            adapter.groupList.getOrNull(groupPager.currentItem)?.id != request.groupId) return
-        val child = getCurrentGroupFragment() ?: return
-        val nodes = child.adapter ?: return
-        if (child.view == null || request.profileId !in nodes.configurationIdList) return
-        selectedCardJump = null
-        selectedCardScroller = SelectedProfileScroller(child.configurationListView).also {
-            it.scrollTo(request.profileId) { nodes.configurationIdList.toList() }
-        }
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
@@ -421,9 +389,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             runCatching { handle.dialog?.dismiss() }.onFailure { Logs.w(it) }
             handle.dialog = null
         }
-        groupTabDivider = null
         cancelSelectedCardJump()
-        titleJumpSequence.reset()
         cancelLatencyTestReservation()
         activeLatencyDialog?.cancel?.invoke()
         activeLatencyDialog = null
@@ -436,6 +402,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         searchResultsAdapter = null
         groupTabsMediator?.detach()
         groupTabsMediator = null
+        if (::groupPager.isInitialized) groupPager.unregisterOnPageChangeCallback(groupPillProgress)
+        groupPillProgress.reset()
         tabLongPressBindings.values.forEach { it.unbind() }
         tabLongPressBindings.clear()
         groupActions.close()
@@ -502,7 +470,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun onSearchResultsChanged(source: GroupFragment.ConfigurationAdapter) {
         if (getCurrentGroupFragment()?.adapter !== source) return
-        trySelectedCardJump()
         searchScope.updateDeleteVisibility(
             !select && searchQueryText.isNotBlank() && source.hasCurrentSearchResult() &&
                 source.configurationIdList.isNotEmpty(),
@@ -601,6 +568,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                                 }
                         val proxies = mutableListOf<AbstractBean>()
+                        val importedHosts = linkedMapOf<String, List<String>>()
+                        suspend fun parseFile(text: String, name: String) {
+                            val nodes = RawUpdater.parseRaw(text, name).orEmpty()
+                            proxies.addAll(nodes)
+                            importedHosts.putAll(io.nekohasekai.sagernet.group.GroupHosts.fromImportedFile(
+                                text, nodes.mapNotNull { it.serverAddress },
+                            ))
+                        }
                         if (fileName != null && fileName.endsWith(".zip", ignoreCase = true)) {
                             // try parse wireguard zip (bounded against zip bombs)
                             val maxEntries = 256
@@ -623,8 +598,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                         val bytes = readBoundedBytes(zip, remaining)
                                         totalBytes += bytes.size
                                         val fileText = String(bytes, Charsets.UTF_8)
-                                        RawUpdater.parseRaw(fileText, entry.name)
-                                            ?.let { pl -> proxies.addAll(pl) }
+                                        parseFile(fileText, entry.name)
                                     } finally {
                                         zip.closeEntry()
                                     }
@@ -636,13 +610,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                             val fileText = inputStream.use {
                                 String(readBoundedBytes(it, 16 * 1024 * 1024), Charsets.UTF_8)
                             }
-                            RawUpdater.parseRaw(fileText, fileName ?: "")
-                                ?.let { pl -> proxies.addAll(pl) }
+                            parseFile(fileText, fileName.orEmpty())
                         }
                         if (proxies.isEmpty()) onMainDispatcher {
                             if (!isAdded) return@onMainDispatcher
                             snackbar(getString(R.string.no_proxies_found_in_file)).show()
-                        } else import(proxies)
+                        } else import(proxies, importedHosts)
                     } catch (e: SubscriptionFoundException) {
                         onMainDispatcher {
                             (activity as? MainActivity)?.importSubscription(e.link.toUri())
@@ -658,11 +631,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-    suspend fun import(proxies: List<AbstractBean>) {
+    suspend fun import(proxies: List<AbstractBean>, importedHosts: Map<String, List<String>> = emptyMap()) {
         val targetId = DataStore.selectedGroupForImport()
         for (proxy in proxies) {
             ProfileManager.createProfile(targetId, proxy)
         }
+        io.nekohasekai.sagernet.group.GroupDnsManagement.rememberImportedHosts(targetId, importedHosts)
         onMainDispatcher {
             DataStore.editingGroup = targetId
             val ctx = context ?: return@onMainDispatcher
@@ -819,13 +793,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_group_private_dns -> {
-                MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(R.string.compact_doh_hosts)
-                    .setItems(arrayOf(getString(R.string.compact_doh), getString(R.string.compact_hosts))) { _, which ->
-                        PrivateDnsDialogHelper.showForCurrentGroup(this, hosts = which == 1)
-                    }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                PrivateDnsDialogHelper.showForCurrentGroup(this)
             }
 
             R.id.action_edit_subscription_config -> {
@@ -1742,10 +1710,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         groupList = newGroupList
                         notifyDataSetChanged()
                         if (set && groupList.isNotEmpty()) groupPager.setCurrentItem(selectedGroupIndex.coerceIn(0, groupList.lastIndex), false)
-                        if (!select) topBar.updateGroupName(groupList.getOrNull(groupPager.currentItem))
                         val hideTab = groupList.isEmpty()
                         tabLayout.isGone = hideTab
-                        groupTabDivider?.isGone = hideTab
                         toolbar.elevation = 0F
                         groupPager.unregisterOnPageChangeCallback(updateSelectedCallback)
                         groupPager.registerOnPageChangeCallback(updateSelectedCallback)
@@ -1801,8 +1767,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 groupFragments.remove(groupId)
                 notifyItemRemoved(index)
                 tabLayout.isGone = groupList.isEmpty()
-                groupTabDivider?.isGone = groupList.isEmpty()
-                if (!select) topBar.updateGroupName(groupList.getOrNull(groupPager.currentItem))
             }
         }
 
@@ -1813,8 +1777,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val orderChanged = groupList[index].userOrder != group.userOrder
                 groupList[index] = group
                 if (orderChanged) reload() else {
-                    tabLayout.getTabAt(index)?.text = group.displayName()
-                    if (!select && groupPager.currentItem == index) topBar.updateGroupName(group)
+                    tabLayout.getTabAt(index)?.let { GroupTabPill.bindTab(it, group.displayName()) }
                 }
             }
         }

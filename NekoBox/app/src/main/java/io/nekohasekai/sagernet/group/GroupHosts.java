@@ -127,7 +127,7 @@ public final class GroupHosts {
                     quote = 0;
                 }
             } else if (c == '\'' || c == '\"') quote = c;
-            else if (c == ':' && (i + 1 == text.length() || Character.isWhitespace(text.charAt(i + 1)))) return i;
+            else if (c == ':') return i;
         }
         return -1;
     }
@@ -224,6 +224,11 @@ public final class GroupHosts {
             if (raw == null) continue;
             String node = raw.trim();
             if (node.isEmpty() || isIp(node)) continue;
+            try {
+                node = domain(node);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
             for (int depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
                 String key = bestMatch(hosts, node);
                 if (key == null || result.containsKey(key)) break;
@@ -274,5 +279,15 @@ public final class GroupHosts {
         readHosts(root.get("hosts"), hosts);
         validateAliases(hosts);
         return hosts;
+    }
+
+    /** Local file imports retain only mappings used by nodes that were actually parsed. */
+    public static Map<String, List<String>> fromImportedFile(String text, Collection<String> nodeDomains) {
+        if (nodeDomains.isEmpty()) return Collections.emptyMap();
+        try {
+            return nodeRelevantHosts(fromSubscription(text), nodeDomains);
+        } catch (IllegalArgumentException e) {
+            return Collections.emptyMap();
+        }
     }
 }

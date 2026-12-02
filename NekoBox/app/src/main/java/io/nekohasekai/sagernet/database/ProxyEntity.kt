@@ -7,6 +7,7 @@ import com.esotericsoftware.kryo.io.ByteBufferInput
 import com.esotericsoftware.kryo.io.ByteBufferOutput
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.fmt.*
+import io.nekohasekai.sagernet.group.GroupHostMapping
 import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.http.toUri
 import io.nekohasekai.sagernet.fmt.hysteria.*
@@ -370,7 +371,7 @@ data class ProxyEntity(
         }
     }
 
-    fun toStdLink(compact: Boolean = false): String = standardLink(requireBean())
+    fun toStdLink(compact: Boolean = false): String = standardLink(GroupHostMapping.forPublicExport(requireBean()))
 
     /** Encode a standard link from the original node or an independent export copy. */
     private fun standardLink(bean: AbstractBean): String = with(bean) {
@@ -401,7 +402,7 @@ data class ProxyEntity(
      * not from display metadata. An absent or unsuitable answer leaves the original link unchanged.
      */
     fun exportLink(universal: Boolean, privateDnsAnswer: String? = null): String {
-        val original = requireBean()
+        val original = GroupHostMapping.forPublicExport(requireBean())
         val bean = original.copyForEntryAddress(privateDnsAnswer) ?: original
         return if (universal) bean.toUniversalLink() else standardLink(bean)
     }
@@ -409,7 +410,8 @@ data class ProxyEntity(
     /** Build the same configuration for a copied root profile when a group DNS answer exists. */
     fun exportConfig(privateDnsAnswer: String? = null): Pair<String, String> {
         var name = "${requireBean().displayName()}.json"
-        val profile = copy().putBean(requireBean().copyForEntryAddress(privateDnsAnswer) ?: requireBean().clone())
+        val source = GroupHostMapping.forPublicExport(requireBean())
+        val profile = copy().putBean(source.copyForEntryAddress(privateDnsAnswer) ?: source.clone())
 
         return with(profile.requireBean()) {
             StringBuilder().apply {

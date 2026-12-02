@@ -38,8 +38,8 @@ class LatencyTestStrip @JvmOverloads constructor(
     private val bounds = RectF()
     private var typeface: Typeface = Typeface.DEFAULT
     private var sizePx = 15f * resources.displayMetrics.scaledDensity
-    private var barHeight = dp(34)
-    private var surfaceColor = resolve(android.R.attr.colorBackground, Color.WHITE)
+    private var barHeight = defaultHeight(density)
+    private var surfaceColor = ContextCompat.getColor(context, R.color.pre26_latency_strip_surface)
     private var foregroundColor = Color.BLACK
     private var stroke = Color.BLACK
     private var accent = resolve(R.attr.colorPrimary, Color.DKGRAY)
@@ -391,12 +391,16 @@ class LatencyTestStrip @JvmOverloads constructor(
     private fun dp(v: Int) = (v * density + .5f).toInt()
 
     private fun refreshTheme() {
-        surfaceColor = resolve(android.R.attr.colorBackground, Color.WHITE)
+        surfaceColor = ContextCompat.getColor(context, R.color.pre26_latency_strip_surface)
         val lum = (Color.red(surfaceColor) * .2126f + Color.green(surfaceColor) * .7152f + Color.blue(surfaceColor) * .0722f) / 255f
         foregroundColor = if (lum > .52f) Color.rgb(25, 25, 25) else Color.WHITE
         stroke = if (lum > .52f) Color.BLACK else Color.WHITE
         accent = resolve(R.attr.colorPrimary, foregroundColor)
         invalidate()
+    }
+
+    companion object {
+        internal fun defaultHeight(density: Float): Int = (34 * density + .5f).toInt().coerceAtLeast(1)
     }
 
     private fun resolve(attr: Int, fallback: Int): Int {

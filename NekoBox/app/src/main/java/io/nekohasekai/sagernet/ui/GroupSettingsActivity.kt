@@ -30,7 +30,9 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.RawUpdater
+import io.nekohasekai.sagernet.group.SubscriptionNames
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import io.nekohasekai.sagernet.ktx.onMainDispatcher
@@ -78,6 +80,7 @@ class GroupSettingsActivity(
         DataStore.subscriptionAutoUpdate = subscription.autoUpdate!!
         DataStore.subscriptionAutoUpdateDelay = subscription.autoUpdateDelay!!
         DataStore.subscriptionNodeDns = manualNodeDns().orEmpty()
+        DataStore.groupDirectDns = directDnsOverride.orEmpty()
         DataStore.subscriptionAutoAdoptNodeDns = subscription.autoAdoptNodeDns == true
         savedAdoptedDns = !subscription.adoptedNodeDns.isNullOrBlank()
         savedSubscriptionLink = subscription.link.orEmpty()
@@ -85,7 +88,7 @@ class GroupSettingsActivity(
 
     /** Store the group preference independently of the subscription source. */
     fun ProxyGroup.serialize() {
-        name = DataStore.groupName.takeIf { it.isNotBlank() } ?: "My group"
+        val wasSubscription = type == GroupType.SUBSCRIPTION
         type = DataStore.groupType
         order = DataStore.groupOrder
         isSelector = DataStore.groupIsSelector
@@ -94,6 +97,11 @@ class GroupSettingsActivity(
         landingProxy = if (DataStore.landingProxyTmp == 3) DataStore.landingProxy else -1
 
         val isSubscription = type == GroupType.SUBSCRIPTION
+        name = SubscriptionNames.explicitTitle(DataStore.groupName) ?: if (isSubscription) {
+            SubscriptionNames.fromUrl(DataStore.subscriptionLink)
+        } else {
+            "My group"
+        }
         if (isSubscription) {
             subscription = (subscription ?: SubscriptionBean().applyDefaultValues()).apply {
                 if (link != DataStore.subscriptionLink) {
@@ -114,13 +122,14 @@ class GroupSettingsActivity(
                 autoAdoptNodeDns = DataStore.subscriptionAutoAdoptNodeDns
             }
         } else {
-            // A basic group has no subscription DNS or cached remote config state.
+            // Keep local-file Hosts snapshots when editing an existing basic group.
             subscription = null
-            if (id > 0L) {
+            if (id > 0L && wasSubscription) {
                 io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(id)
             }
         }
         saveManualNodeDns(DataStore.subscriptionNodeDns)
+        directDnsOverride = DataStore.groupDirectDns.trim().takeIf { it.isNotEmpty() }
     }
 
     fun needSave(): Boolean {
@@ -249,6 +258,25 @@ class GroupSettingsActivity(
                 )
             }
             true
+        }
+        findPreference<EditTextPreference>(Key.GROUP_DIRECT_DNS)?.setOnBindEditTextListener { input ->
+            input.setSingleLine(false)
+        }
+        findPreference<EditTextPreference>(Key.GROUP_DIRECT_DNS)?.setOnPreferenceChangeListener { _, value ->
+            val valid = runCatching {
+                (value as? String).orEmpty().split(',', '\n').map(String::trim).filter(String::isNotEmpty).forEach {
+                    moe.matsuri.nb4a.SingBoxDnsServerParser.parse(it, "dns-direct-validate")
+                }
+            }.isSuccess
+            if (!valid) Toast.makeText(this@GroupSettingsActivity, R.string.group_direct_dns_invalid, Toast.LENGTH_SHORT).show()
+            valid
+        }
+        findPreference<Preference>("groupDnsManager")?.apply {
+            isVisible = DataStore.editingId > 0
+            setOnPreferenceClickListener {
+                PrivateDnsDialogHelper.showManagerForGroup(this@GroupSettingsActivity, DataStore.editingId)
+                true
+            }
         }
         updateNodeDnsStatus(this)
     }
@@ -573,11 +601,25 @@ class GroupSettingsActivity(
     /** Save the user's explicit resolver without performing a subscription refresh. */
     suspend fun saveAndExit() {
         val editingId = DataStore.editingId
+        if (editingId in GroupUpdater.updating) {
+            onMainDispatcher { Toast.makeText(this@GroupSettingsActivity, R.string.group_settings_updating, Toast.LENGTH_SHORT).show() }
+            return
+        }
         if (editingId == 0L) {
-            GroupManager.createGroup(ProxyGroup().apply { serialize() })
+            val group = GroupManager.createGroup(ProxyGroup().apply { serialize() })
+            if (group.type == GroupType.SUBSCRIPTION && !group.subscription?.link.isNullOrBlank()) {
+                GroupUpdater.startUpdate(group, true)
+            }
         } else if (needSave()) {
             val entity = SagerDatabase.groupDao.getById(editingId)
-            if (entity != null) GroupManager.updateGroup(entity.apply { serialize() })
+            if (entity != null) {
+                val oldServerDns = entity.manualNodeDns()
+                val oldDirectDns = entity.directDnsOverride
+                GroupManager.updateGroup(entity.apply { serialize() })
+                if (DataStore.serviceState.connected &&
+                    (oldServerDns != entity.manualNodeDns() || oldDirectDns != entity.directDnsOverride)
+                ) onMainDispatcher { SagerNet.reloadService() }
+            }
         }
         finish()
     }

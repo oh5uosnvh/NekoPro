@@ -1,0 +1,119 @@
+package io.nekohasekai.sagernet.group
+
+import androidx.room.withTransaction
+import io.nekohasekai.sagernet.GroupType
+import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.GroupManager
+import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import moe.matsuri.nb4a.SingBoxDnsServerParser
+
+object GroupDnsManagement {
+    suspend fun rememberImportedHosts(groupId: Long, mappings: Map<String, List<String>>) {
+        if (mappings.isEmpty()) return
+        update(groupId) { group ->
+            check(group.type == GroupType.BASIC)
+            val merged = inheritedHosts(group).toMutableMap().apply { putAll(mappings) }
+            val snapshot = GroupHosts.dump(mapOf("hosts" to GroupHosts.parseHosts(GroupHosts.dump(merged))))
+            SubscriptionConfigStore.save(group.id, snapshot, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
+        }
+    }
+
+    fun inheritedHosts(group: ProxyGroup): Map<String, List<String>> {
+        val snapshot = SubscriptionConfigStore.read(group.id)?.content ?: return emptyMap()
+        val candidates = runCatching { GroupHosts.fromSubscription(snapshot) }.getOrDefault(emptyMap())
+        if (candidates.isEmpty()) return emptyMap()
+        val domains = SagerDatabase.proxyDao.getByGroup(group.id).mapNotNull {
+            GroupHostMapping.originalAddress(it.requireBean())
+        }
+        return GroupHosts.nodeRelevantHosts(candidates, domains)
+    }
+
+    suspend fun save(groupId: Long, doh: String?, dohEnabled: Boolean, hosts: String?) {
+        withContext(Dispatchers.IO) {
+            validateDoh(doh)
+        }
+        val savedHosts = hosts?.trim()
+        val parsed = withContext(Dispatchers.IO) { savedHosts?.let(GroupHosts::parseHosts) }
+        update(groupId) { group ->
+            group.dohOverride = doh?.trim()
+            group.dohEnabled = dohEnabled
+            if (group.hostsOverride != savedHosts) {
+                group.hostsOverride = savedHosts
+                if (group.rewriteHosts) rewriteProfiles(group, parsed ?: inheritedHosts(group))
+            }
+        }
+    }
+
+    suspend fun saveDetectedDoh(groupId: Long, doh: String) {
+        update(groupId) { group ->
+            validateDoh(doh)
+            group.dohOverride = doh.trim()
+            group.dohEnabled = true
+        }
+    }
+
+    private fun validateDoh(doh: String?) {
+        doh?.lineSequence()?.map(String::trim)?.filter(String::isNotEmpty)?.forEach {
+            SingBoxDnsServerParser.parseGroupNodeDns(it, "dns-group-validate")
+        }
+    }
+
+    suspend fun swapHosts(groupId: Long, hosts: String): Boolean {
+        val parsed = withContext(Dispatchers.IO) { GroupHosts.parseHosts(hosts) }
+        return update(groupId) { group ->
+            val enabled = !group.rewriteHosts
+            require(!enabled || parsed.isNotEmpty())
+            group.hostsOverride = hosts.trim()
+            group.rewriteHosts = enabled
+            // Explicitly restoring the original address also disables build-only rewriting.
+            group.applyHosts = enabled
+            rewriteProfiles(group, parsed)
+            enabled
+        }
+    }
+
+    private fun rewriteProfiles(group: ProxyGroup, hosts: Map<String, List<String>>) {
+        val changed = SagerDatabase.proxyDao.getByGroup(group.id).filter { entity ->
+            val bean = entity.requireBean()
+            val before = bean.serverAddress
+            if (!GroupHostMapping.rewrite(bean, hosts, group.rewriteHosts)) return@filter false
+            entity.putBean(bean)
+            if (before != bean.serverAddress) clearEndpointCache(entity)
+            true
+        }
+        if (changed.isNotEmpty()) SagerDatabase.proxyDao.updateProxy(changed)
+    }
+
+    private suspend fun <T> update(groupId: Long, change: (ProxyGroup) -> T): T {
+        val (group, result) = withContext(Dispatchers.IO) {
+            check(GroupUpdater.updating.add(groupId)) { "Subscription update in progress" }
+            try {
+                SagerDatabase.instance.withTransaction {
+                    val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    val result = change(group)
+                    SagerDatabase.groupDao.updateGroup(group)
+                    group to result
+                }
+            } finally {
+                GroupUpdater.updating.remove(groupId)
+            }
+        }
+        GroupManager.postReload(groupId)
+        GroupManager.postUpdate(group)
+        if (DataStore.serviceState.connected) withContext(Dispatchers.Main.immediate) { SagerNet.reloadService() }
+        return result
+    }
+
+    internal fun clearEndpointCache(entity: ProxyEntity) {
+        entity.entryIp = ""
+        entity.entryProvider = ""
+        entity.exitIp = ""
+        entity.exitProvider = ""
+        entity.ipInfoUpdatedAt = 0L
+    }
+}

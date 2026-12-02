@@ -205,6 +205,7 @@ object RawUpdater : GroupUpdater() {
         userAgents: List<String> = DNS_CANDIDATE_USER_AGENTS,
         forceProxy: Boolean = DataStore.serviceState.connected,
         customUserAgent: String? = null,
+        preferDocument: ((String) -> Boolean)? = null,
     ): Pair<String, String> {
         currentCoroutineContext().ensureActive()
         if (link.startsWith("content://")) {
@@ -228,8 +229,9 @@ object RawUpdater : GroupUpdater() {
                     readBoundedResponseText(response)
                 }
                 if (candidateBody.isBlank() || isLikelyHtmlDocument(candidateBody)) continue
-                val dnsProfile = ClashDnsCandidates.parseOrScanInteractive(candidateBody)
-                if (dnsProfile.hasDns) {
+                val preferred = preferDocument?.invoke(candidateBody)
+                    ?: ClashDnsCandidates.parseOrScanInteractive(candidateBody).hasDns
+                if (preferred) {
                     return candidateBody to userAgent
                 }
                 if (fallbackBody == null) {
@@ -307,6 +309,7 @@ object RawUpdater : GroupUpdater() {
         var proxies: List<AbstractBean>
         var downloadedRawText: String? = null
         var winningUserAgent = ""
+        var suggestedTitle: String? = null
 
         if (link.startsWith("content://")) {
             val contentText = try {
@@ -346,7 +349,6 @@ object RawUpdater : GroupUpdater() {
 
             var validNodesWithoutDns = false
             var lastUserinfo = ""
-            var lastDisposition = ""
             proxies = emptyList()
 
             val forceProxy = DataStore.serviceState.connected ||
@@ -370,8 +372,12 @@ object RawUpdater : GroupUpdater() {
                         }
 
                         lastUserinfo = Util.getStringBox(response.getHeader("Subscription-Userinfo"))
-                        if (proxyGroup.name?.startsWith("Subscription #") == true) {
-                            lastDisposition = Util.getStringBox(response.getHeader("content-disposition"))
+                        if (SubscriptionNames.needsTitle(proxyGroup.name)) {
+                            suggestedTitle = SubscriptionNames.fromResponse(
+                                responseText,
+                                Util.getStringBox(response.getHeader("profile-title")),
+                                Util.getStringBox(response.getHeader("content-disposition")),
+                            )
                         }
                         proxies = parsed
                         adoptedNodeDnsCandidate = if (subscription.autoAdoptNodeDns == true) candidateDns else emptyList()
@@ -393,13 +399,6 @@ object RawUpdater : GroupUpdater() {
             }
 
             subscription.subscriptionUserinfo = lastUserinfo
-
-            if (proxyGroup.name?.startsWith("Subscription #") == true && lastDisposition.isNotBlank()) {
-                val remoteName = Util.decodeFilename(lastDisposition)
-                if (remoteName.isNotBlank()) {
-                    proxyGroup.name = remoteName
-                }
-            }
         }
 
         if (proxyGroup.id > 0L && !downloadedRawText.isNullOrEmpty()) {
@@ -415,6 +414,7 @@ object RawUpdater : GroupUpdater() {
             adoptedNodeDnsCandidate = adoptedNodeDnsCandidate,
             userInterface = userInterface,
             byUser = byUser,
+            suggestedTitle = suggestedTitle ?: SubscriptionNames.fromUrl(link),
         )
     }
 
@@ -426,6 +426,7 @@ object RawUpdater : GroupUpdater() {
         userInterface: GroupManager.Interface?,
         byUser: Boolean,
         clearAdoptedDnsWhenEmpty: Boolean = false,
+        suggestedTitle: String? = null,
     ): Int {
         val savedManualDns = proxyGroup.manualNodeDns()
         val proxiesMap = LinkedHashMap<String, AbstractBean>()
@@ -443,7 +444,9 @@ object RawUpdater : GroupUpdater() {
         var proxies = proxiesMap.values.toList()
 
         // A group resolver must see the original node hostname, not a public DNS result.
-        if (subscription.forceResolve == true && savedManualDns == null && adoptedNodeDnsCandidate.isEmpty()) {
+        if (subscription.forceResolve == true && !proxyGroup.rewriteHosts && savedManualDns == null &&
+            adoptedNodeDnsCandidate.isEmpty() && proxyGroup.effectiveNodeDnsList().isEmpty()
+        ) {
             forceResolve(proxies, proxyGroup.id, proxyGroup.effectiveNodeDnsList())
         }
 
@@ -475,12 +478,21 @@ object RawUpdater : GroupUpdater() {
 
         Logs.d("New profiles: ${proxies.size}")
         val nameMap = proxies.associateBy { bean -> bean.displayName() }
+        if (proxyGroup.rewriteHosts) {
+            val hosts = GroupHostMapping.effective(proxyGroup) {
+                SubscriptionConfigStore.read(proxyGroup.id)?.content.orEmpty()
+            }
+            nameMap.values.forEach { GroupHostMapping.rewrite(it, hosts, true) }
+        }
         Logs.d("Unique profiles: ${nameMap.size}")
 
         val toDelete = ArrayList<ProxyEntity>()
         val toReplace = HashMap<String, ProxyEntity>()
         for (entity in exists) {
-            val name = entity.displayName()
+            val bean = entity.requireBean()
+            val name = if (bean.name.isNullOrBlank() && bean.mappedOriginalAddress != null) {
+                bean.clone().also { GroupHostMapping.rewrite(it, emptyMap(), false) }.displayName()
+            } else entity.displayName()
             if (nameMap.contains(name) && !toReplace.containsKey(name)) {
                 toReplace[name] = entity
             } else {
@@ -559,6 +571,15 @@ object RawUpdater : GroupUpdater() {
                 subscription.adoptedNodeDns = ""
             }
             subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
+            // A user may edit the name while the download is in flight. Resolve naming
+            // against the persisted title in the same transaction as the node snapshot.
+            val currentGroup = SagerDatabase.groupDao.getById(proxyGroup.id)
+            if (currentGroup != null) {
+                proxyGroup.name = SubscriptionNames.afterRefresh(
+                    currentGroup.name,
+                    suggestedTitle.takeIf { currentGroup.subscription?.link == subscription.link },
+                )
+            }
             SagerDatabase.groupDao.updateGroup(proxyGroup)
         }
 

@@ -4,6 +4,7 @@ import io.nekohasekai.sagernet.*
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.http.HttpBean
@@ -182,13 +183,14 @@ abstract class GroupUpdater {
             }
         }
 
-        suspend fun executeUpdate(proxyGroup: ProxyGroup, byUser: Boolean): Boolean {
+        suspend fun executeUpdate(requestedGroup: ProxyGroup, byUser: Boolean): Boolean {
             return coroutineScope {
-                if (!updating.add(proxyGroup.id)) return@coroutineScope false
+                val groupId = requestedGroup.id
+                if (!updating.add(groupId)) return@coroutineScope false
                 try {
-                    GroupManager.postReload(proxyGroup.id)
-
-                    val subscription = proxyGroup.subscription!!
+                    val proxyGroup = SagerDatabase.groupDao.getById(groupId) ?: return@coroutineScope false
+                    val subscription = proxyGroup.subscription ?: return@coroutineScope false
+                    GroupManager.postReload(groupId)
                     val connected = DataStore.serviceState.connected
                     val userInterface = GroupManager.userInterface
 
@@ -208,21 +210,21 @@ abstract class GroupUpdater {
                     throw e
                 } catch (e: Throwable) {
                     Logs.w(e)
-                    GroupManager.userInterface?.onUpdateFailure(proxyGroup, e.readableMessage)
+                    GroupManager.userInterface?.onUpdateFailure(requestedGroup, e.readableMessage)
                     false
                 } finally {
                     withContext(NonCancellable) {
-                        finishUpdate(proxyGroup)
+                        finishUpdate(groupId)
                     }
                 }
             }
         }
 
 
-        suspend fun finishUpdate(proxyGroup: ProxyGroup) {
-            updating.remove(proxyGroup.id)
-            progress.remove(proxyGroup.id)
-            GroupManager.postUpdate(proxyGroup)
+        private suspend fun finishUpdate(groupId: Long) {
+            progress.remove(groupId)
+            updating.remove(groupId)
+            GroupManager.postUpdate(groupId)
         }
 
     }

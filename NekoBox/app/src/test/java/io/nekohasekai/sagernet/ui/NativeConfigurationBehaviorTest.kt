@@ -35,21 +35,19 @@ class NativeConfigurationBehaviorTest {
         assertEquals(listOf(1L, 2L), selected.map { it.id })
         assertEquals(2, selected.size)
     }
-    @Test fun consecutiveJumpCyclesResetOnSelectionOrVisibleGroupChanges() {
-        val cycle = SelectedJumpSequence()
-        assertFalse(cycle.returnToFirst(10, 2, 1))
-        assertTrue(cycle.returnToFirst(10, 2, 2))
-        assertFalse(cycle.returnToFirst(10, 2, 2))
-        assertFalse(cycle.returnToFirst(11, 2, 2))
-        assertFalse(cycle.returnToFirst(11, 2, 3))
-        cycle.reset()
-        assertFalse(cycle.returnToFirst(11, 2, 2))
-        assertTrue(cycle.returnToFirst(0, 0, 2))
+    @Test fun circleUsesTheVisiblePageToDecideTheNextGroup() {
+        assertEquals(2, ConfigurationNavigation.groupDestination(1, 2))
+        assertEquals(0, ConfigurationNavigation.groupDestination(2, 2))
+        assertEquals(2, ConfigurationNavigation.groupDestination(0, 2))
+        assertEquals(0, ConfigurationNavigation.groupDestination(2, -1))
+        assertEquals(0, ConfigurationNavigation.groupDestination(0, 0))
     }
-    @Test fun jumpArmsTitleToGoTopInsteadOfRepeatingSelectedCard() {
-        val title = SelectedJumpSequence()
-        title.returnToFirst(5, 3, 3)
-        assertTrue(title.returnToFirst(5, 3, 3))
+    @Test fun titleTargetsOnlyCardsInTheVisibleGroup() {
+        val ids = listOf(3L, 5L, 9L)
+        repeat(2) { assertEquals(5L, ConfigurationNavigation.cardDestination(ids, 5L, false)) }
+        assertEquals(3L, ConfigurationNavigation.cardDestination(ids, 7L, false))
+        assertEquals(9L, ConfigurationNavigation.cardDestination(ids, 5L, true))
+        assertNull(ConfigurationNavigation.cardDestination(emptyList(), 5L, true))
     }
     private data class Node(val id: Int, val group: Long, val name: String)
     @Test fun globalAndGroupSearchAreIndependentOfLatencyScope() {

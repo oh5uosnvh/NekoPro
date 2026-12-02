@@ -1,201 +1,135 @@
 package io.nekohasekai.sagernet.ui
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
-import androidx.fragment.app.Fragment
-import io.nekohasekai.sagernet.group.GroupHostMapping
-import io.nekohasekai.sagernet.group.GroupHosts
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.widget.doAfterTextChanged
+import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
-import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsManagement
+import io.nekohasekai.sagernet.group.GroupHostMapping
+import io.nekohasekai.sagernet.group.GroupHosts
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
+import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
-import io.nekohasekai.sagernet.ktx.onMainDispatcher
-import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import moe.matsuri.nb4a.SingBoxDnsServerParser
 
-/**
- * Surge-styled quick manager for per-group Private Node DNS (`subscriptionNodeDns` /
- * `autoAdoptNodeDns`) and interactive DoH candidate selection, accessible directly from
- * the Main Screen `⋮` menu and `SubscriptionConfigActivity`.
- */
+/** One editor for a group's DoH and Hosts, with the subscription DNS candidate picker shared. */
 object PrivateDnsDialogHelper {
+    private const val DIALOG_PADDING_DP = 20
 
-    private fun LinearLayout.addSwitch(labelRes: Int, checked: Boolean): ReferenceSwitch {
-        val label = TextView(context).apply {
-            setText(labelRes)
-            setTextColor(context.getColour(R.color.surge_text_primary))
-        }
-        val toggle = ReferenceSwitch(context).apply {
-            isChecked = checked
-            contentDescription = label.text
-        }
-        addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(toggle)
-            label.setOnClickListener { toggle.performClick() }
-        })
-        return toggle
-    }
-    /** Stable toolbar entry; empty basic/subscription groups can create their first setting. */
     fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false, onSaved: (() -> Unit)? = null) {
         val activity = fragment.activity as? AppCompatActivity ?: return
+        val owner = fragment.viewLifecycleOwnerLiveData.value ?: return
         val selectedId = DataStore.selectedGroup
-        activity.lifecycleScope.launch {
-            val groups = withContext(Dispatchers.IO) { SagerDatabase.groupDao.allGroups() }
-            if (!fragment.isAdded || activity.isFinishing || activity.isDestroyed) return@launch
-            fun open(group: ProxyGroup) {
-                if (hosts) showHostsManagerForGroup(activity, group.id, onSaved)
-                else showManagerForGroup(activity, group.id, onSaved = onSaved)
+        owner.lifecycleScope.launch {
+            val selected = withContext(Dispatchers.IO) {
+                SagerDatabase.groupDao.getById(selectedId)?.takeIf(GroupDnsTargetPolicy::eligible)?.let(::loadTarget)
             }
-            GroupDnsTargetPolicy.current(groups, selectedId)?.let { open(it); return@launch }
-            val candidates = GroupDnsTargetPolicy.candidates(groups)
-            if (candidates.isEmpty()) {
-                Toast.makeText(activity, R.string.group_hosts_no_groups, Toast.LENGTH_SHORT).show()
-            } else {
-                MaterialAlertDialogBuilder(activity)
-                    .setTitle(R.string.doh_manager_pick_target)
-                    .setItems(candidates.map { it.displayName() }.toTypedArray()) { _, index -> open(candidates[index]) }
-                    .setNegativeButton(android.R.string.cancel, null).show()
+            fun canShow() = fragment.viewLifecycleOwnerLiveData.value === owner && !activity.isFinishing && !activity.isDestroyed
+            if (!canShow()) return@launch
+            if (selected != null && GroupDnsTargetPolicy.hasContent(selected)) {
+                presentManagerDialog(activity, selected, hosts, false, onSaved)
+                return@launch
             }
-        }
-    }
-
-    fun showHostsManagerForGroup(activity: AppCompatActivity, groupId: Long, onSaved: (() -> Unit)? = null) {
-        activity.lifecycleScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                val group = SagerDatabase.groupDao.getById(groupId) ?: return@withContext null
-                val inherited = if (group.type == GroupType.SUBSCRIPTION) runCatching {
-                    val all = GroupHosts.fromSubscription(SubscriptionConfigStore.read(groupId)?.content.orEmpty())
-                    val nodeDomains = SagerDatabase.proxyDao.getByGroup(groupId).mapNotNull { it.requireBean().serverAddress }
-                    GroupHosts.nodeRelevantHosts(all, nodeDomains)
-                }.getOrDefault(emptyMap()) else emptyMap()
-                group to inherited
-            } ?: return@launch
-            if (activity.isFinishing || activity.isDestroyed) return@launch
-            val (group, inherited) = loaded
-            val pad = dp2px(DIALOG_PADDING_DP)
-            val root = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(pad, pad / 2, pad, pad / 2)
+            val candidates = withContext(Dispatchers.IO) {
+                GroupDnsTargetPolicy.candidates(SagerDatabase.groupDao.allGroups()
+                    .filter(GroupDnsTargetPolicy::eligible).map(::loadTarget))
             }
-            root.addView(TextView(activity).apply { setText(R.string.group_hosts_help) })
-            val inherit = CheckBox(activity).apply {
-                setText(R.string.group_hosts_inherit)
-                isChecked = group.hostsOverride == null
-            }
-            if (group.type == GroupType.SUBSCRIPTION) root.addView(inherit)
-            else inherit.isChecked = false
-            val input = EditText(activity).apply {
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                setSingleLine(false)
-                minLines = 5
-                maxLines = 12
-                gravity = Gravity.TOP or Gravity.START
-                setText(group.hostsOverride ?: if (inherited.isEmpty()) "" else GroupHosts.dump(inherited))
-                isEnabled = !inherit.isChecked
-                hint = "node.example: [192.0.2.1, 2001:db8::1]\nalias.example: node.example"
-            }
-            root.addView(input)
-            inherit.setOnCheckedChangeListener { _, checked -> input.isEnabled = !checked }
-            val apply = root.addSwitch(R.string.group_hosts_apply, group.applyHosts)
-            root.addView(TextView(activity).apply { setText(R.string.group_hosts_restore_help) })
-            val dialog = MaterialAlertDialogBuilder(activity)
-                .setTitle(activity.getString(R.string.group_hosts_title, group.displayName()))
-                .setView(ScrollView(activity).apply { addView(root) })
+            if (!canShow()) return@launch
+            MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.group_dns_manager_pick)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setNeutralButton(R.string.group_hosts_clear, null)
-                .setPositiveButton(R.string.save, null).create()
-            dialog.show()
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                inherit.isChecked = false
-                input.setText("")
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val text = input.text.toString().trim()
-                if (!inherit.isChecked && runCatching { GroupHosts.parseHosts(text) }.isFailure) {
-                    input.error = activity.getString(R.string.group_hosts_invalid)
-                    return@setOnClickListener
-                }
-                val override = if (inherit.isChecked) null else text
-                val mapped = apply.isChecked
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
-                activity.lifecycleScope.launch saveHosts@ {
-                    val saved = runCatching {
-                        withContext(Dispatchers.IO) {
-                            val latest = SagerDatabase.groupDao.getById(groupId) ?: error("Group removed")
-                            latest.hostsOverride = override
-                            latest.applyHosts = mapped
-                            GroupManager.updateGroup(latest)
-                        }
-                    }.isSuccess
-                    if (activity.isFinishing || activity.isDestroyed) return@saveHosts
-                    if (saved) {
-                        if (DataStore.serviceState.connected) SagerNet.reloadService()
-                        dialog.dismiss()
-                        onSaved?.invoke()
-                    } else {
-                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
-                        Toast.makeText(activity, R.string.group_hosts_save_failed, Toast.LENGTH_SHORT).show()
+                .apply {
+                    if (candidates.isEmpty()) setMessage(R.string.group_dns_manager_no_groups)
+                    else setItems(candidates.map { it.group.displayName() }.toTypedArray()) { _, index ->
+                        if (canShow()) showGroupEditor(activity, candidates[index].group.id, hosts, false, onSaved)
                     }
-                }
-            }
+                }.show()
         }
     }
 
-    private const val DIALOG_PADDING_DP = 20
-    private const val INPUT_MIN_LINES = 3
-    private const val INPUT_MAX_LINES = 7
-
-    /**
-     * Opens the DoH Manager dialog for [groupId] on [activity].
-     *
-     * @param activity Host activity providing lifecycle and UI context.
-     * @param groupId Target [ProxyGroup] ID whose DoH/DNS settings are managed.
-     * @param autoInspectDns When `true` on a subscription group without active manual/adopted DoH,
-     * immediately opens the subscription DNS candidate detection flow on top of the manager.
-     * @param onSaved Optional callback invoked on the main thread after changes are persisted.
-     */
     fun showManagerForGroup(
         activity: AppCompatActivity,
         groupId: Long,
         autoInspectDns: Boolean = false,
         onSaved: (() -> Unit)? = null,
+    ) = showGroupEditor(activity, groupId, false, autoInspectDns, onSaved)
+
+    private fun showGroupEditor(
+        activity: AppCompatActivity,
+        groupId: Long,
+        hosts: Boolean,
+        autoInspectDns: Boolean,
+        onSaved: (() -> Unit)?,
     ) {
         activity.lifecycleScope.launch {
-            val group = withContext(Dispatchers.IO) {
-                SagerDatabase.groupDao.getById(groupId)
-            }
-            if (group == null || activity.isFinishing || activity.isDestroyed) return@launch
-            presentManagerDialog(activity, group, autoInspectDns, onSaved)
+            val target = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId)?.let(::loadTarget) }
+            if (target == null || activity.isFinishing || activity.isDestroyed) return@launch
+            presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved)
         }
+    }
+
+    private fun loadTarget(group: ProxyGroup): Target {
+        // Keep editable DoH visible with the switch off, but honor auto-adoption when inheriting.
+        val doh = group.dohOverride ?: group.subscription?.takeIf { group.type == GroupType.SUBSCRIPTION &&
+            it.autoAdoptNodeDns == true }?.adoptedNodeDns.orEmpty()
+        val hosts = group.hostsOverride ?: hostsText(GroupDnsManagement.inheritedHosts(group))
+        val hasDetectedDoh = group.dohOverride == null && doh.isBlank() && !GroupDnsTargetPolicy.hasHosts(hosts) &&
+            SubscriptionConfigStore.read(group.id)?.let { snapshot ->
+                ClashDnsCandidates.parse(snapshot.content).rows.any { it.selectable != null }
+            } == true
+        return Target(group, doh, hosts, hasDetectedDoh)
+    }
+
+    private fun hostsText(hosts: Map<String, List<String>>): String =
+        if (hosts.isEmpty()) "" else GroupHosts.dump(hosts.mapValues { (_, values) ->
+            if (values.size == 1) values.single() else values
+        }).trimEnd()
+
+    private fun candidateScroll(context: Context, container: LinearLayout) = ScrollView(context).apply {
+        addView(container, FrameLayout.LayoutParams(-1, -2))
+    }
+
+    private fun TextView.wrapCandidate() {
+        setSingleLine(false)
+        setHorizontallyScrolling(false)
+        maxLines = Int.MAX_VALUE
+        ellipsize = null
     }
 
     /**
@@ -210,6 +144,8 @@ object PrivateDnsDialogHelper {
         context: Context,
         profile: ClashDnsCandidates.Profile,
         initialEndpoints: String,
+        selectPolicies: Boolean = false,
+        manager: Boolean = false,
         onSelected: (String) -> Unit,
     ): AlertDialog {
         val pad = dp2px(DIALOG_PADDING_DP)
@@ -220,6 +156,7 @@ object PrivateDnsDialogHelper {
 
         fun addParagraph(text: CharSequence, isBold: Boolean = false): TextView =
             TextView(context).apply {
+                wrapCandidate()
                 this.text = text
                 setTextColor(context.getColour(if (isBold) R.color.surge_text_primary else R.color.surge_text_secondary))
                 textSize = if (isBold) 13.5f else 12.5f
@@ -227,27 +164,25 @@ object PrivateDnsDialogHelper {
                 setPadding(0, pad / 4, 0, pad / 4)
             }.also(container::addView)
 
-        addParagraph(context.getText(R.string.group_dns_candidates_help))
+        addParagraph(context.getText(
+            if (manager) R.string.group_dns_manager_candidates_help else R.string.group_dns_candidates_help,
+        ))
         if (profile.truncated) {
             addParagraph(context.getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
         }
 
-        val selectableSet = profile.rows.mapNotNull { it.selectable }.toSet()
-        val chosen = initialEndpoints.lineSequence()
-            .map { it.trim() }
-            .filter { it in selectableSet }
-            .toCollection(linkedSetOf())
+        val selection = GroupDnsCandidateSelection(profile, initialEndpoints, selectPolicies)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
         val dialog = MaterialAlertDialogBuilder(context)
             .setTitle(R.string.group_dns_candidates_title)
-            .setView(ScrollView(context).apply { addView(container) })
+            .setView(candidateScroll(context, container))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.group_dns_candidates_use, null)
             .create()
 
         fun refreshOrderLabels() {
-            val orderByEndpoint = chosen.withIndex().associate { it.value to (it.index + 1) }
+            val orderByEndpoint = selection.chosen.withIndex().associate { it.value to (it.index + 1) }
             for ((endpoint, checkBox) in checkBoxes) {
                 val orderIndex = orderByEndpoint[endpoint]
                 checkBox.isChecked = orderIndex != null
@@ -257,7 +192,7 @@ object PrivateDnsDialogHelper {
                     context.getString(R.string.group_dns_candidates_order, orderIndex, endpoint)
                 }
             }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = chosen.isNotEmpty()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selection.canConfirm(allowEmpty = manager)
         }
 
         var previousCategory: ClashDnsCandidates.Category? = null
@@ -270,13 +205,14 @@ object PrivateDnsDialogHelper {
             val endpoint = row.selectable
             if (endpoint != null) {
                 val box = CheckBox(context).apply {
+                    wrapCandidate()
                     setTextColor(context.getColour(R.color.surge_text_primary))
                     setOnClickListener {
-                        if (isChecked) chosen.add(endpoint) else chosen.remove(endpoint)
+                        selection.setChecked(endpoint, isChecked)
                         refreshOrderLabels()
                     }
                 }
-                container.addView(box)
+                container.addView(box, LinearLayout.LayoutParams(-1, -2))
                 checkBoxes.add(endpoint to box)
             } else {
                 val reasonRes = when (row.status) {
@@ -297,8 +233,8 @@ object PrivateDnsDialogHelper {
 
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            if (chosen.isNotEmpty()) {
-                onSelected(chosen.joinToString("\n"))
+            if (selection.canConfirm(allowEmpty = manager)) {
+                onSelected(selection.chosen.joinToString("\n"))
             }
             dialog.dismiss()
         }
@@ -306,297 +242,360 @@ object PrivateDnsDialogHelper {
         return dialog
     }
 
+
     private fun presentManagerDialog(
         activity: AppCompatActivity,
-        group: ProxyGroup,
+        target: Target,
+        showHosts: Boolean,
         autoInspectDns: Boolean,
         onSaved: (() -> Unit)?,
     ) {
+        val group = target.group
+        val draft = GroupDnsEditorDraft(
+            group.dohOverride, target.doh, group.dohEnabled, group.hostsOverride, target.hosts,
+        )
         val pad = dp2px(DIALOG_PADDING_DP)
-        val isSubscription = group.type == GroupType.SUBSCRIPTION
-        val subscription = group.subscription
-        val initialManualDns = group.manualNodeDns().orEmpty()
-        val adoptedList = subscription?.adoptedNodeDns
-            ?.lineSequence()
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?.toList()
-            .orEmpty()
-
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, pad / 4)
+            setPadding(pad, dp2px(8), pad, dp2px(4))
+            isFocusableInTouchMode = true
         }
-
-        val statusSummary = TextView(activity).apply {
-            textSize = 12.5f
-            setTextColor(activity.getColour(R.color.surge_text_secondary))
-            setPadding(0, 0, 0, dp2px(6))
+        val toggle = ReferenceSwitch(activity).apply {
+            isChecked = draft.dohEnabled
+            contentDescription = activity.getText(R.string.group_dns_manager_doh_enabled)
+            setPadding(dp2px(2), 0, dp2px(2), 0)
         }
-        root.addView(statusSummary)
-        root.addView(MaterialButton(activity, null, R.attr.materialButtonOutlinedStyle).apply {
-            setText(R.string.group_hosts_entry)
-            isAllCaps = false
-            setOnClickListener { showHostsManagerForGroup(activity, group.id, onSaved) }
+        var mapped = group.rewriteHosts
+        val swap = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+            text = "⇆"
+            textSize = 24f
+            setTypeface(typeface, Typeface.BOLD)
+            minimumWidth = dp2px(48)
+            minWidth = dp2px(48)
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(dp2px(48), -2)
+        }
+        val groupLabel = TextView(activity).apply {
+            text = activity.getString(R.string.group_dns_manager_current, group.displayName())
+            textSize = 14f
+        }
+        root.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp2px(48)
+            addView(groupLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(toggle)
+            addView(swap)
         })
 
-        val cachedScanBanner = TextView(activity).apply {
-            textSize = 12f
-            setTextColor(activity.getColour(R.color.surge_text_secondary))
-            setPadding(0, 0, 0, dp2px(8))
+        fun tab(label: Int) = MaterialButton(activity, null, R.attr.materialButtonOutlinedStyle).apply {
+            id = View.generateViewId()
+            setText(label)
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
-        if (isSubscription) {
-            root.addView(cachedScanBanner)
+        val doh = tab(R.string.group_dns_manager_doh)
+        val hosts = tab(R.string.group_dns_manager_hosts)
+        val tabs = MaterialButtonToggleGroup(activity).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            addView(doh)
+            addView(hosts)
         }
+        root.addView(tabs)
 
-        val autoAdoptSwitch = if (isSubscription) {
-            root.addSwitch(R.string.subscription_auto_adopt_node_dns, subscription?.autoAdoptNodeDns == true)
-        } else ReferenceSwitch(activity)
-
-        val manualLabel = TextView(activity).apply {
-            text = activity.getString(R.string.private_dns_manual_input_label)
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(activity.getColour(R.color.surge_text_primary))
-            setPadding(0, dp2px(4), 0, dp2px(4))
-        }
-        root.addView(manualLabel)
-
-        val manualInput = EditText(activity).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-                InputType.TYPE_TEXT_VARIATION_URI
-            setSingleLine(false)
-            minLines = INPUT_MIN_LINES
-            maxLines = INPUT_MAX_LINES
-            gravity = Gravity.TOP or Gravity.START
-            hint = activity.getString(R.string.private_dns_manual_input_hint)
-            setText(initialManualDns)
-            textSize = 13f
-        }
-        root.addView(manualInput)
-
-        fun refreshStatusLabel() {
-            val manualCount = manualInput.text.toString()
-                .lineSequence()
-                .count { it.trim().isNotEmpty() }
-            statusSummary.text = when {
-                manualCount > 0 -> activity.getString(R.string.private_dns_status_manual, manualCount)
-                isSubscription && autoAdoptSwitch.isChecked && adoptedList.isNotEmpty() -> {
-                    val detailText = if (DataStore.hideNodeAddress) {
-                        adoptedList.joinToString(" , ") { io.nekohasekai.sagernet.ipinfo.AddressRedactor.scrub(it) }
-                    } else {
-                        adoptedList.joinToString(" , ")
-                    }
-                    activity.getString(
-                        R.string.private_dns_status_adopted_detail,
-                        adoptedList.size,
-                        detailText,
-                    )
-                }
-                isSubscription && autoAdoptSwitch.isChecked ->
-                    activity.getString(R.string.group_node_dns_waiting)
-                else -> activity.getString(R.string.group_node_dns_default)
-            }
-        }
-        autoAdoptSwitch.setOnCheckedChangeListener { _, _ -> refreshStatusLabel() }
-        refreshStatusLabel()
-
-        val triggerDetectSubscriptionDns: () -> Unit = {
-            loadAndPickSubscriptionDns(activity, group, manualInput.text.toString()) { chosen ->
-                manualInput.setText(chosen)
-                refreshStatusLabel()
-            }
-        }
-
-        if (isSubscription) {
-            val actionsRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        val manualDnsNotice = group.manualNodeDns()?.let {
+            TextView(activity).apply {
+                wrapCandidate()
+                setText(R.string.group_dns_manager_manual_priority)
+                textSize = 12f
                 setPadding(0, dp2px(8), 0, 0)
-            }
-            val extractBtn = MaterialButton(
-                activity,
-                null,
-                R.attr.materialButtonOutlinedStyle,
-            ).apply {
-                text = activity.getString(R.string.doh_manager_detect_now)
-                isAllCaps = false
-                textSize = 12f
-            }
-            val viewConfigBtn = MaterialButton(
-                activity,
-                null,
-                R.attr.materialButtonOutlinedStyle,
-            ).apply {
-                text = activity.getString(R.string.subscription_config_view_edit_short)
-                isAllCaps = false
-                textSize = 12f
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { marginStart = dp2px(8) }
-                layoutParams = lp
-            }
-            actionsRow.addView(extractBtn)
-            actionsRow.addView(viewConfigBtn)
-            root.addView(actionsRow)
-
-            extractBtn.setOnClickListener { triggerDetectSubscriptionDns() }
-            viewConfigBtn.setOnClickListener {
-                activity.startActivity(
-                    Intent(activity, SubscriptionConfigActivity::class.java).apply {
-                        putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, group.id)
-                        putExtra(SubscriptionConfigActivity.EXTRA_FOCUS_DNS, true)
-                    }
-                )
-            }
-
-            // Immediately scan cached subscription config in the background to surface detected DoH count.
-            activity.lifecycleScope.launch {
-                val detectedCount = withContext(Dispatchers.IO) {
-                    val cached = SubscriptionConfigStore.read(group.id)?.content.orEmpty()
-                    if (cached.isBlank()) {
-                        0
-                    } else {
-                        ClashDnsCandidates.parseOrScanInteractive(cached).rows.count { it.selectable != null }
-                    }
-                }
-                if (activity.isFinishing || activity.isDestroyed) return@launch
-                cachedScanBanner.text = if (detectedCount > 0) {
-                    activity.getString(R.string.doh_manager_detect_summary_found, detectedCount)
-                } else {
-                    activity.getString(R.string.doh_manager_detect_summary_empty)
-                }
-            }
+            }.also(root::addView)
         }
 
+        val input = EditText(activity).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(false)
+            setHorizontallyScrolling(false)
+            isVerticalScrollBarEnabled = true
+            gravity = Gravity.TOP or Gravity.START
+            typeface = Typeface.MONOSPACE
+            textSize = 14f
+            setPadding(dp2px(12), dp2px(10), dp2px(12), dp2px(10))
+            background = GradientDrawable().apply {
+                setStroke(dp2px(1), MaterialColors.getColor(root, R.attr.colorOutline, 0xFF777777.toInt()))
+                cornerRadius = dp2px(4).toFloat()
+            }
+        }
+        val editorHeight = (activity.resources.configuration.screenHeightDp * 0.42f).toInt().coerceIn(128, 260)
+        root.addView(input, LinearLayout.LayoutParams(-1, dp2px(editorHeight)).apply {
+            topMargin = dp2px(10)
+        })
+        input.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (view.canScrollVertically(1) || view.canScrollVertically(-1)) {
+                    view.parent.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    view.parent.requestDisallowInterceptTouchEvent(false)
+            }
+            false
+        }
+
+        fun action(label: Int) = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+            setText(label)
+            isAllCaps = false
+            minimumWidth = 0
+            minWidth = 0
+            setPadding(dp2px(2), 0, dp2px(2), 0)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        val clear = action(R.string.group_dns_manager_clear)
+        val cancel = action(android.R.string.cancel)
+        val detect = action(R.string.group_dns_manager_detect)
+        val save = action(R.string.save)
+        val body = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(candidateScroll(activity, root), LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(LinearLayout(activity).apply {
+                val actionPad = dp2px(12)
+                setPadding(actionPad, 0, actionPad, dp2px(4))
+                addView(clear)
+                addView(cancel)
+                addView(detect)
+                addView(save)
+            })
+        }
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(activity.getString(R.string.group_dns_hosts_manager_title, group.displayName()))
-            .setView(ScrollView(activity).apply { addView(root) })
-            .setNegativeButton(android.R.string.cancel, null)
-            .setNeutralButton(R.string.private_dns_clear_manual, null)
-            .setPositiveButton(R.string.save, null)
+            .setTitle(R.string.group_dns_manager_title)
+            .setView(body)
             .create()
 
+        var hostsTab = showHosts
+        var rendering = false
+        var busy = false
+        var detectionJob: Job? = null
+        val canDetect = group.type == GroupType.SUBSCRIPTION || SubscriptionConfigStore.exists(group.id)
+
+        fun renderActions() {
+            clear.isEnabled = !busy
+            cancel.isEnabled = !busy
+            save.isEnabled = !busy && draft.hasChanges
+            detect.isEnabled = !busy && canDetect && detectionJob == null
+            input.isEnabled = !busy
+            doh.isEnabled = !busy
+            hosts.isEnabled = !busy
+            toggle.isEnabled = !busy
+            swap.isEnabled = !busy && (mapped || GroupDnsTargetPolicy.hasHosts(draft.hosts.text))
+            swap.contentDescription = activity.getText(R.string.group_dns_manager_swap)
+            ViewCompat.setStateDescription(swap, activity.getString(
+                if (mapped) R.string.group_dns_manager_mapping_on else R.string.group_dns_manager_mapping_off,
+            ))
+            dialog.setCancelable(!busy)
+            dialog.setCanceledOnTouchOutside(!busy)
+        }
+
+        fun showTab(isHosts: Boolean) {
+            hostsTab = isHosts
+            rendering = true
+            toggle.visibility = if (isHosts) View.GONE else View.VISIBLE
+            swap.visibility = if (isHosts) View.VISIBLE else View.GONE
+            manualDnsNotice?.visibility = if (isHosts) View.GONE else View.VISIBLE
+            input.hint = activity.getText(if (isHosts) R.string.group_dns_manager_hosts_hint else R.string.group_dns_manager_doh_hint)
+            input.setText(if (isHosts) draft.hosts.text else draft.doh.text)
+            input.setSelection(0)
+            input.scrollTo(0, 0)
+            input.error = null
+            rendering = false
+            renderActions()
+        }
+        tabs.check(if (hostsTab) hosts.id else doh.id)
+        tabs.addOnButtonCheckedListener { _, id, checked ->
+            if (checked) {
+                detectionJob?.cancel()
+                showTab(id == hosts.id)
+            }
+        }
+        input.doAfterTextChanged {
+            if (!rendering) {
+                (if (hostsTab) draft.hosts else draft.doh).edit(it.toString())
+                renderActions()
+            }
+        }
+        toggle.setOnCheckedChangeListener { _, checked ->
+            draft.dohEnabled = checked
+            renderActions()
+        }
+        groupLabel.setOnClickListener { if (!hostsTab && !busy) toggle.performClick() }
+        clear.setOnClickListener {
+            (if (hostsTab) draft.hosts else draft.doh).clear()
+            showTab(hostsTab)
+        }
+        cancel.setOnClickListener { dialog.dismiss() }
+        dialog.setOnDismissListener { detectionJob?.cancel() }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        root.requestFocus()
+        showTab(hostsTab)
         dialog.show()
 
-        // When invoked from the main toolbar "DoH Manager" shortcut on a subscription group,
-        // automatically launch the subscription DNS candidate detector if no DoH is active yet.
-        if (isSubscription && autoInspectDns && initialManualDns.isBlank() && adoptedList.isEmpty()) {
-            triggerDetectSubscriptionDns()
-        }
-
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-            manualInput.setText("")
-            refreshStatusLabel()
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            val rawManual = manualInput.text.toString()
-            if (!validateManualDnsLines(activity, rawManual)) return@setOnClickListener
-            val autoAdoptChecked = isSubscription && autoAdoptSwitch.isChecked
-            savePrivateDnsSettings(activity, group.id, rawManual, autoAdoptChecked) {
-                dialog.dismiss()
+        fun <T> runChange(failure: Int, change: suspend () -> T, completed: (T) -> Unit) {
+            busy = true
+            detectionJob?.cancel()
+            renderActions()
+            activity.lifecycleScope.launch {
+                val result = try {
+                    change()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (dialog.isShowing) Toast.makeText(activity, failure, Toast.LENGTH_SHORT).show()
+                    return@launch
+                } finally {
+                    busy = false
+                    if (dialog.isShowing) renderActions()
+                }
+                if (dialog.isShowing) completed(result)
                 onSaved?.invoke()
             }
         }
-    }
+        swap.setOnClickListener {
+            val text = draft.hosts.text
+            runChange(R.string.group_dns_manager_swap_failed, {
+                GroupDnsManagement.swapHosts(group.id, text)
+            }, { applied ->
+                mapped = applied
+                draft.hosts.markSaved(text.trim())
+                showTab(isHosts = true)
+                Toast.makeText(activity, if (applied) R.string.group_dns_manager_mapping_on
+                    else R.string.group_dns_manager_mapping_off, Toast.LENGTH_SHORT).show()
+            })
+        }
+        save.setOnClickListener {
+            val overrideDoh = draft.doh.overrideForSave
+            val overrideHosts = draft.hosts.overrideForSave
+            val enabled = draft.dohEnabled
+            runChange(R.string.group_dns_manager_save_failed, {
+                GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)
+            }, { dialog.dismiss() })
+        }
 
-    internal fun validateManualDnsLines(context: Context, rawText: String): Boolean {
-        val lines = rawText.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toList()
-        if (lines.isEmpty()) return true
-        return runCatching {
-            lines.forEach { endpoint ->
-                SingBoxDnsServerParser.parseGroupNodeDns(endpoint, "dns-group-validate")
-            }
-        }.onFailure {
-            Toast.makeText(context, R.string.group_node_dns_invalid, Toast.LENGTH_SHORT).show()
-        }.isSuccess
-    }
-
-    private fun savePrivateDnsSettings(
-        activity: AppCompatActivity,
-        groupId: Long,
-        rawManualDns: String,
-        autoAdoptEnabled: Boolean,
-        onComplete: () -> Unit,
-    ) {
-        runOnDefaultDispatcher {
-            val latestGroup = SagerDatabase.groupDao.getById(groupId) ?: return@runOnDefaultDispatcher
-            latestGroup.saveManualNodeDns(rawManualDns)
-            if (latestGroup.type == GroupType.SUBSCRIPTION) {
-                latestGroup.subscription?.let { sub ->
-                    sub.autoAdoptNodeDns = autoAdoptEnabled
-                    if (autoAdoptEnabled && sub.adoptedNodeDns.isNullOrBlank()) {
-                        SubscriptionConfigStore.read(groupId)?.let { cached ->
-                            val autoCandidates = RawUpdater.extractClashProxyServerNameservers(cached.content)
-                            if (autoCandidates.isNotEmpty()) {
-                                sub.adoptedNodeDns = autoCandidates.joinToString("\n")
-                            }
+        fun detectCandidates() {
+            val forHosts = hostsTab
+            val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
+            Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
+            val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val result = withContext(Dispatchers.IO) { loadCandidates(group, forHosts) }
+                    if (!dialog.isShowing || hostsTab != forHosts || busy) return@launch
+                    if (forHosts && result.hosts.isNotEmpty()) {
+                        val checked = draft.hosts.lastSelection ?: if (draft.hosts.shouldDefaultPolicies) {
+                            null
+                        } else {
+                            runCatching { GroupHosts.parseHosts(draft.hosts.text).keys }.getOrDefault(emptySet())
                         }
+                        showHostsCandidatePicker(activity, result.hosts, checked) { text, selection ->
+                            draft.hosts.select(text, selection)
+                            showTab(hostsTab)
+                        }
+                    } else if (!forHosts && result.doh?.rows?.isNotEmpty() == true) {
+                        showCandidatePickerDialog(
+                            activity, result.doh, draft.doh.text,
+                            selectPolicies = draft.doh.shouldDefaultPolicies,
+                            manager = true,
+                        ) { text ->
+                            draft.doh.select(text, text.lineSequence().filter { it.isNotBlank() }.toSet())
+                            showTab(hostsTab)
+                        }
+                    } else {
+                        Toast.makeText(activity, R.string.group_dns_manager_empty_candidates, Toast.LENGTH_SHORT).show()
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (dialog.isShowing) {
+                        Toast.makeText(activity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    detectionJob = null
+                    if (dialog.isShowing) renderActions()
                 }
             }
-            GroupManager.updateGroup(latestGroup)
-            onMainDispatcher {
-                if (DataStore.serviceState.connected) {
-                    SagerNet.reloadService()
-                }
-                if (!activity.isFinishing && !activity.isDestroyed) {
-                    Toast.makeText(activity, R.string.private_dns_saved_toast, Toast.LENGTH_SHORT).show()
-                    onComplete()
-                }
-            }
+            detectionJob = job
+            renderActions()
+            job.start()
         }
+        detect.setOnClickListener { detectCandidates() }
+        if (autoInspectDns && canDetect && target.doh.isBlank()) detectCandidates()
     }
 
-    private fun loadAndPickSubscriptionDns(
-        activity: AppCompatActivity,
-        group: ProxyGroup,
-        currentManual: String,
-        onPicked: (String) -> Unit,
-    ) {
+    private data class Detection(val doh: ClashDnsCandidates.Profile? = null, val hosts: Map<String, List<String>> = emptyMap())
+
+    private suspend fun loadCandidates(group: ProxyGroup, forHosts: Boolean): Detection {
         val link = group.subscription?.link.orEmpty()
-        if (link.isBlank() && !SubscriptionConfigStore.exists(group.id)) {
-            Toast.makeText(activity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
-            return
-        }
-        Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
-        val customUa = group.subscription?.customUserAgent?.trim()?.takeIf { it.isNotEmpty() }
-        val forceProxy = DataStore.serviceState.connected
-        activity.lifecycleScope.launch {
-            val profile = try {
-                withContext(Dispatchers.IO) {
-                    if (link.isNotBlank()) {
-                        RawUpdater.inspectSubscriptionDns(
-                            link = link,
-                            userAgents = RawUpdater.DNS_CANDIDATE_USER_AGENTS,
-                            forceProxy = forceProxy,
-                            customUserAgent = customUa,
-                            groupId = group.id,
-                            preferCached = true,
-                        )
-                    } else {
-                        val cached = SubscriptionConfigStore.read(group.id)?.content.orEmpty()
-                        ClashDnsCandidates.parseOrScanInteractive(cached)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+        if (forHosts) {
+            val inherited = GroupDnsManagement.inheritedHosts(group)
+            if (inherited.isNotEmpty() || link.isBlank() || SubscriptionConfigStore.isLocalEdit(group.id)) {
+                return Detection(hosts = inherited)
             }
-            if (activity.isFinishing || activity.isDestroyed) return@launch
-            when {
-                profile == null -> Toast.makeText(activity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
-                !profile.hasDns || profile.rows.isEmpty() ->
-                    Toast.makeText(activity, R.string.group_dns_candidates_no_dns_meta, Toast.LENGTH_LONG).show()
-                else -> showCandidatePickerDialog(activity, profile, currentManual, onPicked)
+            // Fetch the document itself. DNS inspection only caches responses with selectable DoH,
+            // which leaves a Hosts-only subscription undetectable.
+            val domains = SagerDatabase.proxyDao.getByGroup(group.id).mapNotNull {
+                GroupHostMapping.originalAddress(it.requireBean())
             }
+            if (domains.isEmpty()) return Detection()
+            fun matchingHosts(text: String): Map<String, List<String>> = runCatching {
+                GroupHosts.nodeRelevantHosts(GroupHosts.fromSubscription(text), domains)
+            }.getOrDefault(emptyMap())
+            val (body, _) = RawUpdater.fetchSubscriptionConfigText(
+                link = link,
+                customUserAgent = group.subscription?.customUserAgent,
+                preferDocument = { matchingHosts(it).isNotEmpty() },
+            )
+            return Detection(hosts = matchingHosts(body))
         }
+        val profile = if (link.isNotBlank()) {
+            RawUpdater.inspectSubscriptionDns(
+                link = link,
+                userAgents = RawUpdater.DNS_CANDIDATE_USER_AGENTS,
+                forceProxy = DataStore.serviceState.connected,
+                customUserAgent = group.subscription?.customUserAgent,
+                groupId = group.id,
+                preferCached = true,
+            )
+        } else {
+            ClashDnsCandidates.parseOrScanInteractive(SubscriptionConfigStore.read(group.id)?.content.orEmpty())
+        }
+        return Detection(doh = profile)
+    }
+
+    private fun showHostsCandidatePicker(
+        context: Context,
+        candidates: Map<String, List<String>>,
+        previouslySelected: Set<String>?,
+        onSelected: (String, Set<String>) -> Unit,
+    ) {
+        val pad = dp2px(DIALOG_PADDING_DP)
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val chosen = (previouslySelected?.intersect(candidates.keys) ?: candidates.keys).toMutableSet()
+        for ((name, values) in candidates) {
+            container.addView(CheckBox(context).apply {
+                wrapCandidate()
+                text = hostsText(mapOf(name to values))
+                isChecked = name in chosen
+                setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(name) else chosen.remove(name) }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.group_dns_manager_hosts_candidates)
+            .setView(candidateScroll(context, container))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.group_dns_candidates_use) { _, _ ->
+                onSelected(hostsText(candidates.filterKeys { it in chosen }), chosen.toSet())
+            }.show()
     }
 }

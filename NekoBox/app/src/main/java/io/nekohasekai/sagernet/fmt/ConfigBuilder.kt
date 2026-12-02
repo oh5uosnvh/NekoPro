@@ -188,7 +188,8 @@ fun buildConfig(
     val bind = if (!forTest && environment.allowAccess) "0.0.0.0" else LOCALHOST
     val remoteDns = environment.remoteDns.split("\n")
         .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
-    val directDNS = environment.directDns.split("\n")
+    val directDnsSettings = group?.directDnsOverride?.takeUnless { forExport || it.isBlank() } ?: environment.directDns
+    val directDNS = directDnsSettings.split('\n', ',')
         .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
     val enableDnsRouting = environment.enableDnsRouting
     val useFakeDns = environment.enableFakeDns && !forTest
@@ -364,7 +365,9 @@ fun buildConfig(
                 // Public JSON export must not silently carry a user's private hosts or mapped IPs.
                 val groupHosts = if (forExport || entityGroup == null) emptyMap() else
                     groupHostsCache.getOrPut(entityGroup.id) { environment.groupHosts(entityGroup) }
-                val originalBean = proxyEntity.requireBean()
+                val originalBean = proxyEntity.requireBean().let {
+                    if (forExport) io.nekohasekai.sagernet.group.GroupHostMapping.forPublicExport(it) else it
+                }
                 // External plugins retain the original bean; their core-owned resolver applies hosts.
                 val bean = if (proxyEntity.needExternal()) originalBean else
                     io.nekohasekai.sagernet.group.GroupHostMapping.forBuild(

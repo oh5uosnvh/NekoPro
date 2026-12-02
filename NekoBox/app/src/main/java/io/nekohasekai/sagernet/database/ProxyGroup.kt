@@ -27,6 +27,10 @@ data class ProxyGroup(
     // null inherits subscription hosts; blank explicitly clears them. Private backup only.
     var hostsOverride: String? = null,
     @ColumnInfo(defaultValue = "1") var applyHosts: Boolean = true,
+    var directDnsOverride: String? = null,
+    var dohOverride: String? = null,
+    @ColumnInfo(defaultValue = "1") var dohEnabled: Boolean = true,
+    @ColumnInfo(defaultValue = "0") var rewriteHosts: Boolean = false,
 ) : Serializable() {
 
     @Transient
@@ -43,8 +47,9 @@ data class ProxyGroup(
     }
 
     /** 返回拨号时使用的解析器列表（每行一个端点）；手填优先，自动采纳仅对订阅组有效。 */
-    fun effectiveNodeDnsList(): List<String> = (manualNodeDns()
-        ?: subscription?.takeIf { type == GroupType.SUBSCRIPTION }?.effectiveNodeDns())
+    fun effectiveNodeDnsList(): List<String> = (manualNodeDns() ?: if (dohEnabled) {
+        dohOverride ?: subscription?.takeIf { type == GroupType.SUBSCRIPTION }?.effectiveNodeDns()
+    } else null)
         ?.lineSequence()
         ?.map { it.trim() }
         ?.filter { it.isNotEmpty() }
@@ -55,7 +60,7 @@ data class ProxyGroup(
     fun effectiveNodeDns(): String? = effectiveNodeDnsList().firstOrNull()
 
     /** 订阅刷新是否必须携带可用的节点 DNS。手填已经满足要求时，不强制来源额外下发。 */
-    fun requiresNodeDnsAdoption(): Boolean = type == GroupType.SUBSCRIPTION &&
+    fun requiresNodeDnsAdoption(): Boolean = type == GroupType.SUBSCRIPTION && dohEnabled && dohOverride == null &&
         subscription?.autoAdoptNodeDns == true && manualNodeDns() == null
 
     override fun initializeDefaultValues() {
@@ -73,7 +78,7 @@ data class ProxyGroup(
             output.writeInt(type)
             subscriptionDescriptor.serializeForShare(output)
         } else {
-            output.writeInt(3)
+            output.writeInt(4)
             output.writeLong(id)
             output.writeLong(userOrder)
             output.writeBoolean(ungrouped)
@@ -92,6 +97,10 @@ data class ProxyGroup(
             output.writeString(outboundDns)
             output.writeString(hostsOverride)
             output.writeBoolean(applyHosts)
+            output.writeString(directDnsOverride)
+            output.writeString(dohOverride)
+            output.writeBoolean(dohEnabled)
+            output.writeBoolean(rewriteHosts)
         }
     }
 
@@ -99,6 +108,10 @@ data class ProxyGroup(
         outboundDns = null
         hostsOverride = null
         applyHosts = true
+        directDnsOverride = null
+        dohOverride = null
+        dohEnabled = true
+        rewriteHosts = false
         if (export) {
             val version = input.readInt()
             require(version == 0) { "Unsupported exported ProxyGroup version: $version" }
@@ -111,7 +124,7 @@ data class ProxyGroup(
             subscription.deserializeFromShare(input)
         } else {
             val version = input.readInt()
-            require(version in 0..3) { "Unsupported ProxyGroup serialization version: $version" }
+            require(version in 0..4) { "Unsupported ProxyGroup serialization version: $version" }
 
             id = input.readLong()
             userOrder = input.readLong()
@@ -142,10 +155,19 @@ data class ProxyGroup(
                 hostsOverride = input.readString()
                 applyHosts = input.readBoolean()
             }
+            if (version >= 4) {
+                directDnsOverride = input.readString()
+                dohOverride = input.readString()
+                dohEnabled = input.readBoolean()
+                rewriteHosts = input.readBoolean()
+            }
         }
     }
 
     fun displayName(): String {
+        if (type == GroupType.SUBSCRIPTION) {
+            return io.nekohasekai.sagernet.group.SubscriptionNames.displayName(name)
+        }
         return name.takeIf { !it.isNullOrBlank() } ?: app.getString(R.string.group_default)
     }
 

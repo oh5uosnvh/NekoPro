@@ -164,6 +164,7 @@ object Key {
     const val SUBSCRIPTION_AUTO_UPDATE = "subscriptionAutoUpdate"
     const val SUBSCRIPTION_AUTO_UPDATE_DELAY = "subscriptionAutoUpdateDelay"
     const val SUBSCRIPTION_NODE_DNS = "subscriptionNodeDns"
+    const val GROUP_DIRECT_DNS = "groupDirectDns"
     const val SUBSCRIPTION_AUTO_ADOPT_NODE_DNS = "subscriptionAutoAdoptNodeDns"
 
     //

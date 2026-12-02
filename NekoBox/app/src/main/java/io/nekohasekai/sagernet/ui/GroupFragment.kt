@@ -451,6 +451,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             groupStatus.text = ""
 
             editButton.setOnClickListener {
+                if (group.id in GroupUpdater.updating) return@setOnClickListener
                 startActivity(Intent(it.context, GroupSettingsActivity::class.java).apply {
                     putExtra(GroupSettingsActivity.EXTRA_GROUP_ID, group.id)
                 })
@@ -490,7 +491,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
 
                 updateButton.isInvisible = true
-                editButton.isGone = true
             } else {
                 (groupName.parent as LinearLayout).apply {
                     setPadding(paddingLeft, dp2px(15), paddingRight, paddingBottom)
@@ -500,6 +500,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 updateButton.isInvisible = !isSubscription
                 editButton.isGone = proxyGroup.ungrouped
             }
+            editButton.isEnabled = proxyGroup.id !in GroupUpdater.updating
+            editButton.alpha = if (editButton.isEnabled) 1f else 0.5f
 
             val subscription = proxyGroup.subscription
             val details = subscription?.takeIf { isSubscription }?.let {

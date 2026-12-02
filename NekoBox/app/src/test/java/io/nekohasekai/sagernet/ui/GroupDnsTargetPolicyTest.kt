@@ -6,20 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsTargetPolicyTest {
-    @Test fun emptyCurrentBasicGroupIsDirectlyEditableRatherThanPickingAnotherSubscription() {
-        val basic = ProxyGroup(id = 1)
-        val subscription = ProxyGroup(id = 2, type = GroupType.SUBSCRIPTION)
-        assertSame(basic, GroupDnsTargetPolicy.current(listOf(subscription, basic), 1))
-        assertSame(subscription, GroupDnsTargetPolicy.current(listOf(basic, subscription), 2))
-    }
-    @Test fun onlyMissingOrUnsupportedCurrentGroupFallsBackToEligiblePicker() {
-        val basic = ProxyGroup(id = 1)
-        val subscription = ProxyGroup(id = 2, type = GroupType.SUBSCRIPTION)
-        val unsupported = ProxyGroup(id = 3, type = -999)
-        val groups = listOf(basic, unsupported, subscription)
-        assertNull(GroupDnsTargetPolicy.current(groups, 3))
-        assertNull(GroupDnsTargetPolicy.current(groups, 88))
-        assertEquals(listOf(basic, subscription), GroupDnsTargetPolicy.candidates(groups))
+    @Test fun shortcutTargetsConfiguredBasicAndSubscriptionGroupsInDisplayOrder() {
+        val empty = GroupDnsTargetPolicy.Target(ProxyGroup(id = 1), " \n", "hosts: { }\n")
+        val hosts = GroupDnsTargetPolicy.Target(ProxyGroup(id = 2), "", "node.example: 192.0.2.1")
+        val doh = GroupDnsTargetPolicy.Target(
+            ProxyGroup(id = 3, type = GroupType.SUBSCRIPTION, dohEnabled = false),
+            "https://dns.example/dns-query", "",
+        )
+        val unsupported = GroupDnsTargetPolicy.Target(ProxyGroup(id = 4, type = -999), doh.doh, hosts.hosts)
+        assertFalse(GroupDnsTargetPolicy.hasContent(empty))
+        assertFalse(GroupDnsTargetPolicy.hasContent(unsupported))
+        assertTrue(GroupDnsTargetPolicy.hasContent(hosts))
+        assertTrue(GroupDnsTargetPolicy.hasContent(doh))
+        assertEquals(listOf(hosts, doh), GroupDnsTargetPolicy.candidates(listOf(empty, hosts, unsupported, doh)))
         assertTrue(GroupDnsTargetPolicy.candidates(emptyList()).isEmpty())
     }
 }
