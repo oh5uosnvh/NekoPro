@@ -48,18 +48,10 @@ internal class ConfigEditHistory {
 }
 
 internal object ConfigEditorSearch {
-    fun match(text: CharSequence, query: String, from: Int, backwards: Boolean): Int {
+    fun match(text: String, query: String, from: Int, backwards: Boolean): Int {
         if (query.isEmpty()) return -1
-        val last = text.length - query.length
-        if (last < 0) return -1
-        if (backwards) {
-            for (index in minOf(from, last) downTo 0) if (matchesAt(text, query, index)) return index
-            for (index in last downTo (from + 1).coerceAtLeast(0)) if (matchesAt(text, query, index)) return index
-        } else {
-            for (index in from.coerceAtLeast(0)..last) if (matchesAt(text, query, index)) return index
-            for (index in 0..minOf(from - 1, last)) if (matchesAt(text, query, index)) return index
-        }
-        return -1
+        return if (backwards) text.lastIndexOf(query, from).takeIf { it >= 0 } ?: text.lastIndexOf(query)
+        else text.indexOf(query, from).takeIf { it >= 0 } ?: text.indexOf(query)
     }
 
     fun matchesAt(text: CharSequence, query: String, start: Int): Boolean =

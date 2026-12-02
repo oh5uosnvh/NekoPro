@@ -234,11 +234,12 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val editor = binding.editor
         val indexer = editor.text.indexer
         val left = indexer.getCharPosition(start)
-        if (start == end) editor.setSelection(left.line, left.column)
+        if (start == end) editor.setSelection(left.line, left.column, false)
         else {
             val right = indexer.getCharPosition(end)
-            editor.setSelectionRegion(left.line, left.column, right.line, right.column)
+            editor.setSelectionRegion(left.line, left.column, right.line, right.column, false)
         }
+        editor.ensurePositionVisible(left.line, left.column, true)
     }
 
     private fun setupSearchPanel() {

@@ -301,7 +301,7 @@ class SubscriptionConfigPerformanceTest {
 
     private fun fixture(format: Format, lines: Int): String {
         // Rules copied from subscriptions occasionally arrive as one flow array or URI list row.
-        val domains = List(1200) { "cdn-$it.assets.example" }
+        val domains = List(1300) { "cdn-$it.assets.example" }
         return buildString {
             when (format) {
                 Format.YAML -> {
