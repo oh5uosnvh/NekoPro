@@ -22,7 +22,7 @@ if (( status != 0 )); then exit "$status"; fi
 for format in YAML JSON PLAIN; do
     for lines in 30000 70000; do
         for metric in open scroll type find_tail replace_all undo; do
-            if ! rg -q "^$format/$lines \([0-9]+ bytes\) measured $metric " "$log"; then
+            if ! grep -Eq "^$format/$lines \([0-9]+ bytes\) measured $metric " "$log"; then
                 printf 'Missing editor metric: %s/%s %s\n' "$format" "$lines" "$metric" >&2
                 exit 1
             fi
