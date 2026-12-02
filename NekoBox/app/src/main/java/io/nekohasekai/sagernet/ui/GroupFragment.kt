@@ -25,13 +25,12 @@ import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.FlMenu
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.QRCodeDialog
-import io.nekohasekai.sagernet.widget.UndoSnackbarManager
+import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.ipinfo.NodeShareExport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,7 +42,65 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     lateinit var groupListView: RecyclerView
     lateinit var layoutManager: LinearLayoutManager
     lateinit var groupAdapter: GroupAdapter
-    lateinit var undoManager: UndoSnackbarManager<ProxyGroup>
+    private lateinit var undoManager: DurableUndoSnackbar
+
+    private var preparedGroupId = 0L
+    private var preparedGroups: List<ProxyGroup>? = null
+    private var jump: GroupJumpController? = null
+    private var highlightCard: com.google.android.material.card.MaterialCardView? = null
+    private var highlightColor: android.content.res.ColorStateList? = null
+    private val clearHighlightTask = Runnable { clearJumpHighlight() }
+
+    internal suspend fun prepareGroupJump(id: Long): Boolean {
+        val groups = withContext(Dispatchers.IO) { loadVisibleGroups(id) }
+        if (groups.none { it.id == id }) return false
+        preparedGroupId = id
+        preparedGroups = groups
+        return true
+    }
+
+    private fun loadVisibleGroups(targetId: Long = 0L): List<ProxyGroup> {
+        val groups = SagerDatabase.groupDao.allGroups()
+        return if (groups.size <= 1) groups else groups.filter {
+            !it.ungrouped || it.id == targetId || SagerDatabase.proxyDao.countByGroup(it.id) != 0L
+        }
+    }
+
+    private fun clearJumpHighlight() {
+        if (::groupListView.isInitialized) groupListView.removeCallbacks(clearHighlightTask)
+        highlightColor?.let { highlightCard?.setCardBackgroundColor(it) }
+        highlightCard = null
+        highlightColor = null
+    }
+
+    private fun highlightGroup(id: Long) {
+        val holder = groupListView.findViewHolderForItemId(id) as? GroupHolder ?: return
+        if (holder.itemId != id || holder.proxyGroup.id != id) return
+        val card = holder.itemView as? com.google.android.material.card.MaterialCardView ?: return
+        clearJumpHighlight()
+        highlightCard = card
+        highlightColor = card.cardBackgroundColor
+        val foreground = com.google.android.material.color.MaterialColors.getColor(
+            card, com.google.android.material.R.attr.colorOnSurface,
+        )
+        card.setCardBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(
+            card.cardBackgroundColor.defaultColor, foreground, .12f,
+        ))
+        groupListView.postDelayed(clearHighlightTask, 220L)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        jump?.onReady()
+    }
+
+    override fun onDestroyView() {
+        jump?.close()
+        jump = null
+        if (::undoManager.isInitialized) undoManager.dismiss()
+        if (::groupAdapter.isInitialized) GroupManager.removeListener(groupAdapter)
+        super.onDestroyView()
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -60,8 +117,17 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         groupAdapter = GroupAdapter()
         GroupManager.addListener(groupAdapter)
         groupListView.adapter = groupAdapter
+        jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
+            { isResumed && !isHidden && view.translationX == 0f }, ::highlightGroup, ::clearJumpHighlight)
+        if (preparedGroupId > 0L) {
+            jump?.prepare(preparedGroupId)
+            jump?.start()
+        }
+        preparedGroups = null
+        preparedGroupId = 0L
 
-        undoManager = UndoSnackbarManager(activity, groupAdapter)
+        undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
+        undoManager.restore(DeleteUndoScope.GROUPS)
 
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
@@ -92,9 +158,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
 
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
-                val index = viewHolder.bindingAdapterPosition
-                groupAdapter.remove(index)
-                undoManager.remove(index to (viewHolder as GroupHolder).proxyGroup)
+                val group = (viewHolder as GroupHolder).proxyGroup
+                removeFromGroup(group.id, deleteGroup = true)
             }
 
             override fun onMove(
@@ -202,21 +267,39 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         snackbar(getString(message)).show()
     }
 
-    inner class GroupAdapter : RecyclerView.Adapter<GroupHolder>(),
-        GroupManager.Listener,
-        UndoSnackbarManager.Interface<ProxyGroup> {
+    private fun removeFromGroup(groupId: Long, deleteGroup: Boolean) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val batch = if (deleteGroup) GroupManager.deleteGroupUndoable(groupId)
+                    else GroupManager.clearGroupUndoable(groupId)
+                if (batch != null) undoManager.show(batch)
+                else snackbar(getString(R.string.durable_delete_unavailable)).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logs.w(e)
+                snackbar(getString(R.string.durable_delete_unavailable)).show()
+            } finally {
+                groupAdapter.reload()
+            }
+        }
+    }
 
-        val groupList = ArrayList<ProxyGroup>()
+    inner class GroupAdapter : RecyclerView.Adapter<GroupHolder>(), GroupManager.Listener {
+
+        val groupList = ArrayList<ProxyGroup>().apply { preparedGroups?.let(::addAll) }
 
         suspend fun reload() {
-            val groups = SagerDatabase.groupDao.allGroups().toMutableList()
-            val ungrouped = groups.find { it.ungrouped }
-            if (groups.size > 1 && ungrouped != null && SagerDatabase.proxyDao.countByGroup(ungrouped.id) == 0L) {
-                groups.removeAll { it.ungrouped }
+            val groups = withContext(Dispatchers.IO) {
+                val all = SagerDatabase.groupDao.allGroups()
+                all.filterNot {
+                    it.ungrouped && all.size > 1 && SagerDatabase.proxyDao.countByGroup(it.id) == 0L
+                }
             }
-            groupList.clear()
-            groupList.addAll(groups)
-            groupListView.post {
+            onMainDispatcher {
+                if (view == null || groupListView.adapter !== this) return@onMainDispatcher
+                groupList.clear()
+                groupList.addAll(groups)
                 notifyDataSetChanged()
             }
         }
@@ -224,8 +307,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         init {
             setHasStableIds(true)
 
-            runOnDefaultDispatcher {
-                reload()
+            if (preparedGroups == null) {
+                viewLifecycleOwner.lifecycleScope.launch { reload() }
             }
         }
 
@@ -234,7 +317,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         override fun onBindViewHolder(holder: GroupHolder, position: Int) {
+            if (holder.itemView === highlightCard) clearJumpHighlight()
             holder.bind(groupList[position])
+        }
+
+        override fun onViewRecycled(holder: GroupHolder) {
+            if (holder.itemView === highlightCard) clearJumpHighlight()
+            super.onViewRecycled(holder)
         }
 
         override fun getItemCount(): Int {
@@ -272,61 +361,16 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             updated.clear()
         }
 
-        fun remove(index: Int) {
-            groupList.removeAt(index)
-            notifyItemRemoved(index)
-        }
-
-        override fun undo(actions: List<Pair<Int, ProxyGroup>>) {
-            for ((index, item) in actions) {
-                groupList.add(index, item)
-                notifyItemInserted(index)
-            }
-        }
-
-        override fun commit(actions: List<Pair<Int, ProxyGroup>>) {
-            val groups = actions.map { it.second }
-            runOnDefaultDispatcher {
-                GroupManager.deleteGroup(groups)
-                reload()
-            }
-        }
-
         override suspend fun groupAdd(group: ProxyGroup) {
-            groupList.add(group)
-            delay(300L)
-
-            onMainDispatcher {
-                if (!isAdded) return@onMainDispatcher
-                undoManager.flush()
-                notifyItemInserted(groupList.size - 1)
-
-                if (group.type == GroupType.SUBSCRIPTION) {
-                    GroupUpdater.startUpdate(group, true)
-                }
+            reload()
+            if (group.type == GroupType.SUBSCRIPTION) {
+                GroupUpdater.startUpdate(group, true)
             }
         }
 
-        override suspend fun groupRemoved(groupId: Long) {
-            val index = groupList.indexOfFirst { it.id == groupId }
-            if (index == -1) return
-            val totalGroups = withContext(Dispatchers.IO) { SagerDatabase.groupDao.allGroups().size }
-            onMainDispatcher {
-                if (!isAdded) return@onMainDispatcher
-                undoManager.flush()
-                if (totalGroups <= 2) {
-                    runOnDefaultDispatcher {
-                        reload()
-                    }
-                } else {
-                    val latestIdx = groupList.indexOfFirst { it.id == groupId }
-                    if (latestIdx != -1) {
-                        groupList.removeAt(latestIdx)
-                        notifyItemRemoved(latestIdx)
-                    }
-                }
-            }
-        }
+        override suspend fun groupRestored(group: ProxyGroup) = reload()
+
+        override suspend fun groupRemoved(groupId: Long) = reload()
 
         override suspend fun groupUpdated(group: ProxyGroup) {
             val index = groupList.indexOfFirst { it.id == group.id }
@@ -336,7 +380,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
             groupList[index] = group
             onMainDispatcher {
-                undoManager.flush()
 
                 notifyItemChanged(index)
             }
@@ -353,17 +396,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
         }
 
-    }
-
-    override fun onDestroy() {
-        if (::groupAdapter.isInitialized) {
-            GroupManager.removeListener(groupAdapter)
-        }
-
-        super.onDestroy()
-
-        if (!::undoManager.isInitialized) return
-        undoManager.flush()
     }
 
     inner class GroupHolder(binding: LayoutGroupItemBinding) :
@@ -422,9 +454,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                         .setMessage(R.string.clear_profiles_message)
                         .setPositiveButton(R.string.yes) { _, _ ->
-                            runOnDefaultDispatcher {
-                                GroupManager.clearGroup(menuGroup.id)
-                            }
+                            removeFromGroup(menuGroup.id, deleteGroup = false)
                         }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()

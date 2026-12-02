@@ -35,6 +35,13 @@ class Pre26PreferenceAppearanceTest {
         }
     }
 
+    @Test fun customRootCaUsesTheNeighboringRowsIconColumn() {
+        val certificate = xml("xml/global_preferences.xml").elements("Preference")
+            .single { it.getAttributeNS(app, "key") == "customRootCa" }
+        assertEquals("@bool/config_materialPreferenceIconSpaceReserved",
+            certificate.getAttributeNS(app, "iconSpaceReserved"))
+    }
+
     @Test fun rowSelectorShowsKeyboardFocusWithoutPressedState() {
         val items = xml("drawable/pre26_preference_focus.xml").elements("item")
         assertEquals(2, items.size)
@@ -114,8 +121,10 @@ class Pre26PreferenceAppearanceTest {
         val flMenu = source("$packageDir/widget/FlMenu")
         val appearance = source("$packageDir/widget/MenuAppearance")
         val picker = source("$packageDir/ui/TopBarController")
-        assertTrue(preference.contains("ChoiceMenuPopup(target,"))
+        assertTrue(preference.contains("findViewById<TextView>(android.R.id.title)"))
+        assertTrue(preference.contains("ChoiceMenuPopup(target, title,"))
         assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
+        assertTrue(choice.contains("showAsDropDown(anchor, horizontalOffset("))
         assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
         assertTrue(flMenu.contains("SelectedMenuBackground.fromSurface(context, stateSurface,"))
         assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.pre26_card_surface)"))

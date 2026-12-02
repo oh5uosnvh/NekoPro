@@ -611,4 +611,23 @@
     <string name="subscription_config_meta_cached">本地缓存 · %1$s · UA: %2$s · %3$s</string>
     <string name="subscription_config_meta_uncached">本地尚无缓存，正在拉取远程订阅配置…</string>
     <string name="subscription_config_applied_toast">已保存配置并同步 %1$d 个节点</string>
+    <string name="group_config_title">分组配置</string>
+    <string name="subscription_config_find_replace">查找和替换</string>
+    <string name="subscription_config_find">查找</string>
+    <string name="subscription_config_previous_match">上一个匹配项</string>
+    <string name="subscription_config_next_match">下一个匹配项</string>
+    <string name="subscription_config_close_search">关闭搜索</string>
+    <string name="subscription_config_replacement">替换为</string>
+    <string name="subscription_config_replace">替换</string>
+    <string name="subscription_config_replace_all">全部替换</string>
+    <string name="subscription_config_no_matches">未找到匹配项</string>
+    <string name="subscription_config_too_large">配置超出 8 MiB 限制。</string>
+    <string name="subscription_config_word_wrap">自动换行</string>
+    <string name="subscription_config_insert_indent">插入缩进</string>
+    <string name="subscription_config_undo">撤销</string>
+    <string name="subscription_config_redo">重做</string>
+    <string name="subscription_config_save_failed">无法保存配置。请检查文档语法和节点条目。如果分组配置已变更，请重新打开编辑器。</string>
+    <string name="subscription_config_source_saved">已保存分组配置</string>
+    <string name="subscription_config_source_missing">该分组尚未保存原始配置</string>
+    <string name="subscription_config_remote_draft">远程配置预览 · 保存后应用到分组</string>
 </resources>

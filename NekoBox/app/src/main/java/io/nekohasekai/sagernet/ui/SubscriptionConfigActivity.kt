@@ -1,12 +1,24 @@
 package io.nekohasekai.sagernet.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.DialogInterface
+import android.content.Intent
 import android.os.Bundle
+import android.os.Build
+import android.text.Editable
+import android.text.InputType
+import android.text.Layout
+import android.text.TextWatcher
 import android.text.format.Formatter
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.ViewGroup.MarginLayoutParams
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -16,10 +28,10 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
-import com.blacksquircle.ui.editorkit.insert
 import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.button.MaterialButton
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -32,9 +44,9 @@ import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
-import io.nekohasekai.sagernet.ktx.Logs
+import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
+import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
-import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,9 +71,18 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private lateinit var binding: LayoutSubscriptionConfigBinding
     private var groupId: Long = 0L
     private var focusDnsOnLoad: Boolean = false
-    private var hasUnsavedEdits: Boolean = false
+    private var savedText = ""
+    private var snapshotAtMs = 0L
+    private val hasUnsavedEdits: Boolean get() = !savedText.contentEquals(binding.editor.text ?: "")
     private var isSuppressingDirtyTracking: Boolean = false
     private var isBusy: Boolean = false
+    private var canFetch = false
+    private var ready = false
+    private var basicGroup = false
+    private var wordWrap = false
+    private val history = ConfigEditHistory()
+    private lateinit var findInput: EditText
+    private lateinit var replacementInput: EditText
 
     class UnsavedChangesDialogFragment : AlertDialogFragment<Empty, Empty>() {
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
@@ -89,6 +110,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         binding = LayoutSubscriptionConfigBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        wordWrap = savedInstanceState?.getBoolean("word_wrap") ?: false
 
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
@@ -99,33 +122,41 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         setupEditorAndKeyboard()
         setupQuickActions()
+        setupSearchPanel()
+        updateActions()
         loadInitialSubscriptionConfig()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("word_wrap", wordWrap)
+        super.onSaveInstanceState(outState)
     }
 
     private fun setupEditorAndKeyboard() {
         binding.editor.apply {
-            setHorizontallyScrolling(true)
-            addTextChangedListener {
-                if (!isSuppressingDirtyTracking) {
-                    hasUnsavedEdits = true
+            if (Build.VERSION.SDK_INT >= 23) breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+            setHorizontallyScrolling(!wordWrap)
+            addTextChangedListener(object : TextWatcher {
+                private var removed = ""
+                override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
+                    if (!isSuppressingDirtyTracking) removed = s.subSequence(start, start + count).toString()
                 }
-            }
+                override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
+                    if (!isSuppressingDirtyTracking) {
+                        history.record(ConfigEditHistory.Change(start, removed, s.subSequence(start, start + count).toString()))
+                        invalidateOptionsMenu()
+                    }
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
         }
 
-        binding.actionTab.setOnClickListener {
-            runCatching { binding.editor.insert("  ") }.onFailure { Logs.w(it) }
-        }
-        binding.actionUndo.setOnClickListener {
-            runCatching { binding.editor.undo() }.onFailure { Logs.w(it) }
-        }
-        binding.actionRedo.setOnClickListener {
-            runCatching { binding.editor.redo() }.onFailure { Logs.w(it) }
-        }
+        binding.actionTab.setOnClickListener { insert("  ") }
+        binding.actionUndo.setOnClickListener { replay(undo = true) }
+        binding.actionRedo.setOnClickListener { replay(undo = false) }
 
         val extendedKeyboard = findViewById<ExtendedKeyboard>(R.id.extended_keyboard)
-        extendedKeyboard.setKeyListener { symbol ->
-            runCatching { binding.editor.insert(symbol) }.onFailure { Logs.w(it) }
-        }
+        extendedKeyboard.setKeyListener { symbol -> insert(symbol) }
         extendedKeyboard.setHasFixedSize(true)
         extendedKeyboard.submitList(listOf(":", "-", "#", "/", ".", "_", "\"", "[", "]", "{", "}"))
         extendedKeyboard.setBackgroundColor(getColour(R.color.surge_canvas))
@@ -159,11 +190,156 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
-    private fun setEditorTextCleanly(content: String) {
+    private fun insert(value: String) {
+        if (isBusy || !ready) return
+        val editor = binding.editor
+        val start = minOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(0)
+        val end = maxOf(editor.selectionStart, editor.selectionEnd).coerceAtLeast(start)
+        editor.text?.replace(start, end, value)
+        editor.setSelection(start + value.length)
+    }
+
+    private fun replay(undo: Boolean) {
+        if (isBusy || !ready) return
+        val change = (if (undo) history.undo() else history.redo()) ?: return
         isSuppressingDirtyTracking = true
         try {
-            binding.editor.setTextContent(content)
-            hasUnsavedEdits = false
+            binding.editor.text?.replace(change.start, change.start + change.before.length, change.after)
+            binding.editor.setSelection(change.start + change.after.length)
+        } finally {
+            isSuppressingDirtyTracking = false
+        }
+        invalidateOptionsMenu()
+    }
+
+    private fun setupSearchPanel() {
+        fun field(label: Int) = EditText(this).apply {
+            setHint(label)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_SEARCH
+            if (Build.VERSION.SDK_INT >= 26) importantForAutofill = EditText.IMPORTANT_FOR_AUTOFILL_NO
+            setSingleLine()
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        }
+        fun button(label: Int, glyph: String? = null, action: () -> Unit) =
+            MaterialButton(this, null, R.attr.borderlessButtonStyle).apply {
+                text = glyph ?: getString(label)
+                contentDescription = getString(label)
+                minimumWidth = dp2px(40)
+                minWidth = dp2px(40)
+                setPadding(dp2px(4), 0, dp2px(4), 0)
+                isAllCaps = false
+                setOnClickListener { action() }
+            }
+        findInput = field(R.string.subscription_config_find)
+        replacementInput = field(R.string.subscription_config_replacement)
+        val panel = binding.searchPanel
+        panel.addView(LinearLayout(this).apply {
+            addView(findInput)
+            addView(button(R.string.subscription_config_previous_match, "↑") { find(backwards = true) })
+            addView(button(R.string.subscription_config_next_match, "↓") { find() })
+            addView(button(R.string.subscription_config_close_search, "×") { showSearchPanel(false) })
+        })
+        panel.addView(LinearLayout(this).apply {
+            addView(replacementInput)
+            addView(button(R.string.subscription_config_replace) { replace(all = false) })
+            addView(button(R.string.subscription_config_replace_all) { replace(all = true) })
+        })
+        findInput.addTextChangedListener { findInput.error = null }
+        findInput.setOnEditorActionListener { _, action, _ ->
+            if (action != EditorInfo.IME_ACTION_SEARCH) return@setOnEditorActionListener false
+            find()
+            true
+        }
+    }
+
+    private fun showSearchPanel(show: Boolean) {
+        if (show && (!ready || isBusy)) return
+        binding.searchPanel.isVisible = show
+        val keyboard = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (show) {
+            findInput.requestFocus()
+            keyboard.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+        } else {
+            keyboard.hideSoftInputFromWindow(binding.searchPanel.windowToken, 0)
+            binding.editor.requestFocus()
+        }
+    }
+
+    private fun find(backwards: Boolean = false, from: Int? = null) {
+        if (!ready || isBusy) return
+        val editor = binding.editor
+        val text = editor.text ?: return
+        val query = findInput.text.toString()
+        if (query.isEmpty()) return
+        val start = from ?: if (backwards) minOf(editor.selectionStart, editor.selectionEnd) - 1
+            else maxOf(editor.selectionStart, editor.selectionEnd)
+        val match = ConfigEditorSearch.match(text, query, start, backwards)
+        if (match < 0) {
+            findInput.error = getString(R.string.subscription_config_no_matches)
+        } else {
+            findInput.error = null
+            editor.requestFocus()
+            editor.setSelection(match, match + query.length)
+            editor.bringPointIntoView(match)
+        }
+    }
+
+    private fun replace(all: Boolean) {
+        if (!ready || isBusy) return
+        val editor = binding.editor
+        val text = editor.text ?: return
+        val query = findInput.text.toString()
+        if (query.isEmpty()) return
+        val replacement = replacementInput.text.toString()
+        val limit = SubscriptionConfigFileStore.MAX_CONFIG_BYTES
+        if (all) {
+            val updated = try {
+                ConfigEditorSearch.replaceAll(text.toString(), query, replacement, limit)
+            } catch (_: IllegalArgumentException) {
+                replacementInput.error = getString(R.string.subscription_config_too_large)
+                return
+            }
+            if (updated == null) {
+                findInput.error = getString(R.string.subscription_config_no_matches)
+            } else if (!updated.contentEquals(text)) {
+                text.replace(0, text.length, updated)
+            }
+            return
+        }
+        val start = minOf(editor.selectionStart, editor.selectionEnd)
+        val end = maxOf(editor.selectionStart, editor.selectionEnd)
+        val match = if (end - start == query.length && ConfigEditorSearch.matchesAt(text, query, start)) start
+            else ConfigEditorSearch.match(text, query, end, backwards = false)
+        if (match < 0) {
+            findInput.error = getString(R.string.subscription_config_no_matches)
+        } else if (text.length.toLong() - query.length + replacement.length > limit) {
+            replacementInput.error = getString(R.string.subscription_config_too_large)
+        } else {
+            text.replace(match, match + query.length, replacement)
+            find(from = match + replacement.length)
+        }
+    }
+
+    private fun updateActions() {
+        binding.editor.isEnabled = ready && !isBusy
+        binding.configLoadingProgress.isVisible = isBusy
+        val editable = ready && !isBusy
+        binding.actionTab.isEnabled = editable
+        binding.actionUndo.isEnabled = editable
+        binding.actionRedo.isEnabled = editable
+        binding.btnJumpDns.isEnabled = editable
+        binding.btnExtractDns.isEnabled = editable
+        binding.btnPreviewDnsSnippet.isEnabled = editable
+        invalidateOptionsMenu()
+    }
+
+    private fun setOriginalText(content: String) {
+        isSuppressingDirtyTracking = true
+        try {
+            binding.editor.setText(content)
+            savedText = content
+            history.clear()
         } finally {
             isSuppressingDirtyTracking = false
         }
@@ -176,9 +352,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
             val formattedTime = Util.timeStamp2Text(stored.updatedAtMs)
             val uaLabel = stored.userAgent.ifBlank { "auto" }
             getString(R.string.subscription_config_meta_cached, formattedSize, uaLabel, formattedTime)
-        } else {
+        } else if (canFetch) {
             getString(R.string.subscription_config_meta_uncached)
-        }
+        } else getString(R.string.subscription_config_source_missing)
     }
 
     private fun loadInitialSubscriptionConfig() {
@@ -188,21 +364,26 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val file = SubscriptionConfigStore.read(groupId)
                 grp to file
             }
-            if (group == null || group.type != GroupType.SUBSCRIPTION) {
-                Toast.makeText(this@SubscriptionConfigActivity, R.string.group_not_subscription, Toast.LENGTH_SHORT).show()
+            if (group == null || group.type !in setOf(GroupType.BASIC, GroupType.SUBSCRIPTION)) {
                 finish()
                 return@launch
             }
+            basicGroup = group.type == GroupType.BASIC
+            if (basicGroup) supportActionBar?.setTitle(R.string.group_config_title)
+            canFetch = !group.subscription?.link.isNullOrBlank()
+            snapshotAtMs = cached?.updatedAtMs ?: 0L
             updateMetaBanner(group, cached)
             if (cached != null) {
-                setEditorTextCleanly(cached.content)
+                ready = true
+                setOriginalText(cached.content)
                 if (focusDnsOnLoad) {
                     binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
                 }
-            } else {
+            } else if (canFetch) {
                 // Automatically download the raw configuration on first open if not yet cached on disk.
                 fetchRemoteSubscriptionConfig(preferredUserAgents = null)
             }
+            updateActions()
         }
     }
 
@@ -295,47 +476,39 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun fetchRemoteSubscriptionConfig(preferredUserAgents: List<String>?) {
-        if (isBusy) return
+        if (isBusy || !canFetch) return
+        isBusy = true
+        updateActions()
         lifecycleScope.launch {
-            val group = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId) }
-            val link = group?.subscription?.link.orEmpty()
-            if (group == null || link.isBlank()) {
-                Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            isBusy = true
-            binding.configLoadingProgress.isVisible = true
-            val customUa = group.subscription?.customUserAgent?.trim()?.takeIf { it.isNotEmpty() }
             val forceProxy = DataStore.serviceState.connected
             try {
-                val stored = withContext(Dispatchers.IO) {
-                    val (body, winningUa) = RawUpdater.fetchSubscriptionConfigText(
-                        link = link,
+                val body = withContext(Dispatchers.IO) {
+                    val subscription = checkNotNull(SagerDatabase.groupDao.getById(groupId)?.subscription)
+                    RawUpdater.fetchSubscriptionConfigText(
+                        link = subscription.link.orEmpty(),
                         userAgents = preferredUserAgents ?: RawUpdater.DNS_CANDIDATE_USER_AGENTS,
                         forceProxy = forceProxy,
-                        customUserAgent = if (preferredUserAgents == null) customUa else null,
-                    )
-                    SubscriptionConfigStore.save(groupId, body, winningUa)
-                    SubscriptionConfigStore.read(groupId)
+                        customUserAgent = subscription.customUserAgent.takeIf { preferredUserAgents == null },
+                    ).first
                 }
-                if (stored != null && !isFinishing && !isDestroyed) {
-                    updateMetaBanner(group, stored)
-                    setEditorTextCleanly(stored.content)
+                if (!isFinishing && !isDestroyed) {
+                    ready = true
+                    binding.subscriptionConfigMeta.setText(R.string.subscription_config_remote_draft)
+                    binding.editor.text?.let { it.replace(0, it.length, body) }
                     if (focusDnsOnLoad) {
                         binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Logs.w(e)
+            } catch (_: Exception) {
                 if (!isFinishing && !isDestroyed) {
                     Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_candidates_failed, Toast.LENGTH_LONG).show()
                 }
             } finally {
                 isBusy = false
                 if (!isFinishing && !isDestroyed) {
-                    binding.configLoadingProgress.isVisible = false
+                    updateActions()
                 }
             }
         }
@@ -382,46 +555,46 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     fun saveAndApplyEditedConfig() {
-        if (isBusy) return
+        if (isBusy || !ready || !hasUnsavedEdits) return
         val editedText = binding.editor.text?.toString().orEmpty()
         if (editedText.isBlank()) {
             Toast.makeText(this, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
             return
         }
         isBusy = true
-        binding.configLoadingProgress.isVisible = true
+        updateActions()
         lifecycleScope.launch {
             try {
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
                         ?: error("Subscription group no longer exists")
-                    RawUpdater.applyEditedSubscriptionConfig(group, editedText, byUser = true)
+                    RawUpdater.applyEditedSubscriptionConfig(group, editedText, expectedSnapshotAtMs = snapshotAtMs)
                 }
-                hasUnsavedEdits = false
-                if (DataStore.serviceState.connected) {
+                savedText = editedText
+                if (committedCount > 0 && DataStore.serviceState.connected) {
                     SagerNet.reloadService()
                 }
                 Toast.makeText(
                     this@SubscriptionConfigActivity,
-                    getString(R.string.subscription_config_applied_toast, committedCount),
+                    if (committedCount == 0) getString(R.string.subscription_config_source_saved)
+                    else getString(R.string.subscription_config_applied_toast, committedCount),
                     Toast.LENGTH_SHORT,
                 ).show()
                 finish()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Logs.w(e)
+            } catch (_: Exception) {
                 if (!isFinishing && !isDestroyed) {
                     MaterialAlertDialogBuilder(this@SubscriptionConfigActivity)
                         .setTitle(R.string.error_title)
-                        .setMessage(e.readableMessage)
+                        .setMessage(R.string.subscription_config_save_failed)
                         .setPositiveButton(android.R.string.ok, null)
                         .show()
                 }
             } finally {
                 isBusy = false
                 if (!isFinishing && !isDestroyed) {
-                    binding.configLoadingProgress.isVisible = false
+                    updateActions()
                 }
             }
         }
@@ -432,8 +605,31 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return true
     }
 
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        menu.findItem(R.id.action_fetch_remote_config)?.apply { isVisible = canFetch; isEnabled = !isBusy }
+        menu.findItem(R.id.action_switch_fetch_ua)?.apply { isVisible = canFetch; isEnabled = !isBusy }
+        menu.findItem(R.id.action_apply)?.apply {
+            isEnabled = ready && !isBusy && hasUnsavedEdits
+            if (basicGroup) setTitle(R.string.save)
+        }
+        menu.findItem(R.id.action_config_search)?.isEnabled = ready && !isBusy
+        menu.findItem(R.id.action_config_wrap)?.isChecked = wordWrap
+        return super.onPrepareOptionsMenu(menu)
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.action_config_search -> {
+                showSearchPanel(!binding.searchPanel.isVisible)
+                return true
+            }
+            R.id.action_config_wrap -> {
+                wordWrap = !wordWrap
+                item.isChecked = wordWrap
+                binding.editor.setHorizontallyScrolling(!wordWrap)
+                if (wordWrap) binding.editor.scrollTo(0, binding.editor.scrollY)
+                return true
+            }
             R.id.action_fetch_remote_config -> {
                 confirmFetchRemoteSubscriptionConfig(preferredUserAgents = null)
                 return true
@@ -450,9 +646,21 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (event.isCtrlPressed) when (keyCode) {
+            KeyEvent.KEYCODE_F -> { showSearchPanel(true); return true }
+            KeyEvent.KEYCODE_Z -> { replay(undo = !event.isShiftPressed); return true }
+            KeyEvent.KEYCODE_Y -> { replay(undo = false); return true }
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (hasUnsavedEdits) {
+        if (isBusy) return
+        if (binding.searchPanel.isVisible) {
+            showSearchPanel(false)
+        } else if (hasUnsavedEdits) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else {
             super.onBackPressed()
@@ -460,16 +668,17 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     override fun onSupportNavigateUp(): Boolean {
-        if (hasUnsavedEdits) {
-            UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
-            return true
-        }
-        if (!super.onSupportNavigateUp()) finish()
+        onBackPressed()
         return true
     }
 
     companion object {
         const val EXTRA_GROUP_ID = "group_id"
         const val EXTRA_FOCUS_DNS = "focus_dns"
+
+        fun intent(context: Context, groupId: Long, focusDns: Boolean = false): Intent =
+            Intent(context, SubscriptionConfigActivity::class.java)
+                .putExtra(EXTRA_GROUP_ID, groupId)
+                .putExtra(EXTRA_FOCUS_DNS, focusDns)
     }
 }

@@ -123,28 +123,30 @@
         android:visibility="gone"
         app:indicatorColor="?colorPrimary" />
 
-    <FrameLayout
+    <LinearLayout
+        android:id="@+id/search_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone" />
+
+    <androidx.appcompat.widget.AppCompatEditText
+        android:id="@+id/editor"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <com.blacksquircle.ui.editorkit.widget.TextProcessor
-            android:id="@+id/editor"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@null"
-            android:completionThreshold="2"
-            android:importantForAutofill="no"
-            android:scrollbars="none" />
-
-        <com.blacksquircle.ui.editorkit.widget.TextScroller
-            android:id="@+id/scroller"
-            android:layout_width="30dp"
-            android:layout_height="match_parent"
-            android:layout_gravity="end"
-            app:thumbTint="?colorPrimary" />
-
-    </FrameLayout>
+        android:layout_weight="1"
+        android:background="@null"
+        android:gravity="top|start"
+        android:imeOptions="flagNoExtractUi|flagNoPersonalizedLearning"
+        android:importantForAutofill="no"
+        android:inputType="textMultiLine|textNoSuggestions"
+        android:padding="12dp"
+        android:saveEnabled="false"
+        android:scrollbars="horizontal|vertical"
+        android:textSize="14sp"
+        android:fontFamily="monospace" />
 
     <View
         android:layout_width="match_parent"
@@ -164,6 +166,7 @@
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:background="?selectableItemBackground"
+            android:contentDescription="@string/subscription_config_insert_indent"
             android:padding="9dp"
             android:src="@drawable/baseline_keyboard_tab_24"
             app:tint="@color/surge_text_primary" />
@@ -186,6 +189,7 @@
             android:background="?selectableItemBackground"
             android:padding="9dp"
             android:src="@drawable/baseline_undo_24"
+            android:contentDescription="@string/subscription_config_undo"
             app:tint="@color/surge_text_primary" />
 
         <ImageView
@@ -195,6 +199,7 @@
             android:background="?selectableItemBackground"
             android:padding="9dp"
             android:src="@drawable/baseline_redo_24"
+            android:contentDescription="@string/subscription_config_redo"
             app:tint="@color/surge_text_primary" />
 
     </LinearLayout>

@@ -8,6 +8,7 @@ object GroupManager {
 
     interface Listener {
         suspend fun groupAdd(group: ProxyGroup)
+        suspend fun groupRestored(group: ProxyGroup) = groupAdd(group)
         suspend fun groupUpdated(group: ProxyGroup)
 
         suspend fun groupRemoved(groupId: Long)
@@ -54,13 +55,10 @@ object GroupManager {
     }
 
     suspend fun clearGroup(groupId: Long) {
-        val selected = DataStore.selectedProxy
-        if (selected != 0L && SagerDatabase.proxyDao.getById(selected)?.groupId == groupId) {
-            DataStore.selectedProxy = 0L
-        }
-        SagerDatabase.proxyDao.deleteAll(groupId)
-        iterator { groupUpdated(groupId) }
+        clearGroupUndoable(groupId)
     }
+
+    suspend fun clearGroupUndoable(groupId: Long): DeleteUndoBatch? = DurableDeleteManager.removeNodes(groupId, null)
 
     fun rearrange(groupId: Long) {
         val entities = SagerDatabase.proxyDao.getByGroup(groupId)
@@ -101,30 +99,13 @@ object GroupManager {
     }
 
     suspend fun deleteGroup(groupId: Long) {
-        val selected = DataStore.selectedProxy
-        if (selected != 0L && SagerDatabase.proxyDao.getById(selected)?.groupId == groupId) {
-            DataStore.selectedProxy = 0L
-        }
-        SagerDatabase.groupDao.deleteById(groupId)
-        SagerDatabase.proxyDao.deleteByGroup(groupId)
-        io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(groupId)
-        iterator { groupRemoved(groupId) }
-        SubscriptionUpdater.reconfigureUpdater()
+        deleteGroupUndoable(groupId)
     }
 
+    suspend fun deleteGroupUndoable(groupId: Long): DeleteUndoBatch? = DurableDeleteManager.removeGroup(groupId)
+
     suspend fun deleteGroup(group: List<ProxyGroup>) {
-        val deletedIds = group.map { it.id }.toHashSet()
-        val selected = DataStore.selectedProxy
-        if (selected != 0L && SagerDatabase.proxyDao.getById(selected)?.groupId in deletedIds) {
-            DataStore.selectedProxy = 0L
-        }
-        SagerDatabase.groupDao.deleteGroup(group)
-        SagerDatabase.proxyDao.deleteByGroup(group.map { it.id }.toLongArray())
-        for (proxyGroup in group) {
-            io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(proxyGroup.id)
-            iterator { groupRemoved(proxyGroup.id) }
-        }
-        SubscriptionUpdater.reconfigureUpdater()
+        group.forEach { deleteGroupUndoable(it.id) }
     }
 
 }

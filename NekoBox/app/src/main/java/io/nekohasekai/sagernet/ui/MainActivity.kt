@@ -56,6 +56,8 @@ import io.nekohasekai.sagernet.ktx.parseProxies
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import moe.matsuri.nb4a.utils.Util
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class MainActivity : ThemedActivity(),
     SagerConnection.Callback,
@@ -263,9 +265,6 @@ class MainActivity : ThemedActivity(),
         }
 
         onMainDispatcher {
-
-            displayFragmentWithId(R.id.nav_group)
-
             MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.subscription_import)
                 .setMessage(getString(R.string.subscription_import_message, displayName))
                 .setPositiveButton(R.string.yes) { _, _ ->
@@ -281,8 +280,33 @@ class MainActivity : ThemedActivity(),
     }
 
     private suspend fun finishImportSubscription(subscription: ProxyGroup) {
-        GroupManager.createGroup(subscription)
-        GroupUpdater.startUpdate(subscription, true)
+        val created = GroupManager.createGroup(subscription)
+        onMainDispatcher { openConfigurationAt(created.id) }
+        GroupUpdater.startUpdate(created, true)
+    }
+
+    internal fun openConfigurationAt(groupId: Long) {
+        if (isFinishing || supportFragmentManager.isStateSaved) return
+        val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
+        configuration.selectGroupWhenReady(groupId)
+        displayFragment(configuration)
+        currentNavigationId = R.id.nav_configuration
+        refreshNavMenu()
+    }
+
+    private var pendingGroupJump: kotlinx.coroutines.Job? = null
+
+    internal fun openGroupAt(groupId: Long) {
+        if (groupId <= 0L || isFinishing || supportFragmentManager.isStateSaved) return
+        pendingGroupJump?.cancel()
+        pendingGroupJump = lifecycleScope.launch {
+            val page = GroupFragment()
+            if (!page.prepareGroupJump(groupId) || isFinishing || supportFragmentManager.isStateSaved ||
+                !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+            displayFragment(page)
+            currentNavigationId = R.id.nav_group
+            refreshNavMenu()
+        }
     }
 
     suspend fun importProfile(uri: Uri) {
@@ -523,6 +547,7 @@ class MainActivity : ThemedActivity(),
     }
 
     fun displayFragmentWithId(@IdRes id: Int): Boolean {
+        pendingGroupJump?.cancel()
         when (id) {
             R.id.nav_configuration -> {
                 displayFragment(retainedConfigurationFragment() ?: ConfigurationFragment())

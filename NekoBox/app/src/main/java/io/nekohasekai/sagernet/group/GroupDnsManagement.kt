@@ -13,19 +13,44 @@ import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.SingBoxDnsServerParser
 
 object GroupDnsManagement {
+    /** Records the original body of the latest successful single-document import into a basic group. */
+    suspend fun rememberImportedConfig(
+        groupId: Long,
+        content: String,
+        importedHosts: Map<String, List<String>> = emptyMap(),
+        ownedProfileIds: List<Long> = emptyList(),
+    ) {
+        require(content.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) {
+            "Configuration exceeds 8 MiB"
+        }
+        update(groupId, notify = false) { group ->
+            check(group.type == GroupType.BASIC)
+            rememberHosts(group, importedHosts)
+            SubscriptionConfigStore.save(groupId, content, SubscriptionConfigStore.IMPORT_USER_AGENT, ownedProfileIds)
+        }
+    }
+
     suspend fun rememberImportedHosts(groupId: Long, mappings: Map<String, List<String>>) {
         if (mappings.isEmpty()) return
         update(groupId) { group ->
             check(group.type == GroupType.BASIC)
-            val merged = inheritedHosts(group).toMutableMap().apply { putAll(mappings) }
-            val snapshot = GroupHosts.dump(mapOf("hosts" to GroupHosts.parseHosts(GroupHosts.dump(merged))))
-            SubscriptionConfigStore.save(group.id, snapshot, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
+            rememberHosts(group, mappings)
         }
     }
 
+    private fun rememberHosts(group: ProxyGroup, mappings: Map<String, List<String>>) {
+        val merged = inheritedHosts(group).toMutableMap().apply { putAll(mappings) }
+        if (merged.isEmpty()) return
+        val snapshot = GroupHosts.dump(mapOf("hosts" to GroupHosts.parseHosts(GroupHosts.dump(merged))))
+        SubscriptionConfigStore.saveImportedHosts(group.id, snapshot)
+    }
+
     fun inheritedHosts(group: ProxyGroup): Map<String, List<String>> {
-        val snapshot = SubscriptionConfigStore.read(group.id)?.content ?: return emptyMap()
-        val candidates = runCatching { GroupHosts.fromSubscription(snapshot) }.getOrDefault(emptyMap())
+        fun hosts(text: String?) = text?.let {
+            runCatching { GroupHosts.fromSubscription(it) }.getOrDefault(emptyMap())
+        }.orEmpty()
+        val candidates = hosts(SubscriptionConfigStore.readImportedHosts(group.id)) +
+            hosts(SubscriptionConfigStore.read(group.id)?.content)
         if (candidates.isEmpty()) return emptyMap()
         val domains = SagerDatabase.proxyDao.getByGroup(group.id).mapNotNull {
             GroupHostMapping.originalAddress(it.requireBean())
@@ -89,23 +114,25 @@ object GroupDnsManagement {
         if (changed.isNotEmpty()) SagerDatabase.proxyDao.updateProxy(changed)
     }
 
-    private suspend fun <T> update(groupId: Long, change: (ProxyGroup) -> T): T {
+    private suspend fun <T> update(groupId: Long, notify: Boolean = true, change: (ProxyGroup) -> T): T {
         val (group, result) = withContext(Dispatchers.IO) {
             check(GroupUpdater.updating.add(groupId)) { "Subscription update in progress" }
             try {
                 SagerDatabase.instance.withTransaction {
                     val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
                     val result = change(group)
-                    SagerDatabase.groupDao.updateGroup(group)
+                    if (notify) SagerDatabase.groupDao.updateGroup(group)
                     group to result
                 }
             } finally {
                 GroupUpdater.updating.remove(groupId)
             }
         }
-        GroupManager.postReload(groupId)
-        GroupManager.postUpdate(group)
-        if (DataStore.serviceState.connected) withContext(Dispatchers.Main.immediate) { SagerNet.reloadService() }
+        if (notify) {
+            GroupManager.postReload(groupId)
+            GroupManager.postUpdate(group)
+            if (DataStore.serviceState.connected) withContext(Dispatchers.Main.immediate) { SagerNet.reloadService() }
+        }
         return result
     }
 

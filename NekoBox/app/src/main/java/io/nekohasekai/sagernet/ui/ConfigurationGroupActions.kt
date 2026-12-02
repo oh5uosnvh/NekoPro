@@ -4,22 +4,18 @@ import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /** Stable-ID commands for the tab being held, never DataStore.currentGroup(). */
 internal class ConfigurationGroupActions(private val host: ConfigurationFragment) {
     private var pendingExport: Long? = null
     private val busy = mutableSetOf<Long>()
-    private val access = Mutex()
-    private data class Snapshot(val group: ProxyGroup, val nodes: List<ProxyEntity>,
-        val config: io.nekohasekai.sagernet.group.StoredSubscriptionConfig?)
+    private var undo: DurableUndoSnackbar? = null
     private val file = host.registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val id = pendingExport
         pendingExport = null
@@ -38,7 +34,21 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     }
     fun restoreState(state: Bundle?) { pendingExport = state?.getLong("native.group.export")?.takeIf { it > 0L } }
     fun saveState(state: Bundle) { pendingExport?.let { state.putLong("native.group.export", it) } }
-    fun close() = Unit // SAF request and commands belong to the fragment, not a transient popup.
+    fun bindUndo() {
+        val activity = host.activity as? MainActivity ?: return
+        undo = DurableUndoSnackbar(activity, host.viewLifecycleOwner).also { snackbar ->
+            snackbar.restore(DeleteUndoScope.GROUPS, onRestored = ::reloadGroups)
+        }
+    }
+
+    fun close() {
+        undo?.dismiss()
+        undo = null
+    }
+
+    private fun reloadGroups() {
+        if (host.isAdded && host.view != null) host.adapter.reload()
+    }
     private fun launch(block: suspend () -> Unit) = host.lifecycleScope.launch {
         try { block() }
         catch (e: CancellationException) { throw e }
@@ -67,22 +77,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         catch (e: Exception) { pendingExport = null; throw e }
     }
     fun openGroup(id: Long) {
-        val activity = host.activity as? MainActivity ?: return
-        val page = GroupFragment()
-        activity.displayFragment(page)
-        host.lifecycleScope.launch {
-            repeat(60) {
-                if (page.isAdded && !page.isHidden && page.view != null) {
-                    val list = page.view?.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.group_list)
-                    val adapter = list?.adapter
-                    val position = if (adapter == null) -1 else (0 until adapter.itemCount).firstOrNull {
-                        adapter.getItemId(it) == id
-                    } ?: -1
-                    if (position >= 0) { list?.smoothScrollToPosition(position); return@launch }
-                }
-                delay(50)
-            }
-        }
+        (host.activity as? MainActivity)?.openGroupAt(id)
     }
     fun clear(group: ProxyGroup) {
         MaterialAlertDialogBuilder(host.requireContext()).setTitle(R.string.confirm)
@@ -93,45 +88,22 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     fun delete(group: ProxyGroup) = mutate(group, delete = true)
     private fun mutate(group: ProxyGroup, delete: Boolean) {
         if (!busy.add(group.id)) return
-        launch {
+        host.viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val selected = DataStore.selectedProxy
-                val snapshot = withContext(Dispatchers.IO) { access.withLock {
-                    val fresh = SagerDatabase.groupDao.getById(group.id) ?: return@withLock null
-                    val nodes = SagerDatabase.proxyDao.getByGroup(group.id)
-                    val config = if (delete) io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id) else null
-                    if (delete) GroupManager.deleteGroup(group.id) else GroupManager.clearGroup(group.id)
-                    Snapshot(fresh, nodes, config)
-                } } ?: return@launch
-                if (host.view == null) return@launch
-                host.snackbar(host.getString(if (delete) R.string.native_group_deleted else R.string.native_group_cleared,
-                    snapshot.group.displayName())).setDuration(Snackbar.LENGTH_LONG).setAction(R.string.undo) {
-                    launch {
-                        withContext(Dispatchers.IO) { access.withLock {
-                            var restored = false
-                            SagerDatabase.instance.runInTransaction {
-                                val exists = SagerDatabase.groupDao.getById(group.id)
-                                if (delete && exists != null || !delete && exists == null) return@runInTransaction
-                                if (delete) SagerDatabase.groupDao.createGroup(snapshot.group)
-                                val missing = snapshot.nodes.filter { SagerDatabase.proxyDao.getById(it.id) == null }
-                                if (missing.isNotEmpty()) SagerDatabase.proxyDao.insert(missing)
-                                restored = true
-                            }
-                            if (restored) {
-                                snapshot.config?.let { config ->
-                                    io.nekohasekai.sagernet.group.SubscriptionConfigStore.save(group.id, config.content, config.userAgent)
-                                }
-                                if (delete) {
-                                    GroupManager.iterator { groupAdd(snapshot.group) }
-                                    io.nekohasekai.sagernet.bg.SubscriptionUpdater.reconfigureUpdater()
-                                }
-                                if (DataStore.selectedProxy == 0L && snapshot.nodes.any { it.id == selected }) DataStore.selectedProxy = selected
-                                GroupManager.postReload(group.id)
-                            }
-                        } }
-                        if (host.isAdded && host.view != null) host.adapter.reload()
-                    }
-                }.show()
+                val batch = if (delete) GroupManager.deleteGroupUndoable(group.id)
+                    else GroupManager.clearGroupUndoable(group.id)
+                if (batch == null) {
+                    host.snackbar(R.string.durable_delete_unavailable).show()
+                    return@launch
+                }
+                val message = if (delete) host.getString(R.string.native_group_deleted, group.displayName()) else null
+                if (undo == null) bindUndo()
+                undo?.show(batch, message, onRestored = ::reloadGroups)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logs.w(e)
+                if (host.view != null) host.snackbar(R.string.durable_delete_unavailable).show()
             } finally { busy.remove(group.id) }
         }
     }

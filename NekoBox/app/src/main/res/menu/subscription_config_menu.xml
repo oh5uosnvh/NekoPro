@@ -15,4 +15,13 @@
         android:id="@+id/action_switch_fetch_ua"
         android:title="@string/group_dns_candidates_pick_client"
         app:showAsAction="never" />
+    <item
+        android:id="@+id/action_config_search"
+        android:title="@string/subscription_config_find_replace"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_config_wrap"
+        android:checkable="true"
+        android:title="@string/subscription_config_word_wrap"
+        app:showAsAction="never" />
 </menu>

@@ -169,6 +169,8 @@ object BackupRepository {
             }
             quarantine?.stage()
             room.runInTransaction {
+                io.nekohasekai.sagernet.database.DeleteUndoStore(database, System.currentTimeMillis())
+                    .clearForImport(profiles = plan.profiles != null && plan.groups != null, rules = plan.rules != null)
                 if (plan.profiles != null && plan.groups != null) {
                     SagerDatabase.proxyDao.reset()
                     SagerDatabase.groupDao.reset()

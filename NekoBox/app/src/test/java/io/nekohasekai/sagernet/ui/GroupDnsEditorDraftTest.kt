@@ -4,6 +4,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsEditorDraftTest {
+    @org.junit.Test
+    fun detectedDohIsADraftAndNeverOverwritesAnExplicitValue() {
+        val resolver = "https://resolver.example/dns-query"
+        val empty = GroupDnsEditorDraft(null, "", false, null, "")
+        org.junit.Assert.assertTrue(empty.doh.autofill(resolver))
+        org.junit.Assert.assertTrue(empty.hasChanges)
+        org.junit.Assert.assertEquals(resolver, empty.doh.overrideForSave)
+        org.junit.Assert.assertFalse(empty.dohEnabled)
+        org.junit.Assert.assertFalse(empty.doh.autofill("https://another.example/dns-query"))
+
+        val explicitBlank = GroupDnsEditorDraft("", "", true, null, "")
+        org.junit.Assert.assertFalse(explicitBlank.doh.autofill(resolver))
+        val explicitlyCleared = GroupDnsEditorDraft(null, "", true, null, "")
+        explicitlyCleared.doh.clear()
+        org.junit.Assert.assertFalse(explicitlyCleared.doh.autofill(resolver))
+        val inherited = GroupDnsEditorDraft(null, resolver, true, null, "")
+        org.junit.Assert.assertFalse(inherited.doh.autofill(resolver))
+        val typed = GroupDnsEditorDraft(null, "", true, null, "")
+        typed.doh.edit(" ")
+        org.junit.Assert.assertFalse(typed.doh.autofill(resolver))
+    }
     private val resolver = "https://dns.example/dns-query"
     private val mapping = "node.example: 192.0.2.1"
     private fun inherited() = GroupDnsEditorDraft(null, resolver, true, null, mapping)

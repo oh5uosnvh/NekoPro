@@ -22,11 +22,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Spinner
-import androidx.core.content.ContextCompat
+import android.widget.TextView
 import androidx.preference.DropDownPreference
 import androidx.preference.PreferenceViewHolder
 import io.nekohasekai.sagernet.R
-import io.nekohasekai.sagernet.ktx.getColorAttr
+import io.nekohasekai.sagernet.widget.ChoiceMenuPopup
+import io.nekohasekai.sagernet.widget.ThemedChoiceAdapter
 
 /**
  * Bend [DropDownPreference] to support
@@ -42,9 +43,9 @@ open class SimpleMenuPreference
     defStyleRes: Int = 0
 ) : DropDownPreference(context!!, attrs, defStyleAttr, defStyleRes) {
 
-    private lateinit var mAdapter: io.nekohasekai.sagernet.widget.ThemedChoiceAdapter
+    private lateinit var mAdapter: ThemedChoiceAdapter
     private var anchor: View? = null
-    private var choicePopup: io.nekohasekai.sagernet.widget.ChoiceMenuPopup? = null
+    private var choicePopup: ChoiceMenuPopup? = null
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         choicePopup?.cancelImmediately()
@@ -62,8 +63,9 @@ open class SimpleMenuPreference
         if (choicePopup != null || !target.isAttachedToWindow || !isEnabled) return
         val values = entryValues?.map { it.toString() } ?: return
         val previous = value
-        lateinit var popup: io.nekohasekai.sagernet.widget.ChoiceMenuPopup
-        popup = io.nekohasekai.sagernet.widget.ChoiceMenuPopup(target, mAdapter, findIndexOfValue(value)) { selected ->
+        val title = target.findViewById<TextView>(android.R.id.title)
+        lateinit var popup: ChoiceMenuPopup
+        popup = ChoiceMenuPopup(target, title, mAdapter, findIndexOfValue(value)) { selected ->
             if (choicePopup === popup) choicePopup = null
             if (selected != null && anchor === target && target.isAttachedToWindow &&
                 isEnabled && value == previous && entryValues?.map { it.toString() } == values) {
@@ -84,7 +86,7 @@ open class SimpleMenuPreference
     }
 
     override fun createAdapter(): ArrayAdapter<CharSequence?> {
-        mAdapter = io.nekohasekai.sagernet.widget.ThemedChoiceAdapter(context) { findIndexOfValue(value) }
+        mAdapter = ThemedChoiceAdapter(context) { findIndexOfValue(value) }
         return mAdapter
     }
 

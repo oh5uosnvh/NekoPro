@@ -33,7 +33,13 @@ class Profile { fun requireBean(): Any = Any() }
 object ProfileManager { fun getProfile(id: Long): Profile? = null }
 object DataStore { val hideNodeAddress = true }
 class ProxyDao { fun getById(id: Long): Profile? = null }
+class DeleteUndoStore(database: Any, now: Long) {
+ fun resetBuiltinDeletions(): Unit = error("No real database in unit test")
+ fun deletedBuiltinKeys(): Set<String> = error("Inject deleted keys into ensureWith")
+}
+class OpenHelper { val writableDatabase: Any get() = error("No real database in unit test") }
 class SagerDatabase {
+ val openHelper = OpenHelper()
  fun rulesDao(): RuleEntity.Dao = error("No real database in unit test")
  fun proxyDao() = ProxyDao()
  fun runInTransaction(block: () -> Unit) = block()

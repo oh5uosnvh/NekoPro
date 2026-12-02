@@ -15,6 +15,47 @@ class SubscriptionConfigStoreTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun roundTripsExactSourceAndRollsBackWithoutDeletingImportedHosts() {
+        val store = SubscriptionConfigFileStore(tempFolder.newFolder("formats"))
+        val yaml = "\uFEFF# café\r\nproxies: []\r\n\r\n"
+        val json = "{ \"outbounds\": [] }\r\n  "
+        val links = "socks5://proxy.example:1080#sample\n"
+        store.save(9, yaml, "imported", 12, listOf(5, 2))
+        store.saveImportedHosts(9, "hosts: {}\n")
+        val old = store.read(9)!!
+        assertEquals(yaml, old.content)
+        store.save(9, json, "test-client", 13)
+        assertEquals(json, store.read(9)?.content)
+        store.save(9, links, SubscriptionConfigFileStore.LOCAL_EDIT_USER_AGENT, 14)
+        assertEquals(links, store.read(9)?.content)
+        store.restore(9, old)
+        val recovered = store.read(9)!!
+        assertEquals(yaml, recovered.content)
+        assertEquals(12L, recovered.updatedAtMs)
+        assertEquals("imported", recovered.userAgent)
+        assertEquals(listOf(5L, 2L), recovered.ownedProfileIds)
+        store.restore(9, null)
+        assertNull(store.read(9))
+        assertEquals("hosts: {}\n", store.readImportedHosts(9))
+        store.delete(9)
+        assertNull(store.readImportedHosts(9))
+    }
+
+    @Test
+    fun readsAndReplacesLegacySnapshot() {
+        val directory = tempFolder.newFolder("legacy")
+        directory.resolve("group_7.conf").writeText("legacy\r\n")
+        directory.resolve("group_7.meta.json").writeText("userAgent=clash-meta\nupdatedAtMs=15\n")
+        val store = SubscriptionConfigFileStore(directory)
+        assertEquals("legacy\r\n", store.read(7)?.content)
+        assertEquals("clash-meta", store.read(7)?.userAgent)
+        assertEquals(15L, store.read(7)?.updatedAtMs)
+        store.save(7, "new\n", "local-edit")
+        assertEquals("new\n", store.read(7)?.content)
+        assertTrue(store.isLocalEdit(7))
+    }
+
+    @Test
     fun savesReadsAndDeletesSubscriptionConfigAtomically() {
         val store = SubscriptionConfigFileStore(tempFolder.newFolder("sub_configs"))
         val sampleYaml = """
@@ -62,6 +103,12 @@ class SubscriptionConfigStoreTest {
         assertNotNull(snippet)
         assertTrue(snippet!!.contains("proxy-server-nameserver"))
         assertTrue(!snippet.contains("proxies:"))
+        val compactJson = "\uFEFF{\"note\":\"😀\",\"dns\":{\"servers\":[]},\"outbounds\":[]}"
+        assertEquals(compactJson.indexOf("\"dns\""), SubscriptionConfigStore.findDnsSectionOffset(compactJson))
+        assertEquals("\"dns\":{\"servers\":[]}", SubscriptionConfigStore.extractDnsSectionSnippet(compactJson))
+        assertEquals("doh-server = example.invalid", SubscriptionConfigStore.extractDnsSectionSnippet(
+            "[General]\r\ndoh-server = example.invalid\r\n[Proxy]\r\n",
+        ))
     }
 
     @Test

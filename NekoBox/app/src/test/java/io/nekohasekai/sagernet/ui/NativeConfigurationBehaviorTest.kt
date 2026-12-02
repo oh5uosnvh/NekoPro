@@ -110,7 +110,9 @@ class NativeConfigurationBehaviorTest {
         assertTrue(quick.contains("TIMEOUT_MILLIS = 200L"))
         assertTrue(source.contains("firstOrNull { it.id == groupId }"))
         assertTrue(source.contains("popup.dismissAnimated(action)"))
-        val actions = listOf("R.string.edit", "R.string.jump_to_group", "R.string.action_export_clipboard", "R.string.action_export_file", "R.string.clear_profiles", "R.string.delete")
+        val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
+            "R.string.action_export_clipboard", "R.string.action_export_file",
+            "R.string.configuration_clear_group", "R.string.configuration_delete_group")
         val section = source.substringAfter("private fun showTabGroupMenu").substringBefore("private var pendingLatencyRequest")
         val positions = actions.map { section.indexOf(it) }
         assertTrue(positions.all { it >= 0 }); assertEquals(positions.sorted(), positions)

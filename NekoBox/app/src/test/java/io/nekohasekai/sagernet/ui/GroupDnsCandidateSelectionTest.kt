@@ -8,6 +8,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsCandidateSelectionTest {
+    @Test
+    fun automaticDraftPrefersNodeDohAndLeavesUnrelatedUrlsForManualReview() {
+        val node = "https://node-resolver.example/dns-query"
+        val other = "https://general-resolver.example/dns-query"
+        val scanned = Row(Category.SCANNED, null, "https://provider.example/download", Status.SELECTABLE)
+        val plain = Row(Category.NODE, null, "203.0.113.10", Status.SELECTABLE)
+        val default = Row(Category.DEFAULT, null, other, Status.SELECTABLE)
+        assertEquals(node, detectedDohDraft(Profile(listOf(default, plain), listOf(node), true, false)))
+        assertEquals(other, detectedDohDraft(Profile(listOf(scanned, plain, default, default), emptyList(), true, false)))
+        assertEquals("", detectedDohDraft(Profile(listOf(scanned, plain), emptyList(), true, false)))
+        assertEquals("", detectedDohDraft(Profile(listOf(default), emptyList(), true, false, malformed = true)))
+    }
     private val regular = "https://ordinary.example/dns-query"
     private val longPolicy = "https://dns.example/dns-query/" + "x".repeat(400)
     private val policy = "https://policy.example/dns-query"

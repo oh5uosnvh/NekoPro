@@ -246,6 +246,7 @@
             app:summary="@string/allow_faketcp_root_sum"
             app:title="@string/allow_faketcp_root" />
         <Preference
+            app:iconSpaceReserved="@bool/config_materialPreferenceIconSpaceReserved"
             app:key="customRootCa"
             app:summary="@string/custom_root_ca_empty"
             app:title="@string/custom_root_ca" />

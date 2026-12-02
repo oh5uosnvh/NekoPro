@@ -27,6 +27,13 @@ internal class GroupDnsEditorDraft(
         val shouldDefaultPolicies: Boolean get() = !hasUserInput && savedOverride == null
         val overrideForSave: String? get() = if (explicitOverride || text != baseline) text else savedOverride
         val changed: Boolean get() = overrideForSave != savedOverride
+        val canAutofill: Boolean get() = savedOverride == null && !hasUserInput && text.isBlank()
+
+        fun autofill(value: String): Boolean {
+            if (!canAutofill || value.isBlank()) return false
+            text = value
+            return true
+        }
 
         fun edit(value: String) {
             text = value

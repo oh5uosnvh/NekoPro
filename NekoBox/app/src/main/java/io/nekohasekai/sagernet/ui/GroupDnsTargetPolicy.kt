@@ -5,7 +5,13 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 
 /** The manager shortcut targets groups that already have DoH or Hosts content. */
 internal object GroupDnsTargetPolicy {
-    data class Target(val group: ProxyGroup, val doh: String, val hosts: String, val hasDetectedDoh: Boolean = false)
+    class Target(
+        val group: ProxyGroup,
+        val doh: String,
+        val hosts: String,
+        val hasDetectedDoh: Boolean = false,
+        val detectedDoh: String = "",
+    )
 
     fun eligible(group: ProxyGroup): Boolean = group.type == GroupType.BASIC || group.type == GroupType.SUBSCRIPTION
 

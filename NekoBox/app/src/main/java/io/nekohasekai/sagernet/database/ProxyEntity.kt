@@ -663,8 +663,14 @@ data class ProxyEntity(
         @Query("select * from proxy_entities")
         fun getAll(): List<ProxyEntity>
 
-        @Query("SELECT id FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder")
+        @Query("SELECT id FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder, id")
         fun getIdsByGroup(groupId: Long): List<Long>
+
+        @Query("SELECT id FROM proxy_entities WHERE groupId = :groupId ORDER BY CASE WHEN status = 1 THEN ping ELSE 2147483647 END, userOrder, id")
+        fun getIdsByGroupByDelay(groupId: Long): List<Long>
+
+        @Query("SELECT id FROM proxy_entities ORDER BY groupId, userOrder, id")
+        fun getAllIds(): List<Long>
 
         @Query("SELECT * FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder")
         fun getByGroup(groupId: Long): List<ProxyEntity>
@@ -744,6 +750,9 @@ data class ProxyEntity(
 
         @Insert
         fun insert(proxies: List<ProxyEntity>)
+
+        @Insert
+        fun insertAndGetIds(proxies: List<ProxyEntity>): List<Long>
 
         @Query("DELETE FROM proxy_entities WHERE groupId = :groupId")
         fun deleteAll(groupId: Long): Int

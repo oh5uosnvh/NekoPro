@@ -186,6 +186,9 @@ data class ProxyGroup(
         @Query("SELECT * FROM proxy_groups WHERE id = :groupId")
         fun getById(groupId: Long): ProxyGroup?
 
+        @Query("SELECT EXISTS(SELECT 1 FROM proxy_groups WHERE id = :groupId)")
+        fun containsId(groupId: Long): Boolean
+
         @Query("DELETE FROM proxy_groups WHERE id = :groupId")
         fun deleteById(groupId: Long): Int
 

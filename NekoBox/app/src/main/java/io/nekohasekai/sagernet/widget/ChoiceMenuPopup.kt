@@ -10,7 +10,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.PopupWindow
-import androidx.core.content.ContextCompat
+import android.widget.TextView
 import io.nekohasekai.sagernet.R
 
 /** Own the *visible* exit, then remove the window before delivering a choice.
@@ -18,8 +18,9 @@ import io.nekohasekai.sagernet.R
  */
 internal class ChoiceMenuPopup(
     private val anchor: View,
-    adapter: ThemedChoiceAdapter,
-    selected: Int,
+    private val title: TextView?,
+    private val adapter: ThemedChoiceAdapter,
+    private val selected: Int,
     private var onClosed: ((Int?) -> Unit)?,
 ) : PopupWindow(anchor.context), View.OnAttachStateChangeListener {
     private val surface = FrameLayout(anchor.context).apply {
@@ -69,14 +70,19 @@ internal class ChoiceMenuPopup(
         listView.setOnItemClickListener { _, _, position, _ ->
             performItemClick(position)
         }
+    }
 
-        val visible = Rect().also(anchor::getWindowVisibleDisplayFrame)
-        val maximum = minOf(ThemedChoiceStyle.maximumPopupWidth(anchor.context),
-            (visible.width() - ThemedChoiceStyle.dp(anchor.context, 16)).takeIf { it > 0 }
-                ?: ThemedChoiceStyle.maximumPopupWidth(anchor.context))
-        val horizontalPadding = surface.paddingLeft + surface.paddingRight
+    private fun measureMenu(visible: Rect, anchorTop: Int): Int {
+        val windowWidth = visible.width()
+        val windowMaximum = (windowWidth - ThemedChoiceStyle.dp(anchor.context, 16))
+            .takeIf { it > 0 } ?: windowWidth
+        val maximum = minOf(ThemedChoiceStyle.maximumPopupWidth(anchor.context), windowMaximum)
+        val horizontalPadding = surface.paddingLeft + surface.paddingRight +
+            listView.paddingLeft + listView.paddingRight
         val contentMaximum = (maximum - horizontalPadding).coerceAtLeast(1)
-        val rows = (0 until adapter.count).map { adapter.getView(it, null, listView) }
+        val rows = (0 until adapter.count).map {
+            adapter.getView(it, null, listView).apply { layoutDirection = anchor.layoutDirection }
+        }
         val contentWidth = rows.maxOfOrNull {
             it.measure(View.MeasureSpec.makeMeasureSpec(contentMaximum, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
@@ -89,9 +95,31 @@ internal class ChoiceMenuPopup(
                 View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
             it.measuredHeight
         }
-        height = (contentHeight + surface.paddingTop + surface.paddingBottom)
-            .coerceAtMost(getMaxAvailableHeight(anchor, 0)).coerceAtLeast(1)
+        val preferredHeight = contentHeight + surface.paddingTop + surface.paddingBottom +
+            listView.paddingTop + listView.paddingBottom
+        height = choiceMenuHeight(preferredHeight, visible.top, visible.bottom,
+            anchorTop, anchorTop + anchor.height)
         listView.setSelection(selected)
+        // Read the actual row insets so changes to the menu item layout keep alignment.
+        val firstRow = rows.firstOrNull()
+        val label = firstRow?.findViewById<TextView>(R.id.choice_menu_label)
+        return surface.paddingStart + listView.paddingStart +
+            (firstRow?.paddingStart ?: 0) + (label?.compoundPaddingStart ?: 0)
+    }
+
+    private fun horizontalOffset(visible: Rect, anchorLeft: Int, textInset: Int): Int {
+        val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val titleView = title?.takeIf { it.visibility == View.VISIBLE && it.width > 0 }
+        val textStart = if (titleView != null) {
+            val location = IntArray(2).also(titleView::getLocationOnScreen)
+            if (rtl) location[0] + titleView.width - titleView.compoundPaddingStart
+            else location[0] + titleView.compoundPaddingStart
+        } else if (rtl) {
+            anchorLeft + anchor.width - anchor.paddingStart
+        } else {
+            anchorLeft + anchor.paddingStart
+        }
+        return choiceMenuLeft(visible.left, visible.right, width, textStart, textInset, rtl) - anchorLeft
     }
 
     /** Test/driver hook with the exact user-click semantics: stage the choice, own the exit. */
@@ -112,9 +140,18 @@ internal class ChoiceMenuPopup(
             cancelImmediately()
             return
         }
+        val visible = Rect().also(anchor::getWindowVisibleDisplayFrame)
+        if (visible.isEmpty) {
+            cancelImmediately()
+            return
+        }
+        val location = IntArray(2).also(anchor::getLocationOnScreen)
+        val textInset = measureMenu(visible, location[1])
         anchor.addOnAttachStateChangeListener(this)
         try {
-            showAsDropDown(anchor, 0, 0, Gravity.START)
+            // Keep the row as the vertical anchor. Android places the capped list below
+            // it when it fits or flips it above, and keeps tracking the anchor on scroll.
+            showAsDropDown(anchor, horizontalOffset(visible, location[0], textInset), 0, Gravity.LEFT)
             PopupEntrance.animate(surface, isAboveAnchor, anchor)
         } catch (_: WindowManager.BadTokenException) {
             cancelImmediately()

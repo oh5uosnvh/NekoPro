@@ -21,10 +21,19 @@ class DefaultRouteStoreTest {
                 else -> error("Unexpected destructive operation: ${method.name}")
             }
         } as RuleEntity.Dao
-        fun ensure(reset: Boolean = false) = DefaultRouteStore.ensureWith(dao, reset, { it.key }) { work ->
+        fun ensure(reset: Boolean = false, deleted: Set<String> = emptySet()) =
+            DefaultRouteStore.ensureWith(dao, reset, { it.key }, { deleted }) { work ->
             val snapshot = rows.toMap()
             try { work() } catch (error: Exception) { rows.clear(); rows.putAll(snapshot); throw error }
         }
+    }
+
+    @Test fun deletedCatalogKeysStayAbsentDuringEnsure() {
+        val store = Store(emptyList())
+        val key = DefaultRouteCatalog.items.first().key
+        assertFalse(store.ensure(deleted = setOf(key)).any { it.builtinKey == key })
+        assertFalse(store.ensure(deleted = setOf(key)).any { it.builtinKey == key })
+        assertTrue(store.ensure(reset = true).any { it.builtinKey == key })
     }
 
     private fun oldSeeds() = listOf(

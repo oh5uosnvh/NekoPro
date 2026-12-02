@@ -109,11 +109,12 @@ object PrivateDnsDialogHelper {
         val doh = group.dohOverride ?: group.subscription?.takeIf { group.type == GroupType.SUBSCRIPTION &&
             it.autoAdoptNodeDns == true }?.adoptedNodeDns.orEmpty()
         val hosts = group.hostsOverride ?: hostsText(GroupDnsManagement.inheritedHosts(group))
-        val hasDetectedDoh = group.dohOverride == null && doh.isBlank() && !GroupDnsTargetPolicy.hasHosts(hosts) &&
-            SubscriptionConfigStore.read(group.id)?.let { snapshot ->
-                ClashDnsCandidates.parse(snapshot.content).rows.any { it.selectable != null }
-            } == true
-        return Target(group, doh, hosts, hasDetectedDoh)
+        val detected = if (group.dohOverride == null && group.manualNodeDns() == null && doh.isBlank()) {
+            SubscriptionConfigStore.read(group.id)?.let {
+                detectedDohDraft(ClashDnsCandidates.parseOrScanInteractive(it.content))
+            }.orEmpty()
+        } else ""
+        return Target(group, doh, hosts, detected.isNotEmpty(), detected)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
@@ -366,8 +367,23 @@ object PrivateDnsDialogHelper {
                 addView(save)
             })
         }
+        val config = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+            setText(R.string.subscription_config_card_btn)
+            isAllCaps = false
+            contentDescription = activity.getText(R.string.subscription_config_view_edit)
+        }
+        val title = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(pad, dp2px(8), pad / 2, 0)
+            addView(TextView(activity).apply {
+                setText(R.string.group_dns_manager_title)
+                textSize = 20f
+                setTypeface(typeface, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(config)
+        }
         val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(R.string.group_dns_manager_title)
+            .setCustomTitle(title)
             .setView(body)
             .create()
 
@@ -375,13 +391,17 @@ object PrivateDnsDialogHelper {
         var rendering = false
         var busy = false
         var detectionJob: Job? = null
-        val canDetect = group.type == GroupType.SUBSCRIPTION || SubscriptionConfigStore.exists(group.id)
+        val canOpenConfig = group.subscription?.link?.isNotBlank() == true || SubscriptionConfigStore.exists(group.id)
+        val canDetect = canOpenConfig || group.type == GroupType.SUBSCRIPTION
+        config.setOnClickListener { activity.startActivity(SubscriptionConfigActivity.intent(activity, group.id, focusDns = true)) }
 
         fun renderActions() {
             clear.isEnabled = !busy
             cancel.isEnabled = !busy
             save.isEnabled = !busy && draft.hasChanges
             detect.isEnabled = !busy && canDetect && detectionJob == null
+            config.isEnabled = !busy && canOpenConfig
+            config.visibility = if (hostsTab) View.GONE else View.VISIBLE
             input.isEnabled = !busy
             doh.isEnabled = !busy
             hosts.isEnabled = !busy
@@ -397,6 +417,7 @@ object PrivateDnsDialogHelper {
 
         fun showTab(isHosts: Boolean) {
             hostsTab = isHosts
+            if (!isHosts) draft.doh.autofill(target.detectedDoh)
             rendering = true
             toggle.visibility = if (isHosts) View.GONE else View.VISIBLE
             swap.visibility = if (isHosts) View.VISIBLE else View.GONE
@@ -480,17 +501,27 @@ object PrivateDnsDialogHelper {
             }, { dialog.dismiss() })
         }
 
-        fun detectCandidates() {
+        fun detectCandidates(automatic: Boolean = false) {
+            if (detectionJob != null) return
             val forHosts = hostsTab
-            val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
-            Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
+            if (!automatic) {
+                val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
+                Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
+            }
             val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val result = withContext(Dispatchers.IO) { loadCandidates(group, forHosts) }
                     if (!dialog.isShowing || hostsTab != forHosts || busy) return@launch
-                    if (forHosts && result.hosts.isNotEmpty()) {
+                    if (!forHosts && result.doh != null && group.manualNodeDns() == null &&
+                        draft.doh.autofill(detectedDohDraft(result.doh))
+                    ) {
+                        showTab(false)
+                    } else if (automatic) {
+                        return@launch
+                    } else if (forHosts && result.hosts.isNotEmpty()) {
                         val checked = draft.hosts.lastSelection ?: if (draft.hosts.shouldDefaultPolicies) {
+                            null
                             null
                         } else {
                             runCatching { GroupHosts.parseHosts(draft.hosts.text).keys }.getOrDefault(emptySet())
@@ -514,7 +545,7 @@ object PrivateDnsDialogHelper {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    if (dialog.isShowing) {
+                    if (!automatic && dialog.isShowing) {
                         Toast.makeText(activity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
                     }
                 } finally {
@@ -527,7 +558,9 @@ object PrivateDnsDialogHelper {
             job.start()
         }
         detect.setOnClickListener { detectCandidates() }
-        if (autoInspectDns && canDetect && target.doh.isBlank()) detectCandidates()
+        if (autoInspectDns && !hostsTab && canDetect && group.manualNodeDns() == null && draft.doh.canAutofill) {
+            detectCandidates(automatic = true)
+        }
     }
 
     private data class Detection(val doh: ClashDnsCandidates.Profile? = null, val hosts: Map<String, List<String>> = emptyMap())

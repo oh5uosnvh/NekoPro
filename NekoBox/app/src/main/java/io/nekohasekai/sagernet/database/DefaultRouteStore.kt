@@ -110,14 +110,20 @@ object DefaultRouteStore {
         return result
     }
     fun ensure(db: SagerDatabase, reset: Boolean = false): List<RuleEntity> =
-        ensureWith(db.rulesDao(), reset) { work -> db.runInTransaction { work() } }
+        ensureWith(db.rulesDao(), reset, deletedKeys = {
+            val undo = DeleteUndoStore(db.openHelper.writableDatabase, System.currentTimeMillis())
+            if (reset) undo.resetBuiltinDeletions()
+            undo.deletedBuiltinKeys()
+        }) { work -> db.runInTransaction { work() } }
 
     /** Fake DAO seam exercises the identical operation sequence without an Android database. */
     internal fun ensureWith(dao: RuleEntity.Dao, reset: Boolean = false,
         nameOf: (DefaultRouteCatalog.Item) -> String = { it.name },
+        deletedKeys: () -> Set<String> = { emptySet() },
         transaction: (() -> Unit) -> Unit): List<RuleEntity> {
         var result = emptyList<RuleEntity>()
         transaction {
+            val deleted = deletedKeys()
             val before = dao.allRules()
             val existing = if (adoptLegacySeeds(dao, before)) dao.allRules() else before
             val byKey = existing.filter { it.builtinKey.isNotBlank() }.associateBy { it.builtinKey }
@@ -130,6 +136,7 @@ object DefaultRouteStore {
             DefaultRouteCatalog.items.forEachIndexed { index, item ->
                 val old = byKey[item.key]
                 if (old == null) {
+                    if (item.key in deleted) return@forEachIndexed
                     val rule = DefaultRouteCatalog.defaults(index, item, nameOf(item))
                     rule.userOrder = if (reset) resetStart + index else nextOrder++
                     dao.createRule(rule)

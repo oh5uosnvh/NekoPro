@@ -22,6 +22,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.DeleteUndoScope
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.RuleEntity
@@ -30,14 +31,15 @@ import io.nekohasekai.sagernet.databinding.LayoutEmptyRouteBinding
 import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.ListListener
-import io.nekohasekai.sagernet.widget.UndoSnackbarManager
+import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
+import kotlinx.coroutines.CancellationException
 
 class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItemClickListener {
 
     lateinit var activity: MainActivity
     lateinit var ruleListView: RecyclerView
     lateinit var ruleAdapter: RuleAdapter
-    lateinit var undoManager: UndoSnackbarManager<RuleEntity>
+    private lateinit var undoManager: DurableUndoSnackbar
 
     private var outboundPopup: PopupWindow? = null
     private var toolbarPopup: PopupWindow? = null
@@ -115,7 +117,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         toolbarPopup?.dismiss()
         toolbarPopup = null
         if (::ruleAdapter.isInitialized) ProfileManager.removeListener(ruleAdapter)
-        if (::undoManager.isInitialized) undoManager.flush()
+        if (::undoManager.isInitialized) undoManager.dismiss()
         if (::ruleListView.isInitialized) ruleListView.adapter = null
         super.onDestroyView()
     }
@@ -136,7 +138,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ruleAdapter = RuleAdapter()
         ProfileManager.addListener(ruleAdapter)
         ruleListView.adapter = ruleAdapter
-        undoManager = UndoSnackbarManager(activity, ruleAdapter)
+        undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
+        undoManager.restore(DeleteUndoScope.ROUTES)
 
         ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
 
@@ -159,9 +162,21 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             }
 
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
-                val index = viewHolder.bindingAdapterPosition
-                ruleAdapter.remove(index)
-                undoManager.remove(index to (viewHolder as RuleAdapter.RuleHolder).rule)
+                val id = (viewHolder as RuleAdapter.RuleHolder).rule.id
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val batch = ProfileManager.deleteRuleUndoable(id)
+                        if (batch != null) undoManager.show(batch)
+                        else snackbar(R.string.durable_delete_unavailable).show()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logs.w(e)
+                        snackbar(R.string.durable_delete_unavailable).show()
+                    } finally {
+                        ruleAdapter.reload()
+                    }
+                }
             }
 
             override fun onMove(
@@ -222,7 +237,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 MaterialAlertDialogBuilder(activity).setTitle(R.string.route_reset_title)
                     .setMessage(R.string.route_reset_message)
                     .setPositiveButton(R.string.route_reset) { _, _ ->
-                        undoManager.flush()
+                        undoManager.dismiss()
                         runOnDefaultDispatcher {
                             // Restore only the catalog entries; custom routes and manual rules survive.
                             ProfileManager.ensureDefaultRoutes(reset = true)
@@ -266,7 +281,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         return true
     }
 
-    inner class RuleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>(), ProfileManager.RuleListener, UndoSnackbarManager.Interface<RuleEntity> {
+    inner class RuleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>(), ProfileManager.RuleListener {
 
         val ruleList = ArrayList<RuleEntity>()
         suspend fun reload() {
@@ -351,25 +366,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             }
         }
 
-        fun remove(index: Int) {
-            ruleList.removeAt(index - 1)
-            notifyItemRemoved(index)
-        }
-
-        override fun undo(actions: List<Pair<Int, RuleEntity>>) {
-            for ((index, item) in actions) {
-                ruleList.add(index - 1, item)
-                notifyItemInserted(index)
-            }
-        }
-
-        override fun commit(actions: List<Pair<Int, RuleEntity>>) {
-            val rules = actions.map { it.second }
-            runOnDefaultDispatcher {
-                ProfileManager.deleteRules(rules)
-            }
-        }
-
         override suspend fun onAdd(rule: RuleEntity) {
             ruleListView.post {
                 if (view == null || ruleListView.adapter !== this) return@post
@@ -397,16 +393,13 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
 
         override suspend fun onRemoved(ruleId: Long) {
-            val index = ruleList.indexOfFirst { it.id == ruleId }
-            if (index == -1) {
-                onMainDispatcher {
-                    needReload()
-                }
-            } else ruleListView.post {
-                ruleList.removeAt(index)
-                ruleAdapter.notifyItemRemoved(index + 1)
-                needReload()
-            }
+            reload()
+            onMainDispatcher { if (view != null) needReload() }
+        }
+
+        override suspend fun onRestored() {
+            reload()
+            onMainDispatcher { if (view != null) needReload() }
         }
 
         override suspend fun onCleared() {

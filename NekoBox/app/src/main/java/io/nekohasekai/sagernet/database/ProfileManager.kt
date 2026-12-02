@@ -26,6 +26,7 @@ object ProfileManager {
         suspend fun onUpdated(rule: RuleEntity)
         suspend fun onRemoved(ruleId: Long)
         suspend fun onCleared()
+        suspend fun onRestored() = Unit
     }
 
     private val listeners = ArrayList<Listener>()
@@ -102,23 +103,23 @@ object ProfileManager {
         iterator { onUpdated(TrafficData(id = profileId, rx = rx, tx = tx)) }
     }
 
-    suspend fun deleteProfile2(groupId: Long, profileId: Long) {
-        if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
-        if (DataStore.selectedProxy == profileId) {
-            DataStore.selectedProxy = 0L
-        }
+    suspend fun deleteProfile(groupId: Long, profileId: Long) {
+        deleteProfilesUndoable(groupId, listOf(profileId))
     }
 
-    suspend fun deleteProfile(groupId: Long, profileId: Long) {
-        if (SagerDatabase.proxyDao.deleteById(profileId) == 0) return
-        if (DataStore.selectedProxy == profileId) {
-            DataStore.selectedProxy = 0L
-        }
-        iterator { onRemoved(groupId, profileId) }
-        if (SagerDatabase.proxyDao.countByGroup(groupId) > 1) {
-            GroupManager.rearrange(groupId)
-        }
-    }
+    // Compatibility with callers still using the quick-delete entry point.
+    suspend fun deleteProfile2(groupId: Long, profileId: Long) = deleteProfile(groupId, profileId)
+
+    suspend fun deleteProfilesUndoable(groupId: Long, profileIds: Collection<Long>): DeleteUndoBatch? =
+        DurableDeleteManager.removeNodes(groupId, profileIds)
+
+    suspend fun previewDuplicateCleanup(groupId: Long, hideAddress: Boolean): ProfileCleanupPreview =
+        DurableDeleteManager.preview(groupId, duplicate = true, hideAddress = hideAddress)
+
+    suspend fun previewUnavailableCleanup(groupId: Long): ProfileCleanupPreview =
+        DurableDeleteManager.preview(groupId, duplicate = false, hideAddress = null)
+
+    suspend fun applyCleanup(preview: ProfileCleanupPreview): DeleteUndoBatch? = DurableDeleteManager.applyCleanup(preview)
 
     fun getProfile(profileId: Long): ProxyEntity? {
         if (profileId == 0L) return null
@@ -173,17 +174,13 @@ object ProfileManager {
     }
 
     suspend fun deleteRule(ruleId: Long) {
-        SagerDatabase.rulesDao.deleteById(ruleId)
-        ruleIterator { onRemoved(ruleId) }
+        deleteRuleUndoable(ruleId)
     }
 
+    suspend fun deleteRuleUndoable(ruleId: Long): DeleteUndoBatch? = DurableDeleteManager.removeRule(ruleId)
+
     suspend fun deleteRules(rules: List<RuleEntity>) {
-        SagerDatabase.rulesDao.deleteRules(rules)
-        ruleIterator {
-            rules.forEach {
-                onRemoved(it.id)
-            }
-        }
+        rules.forEach { deleteRuleUndoable(it.id) }
     }
 
     suspend fun ensureDefaultRoutes(reset: Boolean = false): List<RuleEntity> =
