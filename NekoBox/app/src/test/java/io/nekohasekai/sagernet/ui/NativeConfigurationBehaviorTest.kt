@@ -111,6 +111,16 @@ class NativeConfigurationBehaviorTest {
         assertTrue(s.contains("test.dialogStatus.set(2)"))
         assertFalse(s.contains("refreshSurgeStatusHeader"))
     }
+    @Test fun initialGroupLoadRunsOnlyAfterPagerAndTabCallbacksAreInstalled() {
+        val setup = source.substringAfter("adapter = GroupPagerAdapter()").substringBefore("private fun bindGroupTab(")
+        val transition = setup.indexOf("resetPageTransition()")
+        val load = setup.indexOf("adapter.reload()")
+        assertTrue(transition >= 0 && load > transition)
+        assertTrue(setup.substringBefore("adapter.reload()").contains("groupPager.adapter = adapter"))
+        val adapterBody = source.substringAfter("inner class GroupPagerAdapter").substringBefore("class GroupFragment")
+        assertFalse(Regex("init\\s*\\{\\s*reload\\(").containsMatchIn(adapterBody))
+    }
+
     @Test fun tabActionsUseStableIdAndPre26Timing() {
         val quick = File(app, "src/main/java/io/nekohasekai/sagernet/widget/QuickLongPress.kt").readText()
         assertTrue(quick.contains("TIMEOUT_MILLIS = 200L"))

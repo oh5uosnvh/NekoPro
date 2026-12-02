@@ -309,7 +309,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupTabsMediator = TabLayoutMediator(tabLayout, groupPager, false) { tab, position ->
             bindGroupTab(tab, adapter.groupList[position])
         }.also { it.attach() }
-        // Mediator observes pager changes, but clicks follow the staged transition.
+        // Mediator observes pager changes; clicks are handled by GroupPageTransition.
         tabLayout.clearOnTabSelectedListeners()
         tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
@@ -329,6 +329,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
+        // Main.immediate can resume inline. Publish and wire the adapter first.
+        adapter.reload()
     }
 
     private fun bindGroupTab(tab: TabLayout.Tab, group: ProxyGroup) {
@@ -1842,10 +1844,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             } finally {
                 restoringPager = false
             }
-        }
-
-        init {
-            reload()
         }
 
         override fun getItemCount(): Int {
