@@ -41,7 +41,7 @@ class LatencyTestOverlay(
 
     /** Real test callback: updates only the strip, never the node list. */
     fun running(done: Int, total: Int, failed: Int) {
-        if (!released) { syncGeometry(); strip.updateRunning(done, total, failed) }
+        if (!released) strip.updateRunning(done, total, failed)
     }
 
     /** Keeps the completed/interrupted result under the same strip dimensions. */

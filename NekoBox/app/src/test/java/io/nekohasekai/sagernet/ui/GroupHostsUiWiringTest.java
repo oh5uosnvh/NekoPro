@@ -56,7 +56,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
         assertTrue(helper.contains("container.addView(CheckBox(context).apply {\n                wrapCandidate()"));
     }
-    @Test public void editorUsesUnifiedManagerAndNodeSelectionUsesTitleColor() throws Exception {
+    @Test public void editorUsesUnifiedManagerAndNodeSelectionUsesOnlyOutline() throws Exception {
         String editorLayout = source("src/main/res/layout/layout_subscription_config.xml");
         String editor = source("src/main/java/io/nekohasekai/sagernet/ui/SubscriptionConfigActivity.kt");
         assertTrue(editorLayout.contains("@+id/subscription_config_date"));
@@ -68,8 +68,9 @@ public class GroupHostsUiWiringTest {
         assertFalse(editor.contains("supportActionBar?.subtitle"));
         assertFalse(source("src/main/res/layout/layout_profile.xml").contains("selected_indicator"));
         assertTrue(source("src/main/res/layout/layout_profile.xml").contains("app:strokeWidth=\"0dp\""));
-        assertTrue(source("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt")
-                .contains("profileName.setTextColor(if (selected)"));
+        String configuration = source("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt");
+        assertTrue(configuration.contains("card.strokeWidth = if (selected) selectedStrokeWidth else 0"));
+        assertFalse(configuration.contains("profileName.setTextColor(if (selected)"));
     }
     @Test public void applicationSourceDoesNotReintroduceCaptureRestrictions() throws Exception {
         try (Stream<Path> files = Files.walk(app().resolve("src/main"))) {

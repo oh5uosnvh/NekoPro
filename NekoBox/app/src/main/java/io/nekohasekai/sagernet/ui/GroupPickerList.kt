@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.text.Spannable
 import android.text.SpannableString
@@ -171,7 +170,6 @@ internal class GroupPickerAdapter(
         holder.row.isSelected = selected
         holder.nameCard.isSelected = selected
         holder.nameCard.background = card(selected)
-        holder.label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         bindLabel(holder, group)
     }
 

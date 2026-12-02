@@ -47,13 +47,15 @@ class VpnControlBarInstrumentedTest {
                 val columnGap = (4 * bar.resources.displayMetrics.density).roundToInt()
                 assertEquals(columnGap, value.left - arrowDown.right)
                 assertEquals(columnGap, unitLabel.left - value.right)
-                assertEquals((row.parent as View).width, row.right)
-                if (width == 360) assertTrue("Rates should leave space beside the toggle", row.left > 0)
+                assertEquals(0, row.left)
+                val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
+                assertTrue(leftOf(row, bar) + row.width <= leftOf(toggle, bar))
                 assertTrue("$width dp: ${value.text} ${unitLabel.text} must fit", listOf(value, unitLabel).all {
                     it.layout.lineCount == 1 && it.layout.getEllipsisCount(0) == 0 &&
                         it.paint.measureText(it.text.toString()) <= it.width + 1
                 })
                 val status = bar.findViewById<TextView>(R.id.vpn_bar_status)
+                assertTrue(leftOf(status, bar) >= leftOf(toggle, bar) + toggle.width)
                 val delay = bar.findViewById<TextView>(R.id.vpn_bar_delay)
                 val statusEnd = leftOf(status, bar) + status.layout.getLineRight(0)
                 val delayEnd = leftOf(delay, bar) + delay.layout.getLineRight(0)

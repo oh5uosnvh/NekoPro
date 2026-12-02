@@ -11,7 +11,6 @@ import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -57,7 +56,6 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var contentWidth = 0f
     private var sessionWidth = 0f
     private var maxWidth = Int.MAX_VALUE
-    private var widthAnimator: ValueAnimator? = null
     private var slideAnimator: ValueAnimator? = null
     /** Single scene offset; surface, glyphs and border always move together. */
     private var stripOffset = 0f
@@ -67,7 +65,11 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var onCancel: (() -> Unit)? = null
     private var cancelLeft = 0f
     private var counterWidth = 0f
-    private var counterAnimator: ValueAnimator? = null
+    private var counterText = "0/0"
+    private var failedText = "0"
+    private var resultFailureText = ""
+    private var cancelWidth = 0f
+    private var textGap = 0f
     private var runningSnapshot = false
     private var cancelPressed = false
 
@@ -78,6 +80,7 @@ class LatencyTestStrip @JvmOverloads constructor(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         surfacePaint.style = Paint.Style.FILL
         refreshTheme()
+        refreshMetrics()
     }
 
     val state: State get() = current
@@ -102,23 +105,21 @@ class LatencyTestStrip @JvmOverloads constructor(
         }
         if (measuredHeight > 0 && barHeight != measuredHeight) { barHeight = measuredHeight; changed = true }
         refreshTheme()
+        refreshMetrics()
+        if (current == State.RUNNING) resizeRunning()
         if (changed) requestLayout()
         invalidate()
     }
 
     fun setAvailableWidth(width: Int) {
         maxWidth = width.coerceAtLeast(dp(48))
-        targetWidth = intrinsicWidth().coerceAtMost(maxWidth).toFloat()
-        if (current == State.RUNNING) sessionWidth = max(sessionWidth, targetWidth)
-        if (animatedWidth == 0f || current == State.HIDDEN) animatedWidth = targetWidth
-        if (current == State.RUNNING && contentWidth == 0f) contentWidth = targetWidth
-        else animateContentWidth(targetWidth)
+        if (current == State.RUNNING) resizeRunning()
+        else if (current == State.HIDDEN) animatedWidth = intrinsicWidth().coerceAtMost(maxWidth).toFloat()
         invalidate()
     }
 
     fun showRunning(done: Int, total: Int, failed: Int) {
         stopRetire()
-        widthAnimator?.cancel(); widthAnimator = null
         generation++
         current = State.RUNNING
         this.done = done.coerceAtLeast(0)
@@ -131,47 +132,47 @@ class LatencyTestStrip @JvmOverloads constructor(
         stopSlide()
         visibility = VISIBLE
         ViewCompat.setAccessibilityPaneTitle(this, "延迟测试进行中")
-        contentDescription = "延迟测试：${this.done}/${this.total}，失败 ${this.failed}，可取消"
-        textPaint.textSize = sizePx; textPaint.typeface = typeface
-        counterWidth = textPaint.measureText("${this.done}/${this.total}")
-        // Reserve enough for the eventual result so completing never resizes
-        // the surface. This is a content width, not the full screen width.
-        val resultBudget = textPaint.measureText("测试完成") + gap() +
-            textPaint.measureText("可用:${this.total}") + gap() +
-            textPaint.measureText("超时:${this.total}") + paddingStartPx() + paddingEndPx()
-        val width = max(intrinsicWidth().toFloat(), resultBudget).coerceAtMost(maxWidth.toFloat())
-        sessionWidth = width
-        animatedWidth = width
-        contentWidth = width
-        targetWidth = width
-        invalidate()
+        cacheProgressText()
+        resizeRunning()
         translationX = 0f
-        stripOffset = -width
-        animateStripOffset(-width, 0f) {
-            if (current == State.RUNNING) startSpinner()
-        }
+        animateStripOffset(-sessionWidth, 0f)
         startSpinner()
         invalidate()
     }
 
     fun updateRunning(done: Int, total: Int, failed: Int) {
-        if (current != State.RUNNING) showRunning(done, total, failed) else {
-            this.done = done.coerceAtLeast(0)
-            this.total = total.coerceAtLeast(0)
-            this.failed = failed.coerceAtLeast(0)
-            contentDescription = "延迟测试：${this.done}/${this.total}，失败 ${this.failed}，可取消"
-            textPaint.textSize = sizePx; textPaint.typeface = typeface
-            val next = textPaint.measureText("${this.done}/${this.total}")
-            counterAnimator?.removeAllListeners(); counterAnimator?.cancel()
-            counterAnimator = ValueAnimator.ofFloat(counterWidth, next).apply {
-                duration = 240L
-                addUpdateListener { counterWidth = it.animatedValue as Float; invalidate() }
-                start()
-            }
-            sessionWidth = max(sessionWidth, intrinsicWidth().coerceAtMost(maxWidth).toFloat())
-            animateContentWidth(sessionWidth)
-            invalidate()
-        }
+        if (current != State.RUNNING) return showRunning(done, total, failed)
+        if (this.done == done && this.total == total && this.failed == failed) return
+        val totalChanged = this.total != total
+        this.done = done.coerceAtLeast(0)
+        this.total = total.coerceAtLeast(0)
+        this.failed = failed.coerceAtLeast(0)
+        cacheProgressText()
+        if (totalChanged) resizeRunning()
+        invalidate()
+    }
+
+    private fun cacheProgressText() {
+        counterText = "$done/$total"
+        failedText = failed.toString()
+        contentDescription = "延迟测试：$counterText，失败 $failedText，可取消"
+    }
+
+    private fun resizeRunning() {
+        // Reserve counter slots from the total. Progress only repaints the text.
+        val maxDigit = ('0'..'9').maxOf { textPaint.measureText(it.toString()) }
+        val digits = total.toString().length
+        counterWidth = 2 * digits * maxDigit + textPaint.measureText("/")
+        val horizontal = paddingStartPx() + paddingEndPx()
+        val runningBudget = spinnerSize(barHeight.toFloat()) + counterWidth + digits * maxDigit +
+            cancelWidth + 3 * textGap + horizontal
+        val resultBudget = max(textPaint.measureText("测试完成"), textPaint.measureText("测试中断")) +
+            textPaint.measureText("可用:$total") + textPaint.measureText(failureSummary(total)) +
+            2 * textGap + horizontal
+        sessionWidth = max(dp(72).toFloat(), max(runningBudget, resultBudget)).coerceAtMost(maxWidth.toFloat())
+        animatedWidth = sessionWidth
+        contentWidth = sessionWidth
+        targetWidth = sessionWidth
     }
 
     fun showResult(available: Int, failed: Int, interrupted: Boolean = false) {
@@ -182,16 +183,16 @@ class LatencyTestStrip @JvmOverloads constructor(
         stopSlide()
         this.available = available.coerceAtLeast(0)
         this.failed = failed.coerceAtLeast(0)
+        resultFailureText = failureSummary(this.failed)
         this.interrupted = interrupted
         message = ""
         resultFraction = 0f
         visibility = VISIBLE
-        stopWidth()
         targetWidth = (if (sessionWidth > 0f) sessionWidth else intrinsicWidth().toFloat()).coerceAtMost(maxWidth.toFloat())
         animatedWidth = targetWidth
         contentWidth = targetWidth
         ViewCompat.setAccessibilityPaneTitle(this, if (interrupted) "测试中断" else "测试完成")
-        contentDescription = "${if (interrupted) "测试中断" else "测试完成"}，可用:${this.available}，超时:${this.failed}"
+        contentDescription = "${if (interrupted) "测试中断" else "测试完成"}，可用:${this.available}，$resultFailureText"
         val token = generation
         slideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 420L
@@ -221,7 +222,6 @@ class LatencyTestStrip @JvmOverloads constructor(
         interrupted = false
         resultFraction = 0f
         visibility = VISIBLE
-        stopWidth()
         sessionWidth = intrinsicWidth().coerceAtMost(maxWidth).toFloat()
         targetWidth = sessionWidth
         animatedWidth = targetWidth
@@ -241,8 +241,7 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     fun release() {
         generation++
-        stopRetire(); stopSpinner(); stopSlide(); stopWidth(); stopStripAnimation()
-        counterAnimator?.removeAllListeners(); counterAnimator?.cancel(); counterAnimator = null
+        stopRetire(); stopSpinner(); stopSlide(); stopStripAnimation()
         current = State.HIDDEN
         runningSnapshot = false
         translationX = 0f
@@ -307,33 +306,33 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private fun drawRunning(canvas: Canvas, w: Float, h: Float) {
         textPaint.color = foregroundColor; textPaint.textSize = sizePx; textPaint.typeface = typeface
-        val gap = gap()
         val cy = h / 2f
-        val spinnerSize = min(h * .42f, dp(18).toFloat())
+        val spinnerSize = spinnerSize(h)
         val spinnerCx = paddingStartPx() + spinnerSize / 2f
-        val phase = (SystemClock.uptimeMillis() % 900L).toFloat() / 900f
+        val phase = if (current == State.RUNNING) (SystemClock.uptimeMillis() % 900L) * .4f else 0f
+        val save = canvas.save()
+        canvas.rotate(phase, spinnerCx, cy)
         for (i in 0 until 12) {
-            val a = (i / 12f + phase) * (Math.PI * 2).toFloat()
             val alpha = (45 + i * 18).coerceAtMost(235)
             spinnerPaint.color = green; spinnerPaint.alpha = alpha
-            canvas.drawCircle(spinnerCx + kotlin.math.sin(a) * spinnerSize * .38f,
-                cy - kotlin.math.cos(a) * spinnerSize * .38f, max(1f, density * 1.25f), spinnerPaint)
+            canvas.drawCircle(spinnerCx + spinnerX[i] * spinnerSize,
+                cy + spinnerY[i] * spinnerSize, max(1f, density * 1.25f), spinnerPaint)
         }
-        var x = spinnerCx + spinnerSize / 2f + gap
-        drawText(canvas, "$done/$total", x, cy, foregroundColor)
-        x += counterWidth + gap
-        x = drawText(canvas, failed.toString(), x, cy, red)
-        cancelLeft = w - paddingEndPx() - textPaint.measureText("取消")
-        if (current == State.RUNNING) drawText(canvas, "取消", cancelLeft, cy, accent)
+        canvas.restoreToCount(save)
+        val x = spinnerCx + spinnerSize / 2f + textGap
+        paintText(canvas, counterText, x, cy, foregroundColor)
+        paintText(canvas, failedText, x + counterWidth + textGap, cy, red)
+        cancelLeft = w - paddingEndPx() - cancelWidth
+        if (current == State.RUNNING) paintText(canvas, "取消", cancelLeft, cy, accent)
     }
 
     private fun drawResult(canvas: Canvas, w: Float, h: Float) {
         textPaint.textSize = sizePx; textPaint.typeface = typeface
-        val cy = h / 2f; val gap = gap(); var x = paddingStartPx()
+        val cy = h / 2f; val gap = textGap; var x = paddingStartPx()
         val title = if (interrupted) "测试中断" else "测试完成"
         val needed = if (current == State.EMPTY) textPaint.measureText(message.toString())
             else textPaint.measureText(title) + gap + textPaint.measureText("可用:$available") +
-                gap + textPaint.measureText("超时:$failed")
+                gap + textPaint.measureText(resultFailureText)
         val room = (w - paddingStartPx() - paddingEndPx()).coerceAtLeast(1f)
         val save = canvas.save()
         // Preserve the same outer surface even for large result counts. Only its
@@ -345,33 +344,45 @@ class LatencyTestStrip @JvmOverloads constructor(
         else {
             x = drawText(canvas, title, x, cy, foregroundColor) + gap
             x = drawText(canvas, "可用:$available", x, cy, green) + gap
-            drawText(canvas, "超时:$failed", x, cy, red)
+            paintText(canvas, resultFailureText, x, cy, red)
         }
         canvas.restoreToCount(save)
     }
 
     private fun drawText(canvas: Canvas, value: String, x: Float, cy: Float, color: Int): Float {
+        paintText(canvas, value, x, cy, color)
+        return x + textPaint.measureText(value)
+    }
+
+    private fun paintText(canvas: Canvas, value: String, x: Float, cy: Float, color: Int) {
         textPaint.color = color
         val baseline = cy - (textPaint.ascent() + textPaint.descent()) / 2f
         canvas.drawText(value, x, baseline, textPaint)
-        return x + textPaint.measureText(value)
     }
 
     private fun intrinsicWidth(): Int {
         textPaint.textSize = sizePx; textPaint.typeface = typeface
-        val gap = gap(); val horizontal = paddingStartPx() + paddingEndPx()
+        val gap = textGap; val horizontal = paddingStartPx() + paddingEndPx()
         val content = when (current) {
             State.RUNNING -> min(barHeight * .42f, dp(18).toFloat()) + gap +
                 textPaint.measureText("$done/$total") + gap + textPaint.measureText(failed.toString()) + gap + textPaint.measureText("取消")
             State.RESULT -> textPaint.measureText(if (interrupted) "测试中断" else "测试完成") + gap +
-                textPaint.measureText("可用:$available") + gap + textPaint.measureText("超时:$failed")
+                textPaint.measureText("可用:$available") + gap + textPaint.measureText(resultFailureText)
             State.EMPTY -> textPaint.measureText(message.toString())
             State.HIDDEN -> textPaint.measureText("测试完成")
         }
         return ceil(content + horizontal).toInt().coerceAtLeast(dp(72))
     }
 
-    private fun gap(): Float { textPaint.textSize = sizePx; return max(1f, textPaint.measureText("中")) }
+    private fun refreshMetrics() {
+        textPaint.textSize = sizePx
+        textPaint.typeface = typeface
+        textGap = max(1f, textPaint.measureText("中"))
+        cancelWidth = textPaint.measureText("取消")
+    }
+
+    private fun failureSummary(count: Int) = resources.getString(R.string.connection_test_failed_count, count)
+    private fun spinnerSize(height: Float) = min(height * .42f, dp(18).toFloat())
     private fun paddingStartPx(): Float = max(dp(12).toFloat(), barHeight * .42f)
     private fun paddingEndPx(): Float = max(dp(12).toFloat(), barHeight * .42f)
     private fun dp(v: Int) = (v * density + .5f).toInt()
@@ -385,26 +396,14 @@ class LatencyTestStrip @JvmOverloads constructor(
     }
 
     companion object {
+        private val spinnerX = FloatArray(12) { (kotlin.math.sin(it * Math.PI / 6) * .38).toFloat() }
+        private val spinnerY = FloatArray(12) { (-kotlin.math.cos(it * Math.PI / 6) * .38).toFloat() }
         internal fun defaultHeight(density: Float): Int = (34 * density + .5f).toInt().coerceAtLeast(1)
     }
 
     private fun resolve(attr: Int, fallback: Int): Int {
         val value = context.obtainStyledAttributes(intArrayOf(attr))
         return try { value.getColor(0, fallback) } finally { value.recycle() }
-    }
-
-    private fun animateContentWidth(to: Float) {
-        if (to <= 0f || current == State.HIDDEN) return
-        targetWidth = to
-        val from = if (contentWidth > 0f) contentWidth else to
-        stopWidth()
-        if (kotlin.math.abs(from - to) < .5f) { contentWidth = to; invalidate(); return }
-        widthAnimator = ValueAnimator.ofFloat(from, to).apply {
-            duration = 240L
-            addUpdateListener { contentWidth = it.animatedValue as Float; invalidate() }
-            doOnEnd { contentWidth = to; widthAnimator = null; invalidate() }
-            start()
-        }
     }
 
     private fun startSpinner() {
@@ -419,10 +418,6 @@ class LatencyTestStrip @JvmOverloads constructor(
     private fun stopSlide() {
         slideAnimator?.removeAllListeners(); slideAnimator?.removeAllUpdateListeners()
         slideAnimator?.cancel(); slideAnimator = null
-    }
-    private fun stopWidth() {
-        widthAnimator?.removeAllListeners(); widthAnimator?.removeAllUpdateListeners()
-        widthAnimator?.cancel(); widthAnimator = null
     }
     private fun stopRetire() { retire?.let(::removeCallbacks); retire = null }
     private fun stopStripAnimation() {

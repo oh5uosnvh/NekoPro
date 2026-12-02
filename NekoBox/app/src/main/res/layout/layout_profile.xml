@@ -11,6 +11,7 @@
     app:cardBackgroundColor="@color/pre26_card_surface"
     app:cardCornerRadius="@dimen/profile_card_corner_radius"
     app:cardElevation="0dp"
+    app:strokeColor="?attr/colorPrimary"
     app:strokeWidth="0dp">
 
     <FrameLayout
@@ -54,8 +55,8 @@
                         android:lineBreakWordStyle="none"
                         android:includeFontPadding="true"
                         android:textAppearance="?android:attr/textAppearanceSmall"
-                        android:textColor="?android:attr/textColorPrimary"
-                        android:textStyle="bold"
+                        android:textColor="@color/surge_text_primary"
+                        android:textStyle="normal"
                         tools:text="@string/profile_name" />
                 </LinearLayout>
 
@@ -186,7 +187,7 @@
                     app:autoSizeMaxTextSize="14sp"
                     app:autoSizeStepGranularity="1sp" />
 
-                <TextView
+                <io.nekohasekai.sagernet.ui.CardLatencyTextView
                     android:id="@+id/profile_status"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

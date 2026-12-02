@@ -16,7 +16,6 @@ open class AnimatedPopupWindow(
     focusable: Boolean,
     anchor: View? = null,
 ) : PopupWindow(content, width, height, focusable) {
-    private var backdrop: DialogBackdrop.Lease? = null
     private var closing = false
     private var immediate = false
     private var afterAnimatedDismiss: (() -> Unit)? = null
@@ -54,18 +53,7 @@ open class AnimatedPopupWindow(
         })
     }
 
-    /** Opt in after showing a modal choice surface. */
-    internal fun acquireChoiceBackdrop(anchor: View) {
-        if (isShowing && !closing && backdrop == null) backdrop = DialogBackdrop.acquire(anchor)
-    }
-
-    private fun releaseBackdrop() {
-        backdrop?.close()
-        backdrop = null
-    }
-
     private fun superDismiss() {
-        releaseBackdrop()
         anchorView?.removeOnAttachStateChangeListener(anchorAttach)
         immediate = true
         super.dismiss()
@@ -107,7 +95,6 @@ open class AnimatedPopupWindow(
             return
         }
         closing = true
-        releaseBackdrop()
         PopupEntrance.exit(contentView, isAboveAnchor, anchorView) {
             // PopupEntrance has already cancelled its session before this runs.
             val callback = afterAnimatedDismiss

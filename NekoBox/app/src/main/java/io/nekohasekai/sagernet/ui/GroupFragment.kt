@@ -191,7 +191,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 (activity as? MainActivity)?.launchNewGroup()
             }
 
-            R.id.action_recover_deleted_groups -> undoManager.offerLatest(DeleteUndoScope.GROUPS)
             R.id.action_update_all -> {
                 MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                     .setMessage(R.string.update_all_subscription)

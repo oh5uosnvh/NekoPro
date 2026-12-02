@@ -48,7 +48,7 @@ class VpnControlBar @JvmOverloads constructor(
     }
 
     private val statusDot = View(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
-    private val status = label(14f, R.color.vpn_bar_text, Gravity.START, bold = true).apply { id = R.id.vpn_bar_status }
+    private val status = label(14f, R.color.vpn_bar_text, Gravity.END, bold = true).apply { id = R.id.vpn_bar_status }
     private val latency = label(14f, R.color.vpn_bar_muted, Gravity.END, bold = true).apply { id = R.id.vpn_bar_delay }
     private val down = RateRow("\u25bc", R.id.vpn_bar_down_arrow)
     private val up = RateRow("\u25b2", R.id.vpn_bar_up_arrow)
@@ -57,17 +57,18 @@ class VpnControlBar @JvmOverloads constructor(
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         addView(LinearLayout(context).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) })
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             addView(status, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(statusDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginStart = dp(6) })
         }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(latency, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(4)
+            marginEnd = dp(14)
         })
     }
     private val rates = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
         addView(down, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(up, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(5)
@@ -80,9 +81,9 @@ class VpnControlBar @JvmOverloads constructor(
         setPaddingRelative(dp(14), dp(8), dp(14), dp(8))
         background = shape(color(R.color.vpn_bar_panel), 30)
         elevation = dp(4).toFloat()
-        addView(connection, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(toggle, LinearLayout.LayoutParams(dp(60), dp(60)))
         addView(rates, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(toggle, LinearLayout.LayoutParams(dp(60), dp(60)))
+        addView(connection, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
     private var dotAnimator: ValueAnimator? = null
     private var breathe = false
@@ -113,10 +114,7 @@ class VpnControlBar @JvmOverloads constructor(
         val rateSp = if (compact) 11 else 13
         val side = ((panelWidth - 2 * padding - dp(60)) / 2).coerceAtLeast(0)
         status.fit(statusSp, side - dp(8) - dp(6))
-        val statusEnd = (dp(8) + dp(6) + ceil(status.paint.measureText(status.text.toString())).toInt()).coerceAtMost(side)
-        latency.fit(statusSp, statusEnd)
-        val delayPadding = (side - statusEnd).coerceAtLeast(0)
-        if (latency.paddingEnd != delayPadding) latency.setPaddingRelative(0, 0, delayPadding, 0)
+        latency.fit(statusSp, side - dp(14))
         if (layoutTextSize != statusSp || rateLayoutWidth != side) {
             layoutTextSize = statusSp
             rateLayoutWidth = side

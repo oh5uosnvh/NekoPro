@@ -27,8 +27,8 @@
 
         <ImageView
             android:id="@+id/itemicon"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="@dimen/app_picker_icon_size"
+            android:layout_height="@dimen/app_picker_icon_size"
             android:importantForAccessibility="no"
             android:scaleType="fitCenter"
             tools:src="@android:drawable/sym_def_app_icon" />

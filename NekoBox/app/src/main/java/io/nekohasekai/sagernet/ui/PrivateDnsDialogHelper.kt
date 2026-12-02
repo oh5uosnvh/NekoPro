@@ -352,8 +352,8 @@ object PrivateDnsDialogHelper {
             textSize = 14f
             setPadding(dp2px(12), dp2px(10), dp2px(12), dp2px(10))
             background = GradientDrawable().apply {
-                setColor(androidx.core.content.ContextCompat.getColor(activity, R.color.pre26_inset_surface))
-                cornerRadius = activity.resources.getDimension(R.dimen.ui_unified_input_radius)
+                setStroke(dp2px(1), MaterialColors.getColor(root, R.attr.colorOutline, 0xFF777777.toInt()))
+                cornerRadius = dp2px(14).toFloat()
             }
         }
         val editorHeight = (activity.resources.configuration.screenHeightDp * 0.42f).toInt().coerceIn(128, 260)

@@ -5,5 +5,5 @@
     
 <dimen name="popup_corner_radius">24dp</dimen>
     
-<dimen name="choice_corner_radius">24dp</dimen>
+<dimen name="choice_corner_radius">20dp</dimen>
     </resources>

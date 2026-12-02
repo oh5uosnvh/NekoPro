@@ -382,7 +382,7 @@ internal class FlMenuPopup(
             fun addIcon() {
                 item.icon?.let { original ->
                     val drawable = original.constantState?.newDrawable()?.mutate() ?: original.mutate()
-                    DrawableCompat.setTint(drawable, if (item.isChecked) accentColor else titleColor)
+                    DrawableCompat.setTint(drawable, titleColor)
                     addView(ImageView(context).apply {
                         setImageDrawable(drawable)
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -393,14 +393,9 @@ internal class FlMenuPopup(
             }
             addIcon()
 
-            val color = when {
-                !item.isEnabled -> hintColor
-                item.isChecked -> accentColor
-                else -> titleColor
-            }
             addView(TextView(context).apply {
                 text = item.title
-                setTextColor(color)
+                setTextColor(if (item.isEnabled) titleColor else hintColor)
                 textSize = 15f
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,

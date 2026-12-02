@@ -14,7 +14,7 @@ internal fun Snackbar.useCardSurface(): Snackbar = apply {
     val ink = if (night) Color.WHITE else Color.BLACK
     setBackgroundTintList(null)
     view.background = GradientDrawable().apply {
-        cornerRadius = resources.getDimension(R.dimen.ui_unified_card_radius)
+        cornerRadius = resources.getDimension(R.dimen.ui_unified_snackbar_radius)
         setColor(ContextCompat.getColor(context, R.color.pre26_card_surface))
     }
     setTextColor(ink)

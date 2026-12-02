@@ -3,7 +3,6 @@ package io.nekohasekai.sagernet.widget
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -23,13 +22,14 @@ object ThemedChoiceStyle {
 
     fun itemCard(context: Context, selected: Boolean): GradientDrawable {
         val radius = context.resources.getDimension(R.dimen.choice_corner_radius)
-        if (selected) return SelectedMenuBackground.outline(context, radius)
-
         val foreground = color(context, android.R.attr.textColorPrimary)
+        val fill = ColorUtils.setAlphaComponent(foreground, (Color.alpha(foreground) * NEUTRAL_FILL_ALPHA).toInt())
+        if (selected) return SelectedMenuBackground.outline(context, radius, fill)
+
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
-            setColor(ColorUtils.setAlphaComponent(foreground, (Color.alpha(foreground) * NEUTRAL_FILL_ALPHA).toInt()))
+            setColor(fill)
         }
     }
 
@@ -38,7 +38,6 @@ object ThemedChoiceStyle {
         row.isSelected = selected
         label.isSelected = selected
         label.background = itemCard(label.context, selected)
-        label.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         label.setTextColor(color(label.context, android.R.attr.textColorPrimary))
         label.maxWidth = (maximumPopupWidth(label.context) - dp(label.context, 20)).coerceAtLeast(1)
     }
@@ -52,7 +51,7 @@ object ThemedChoiceStyle {
     private object MenuOutline : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: Outline) {
             outline.setRoundRect(0, 0, view.width, view.height,
-                view.resources.getDimension(R.dimen.popup_corner_radius))
+                view.resources.getDimension(R.dimen.ui_unified_popup_radius))
         }
     }
 

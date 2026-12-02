@@ -717,7 +717,7 @@ internal class TopBarController(
         private val container = FrameLayout(popupContext).apply {
             // Only this fixed, non-scrolling frame paints the border. Leave an inset so
             // children/recovery animations cannot draw over its top/bottom edges.
-            background = roundedCard()
+            background = io.nekohasekai.sagernet.widget.MenuAppearance.popupBackground(context)
             clipToOutline = true
             val border = resources.getDimensionPixelSize(R.dimen.card_stroke_width)
             setPadding(border, border, border, border)
@@ -792,7 +792,6 @@ internal class TopBarController(
                     if (position >= 0) layout.scrollToPositionWithOffset(position, saved.offset)
                 }
                 popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
-                popup.acquireChoiceBackdrop(anchor)
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
                     popup.isAboveAnchor, anchor)
                 // Reopening before a previous write's notification must not revive old order.
@@ -978,39 +977,8 @@ internal class TopBarController(
         override suspend fun groupUpdated(groupId: Long) = onMainDispatcher { requestRefresh() }
     }
 
-    /**
-     * 弹出列表的卡片背景：圆角 + 描边。
-     *
-     * 数值与项目统一样式 bg_popup_menu.xml 对齐（⋮/📄+ 那些菜单用的就是它）：
-     *   corners = @dimen/popup_corner_radius (12dp)
-     *   stroke  = @dimen/card_stroke_width (1dp) + @color/card_stroke (#29000000)
-     * 直接用 xml 会带 ?attr/colorSurface（按主题解析），这里照数值用 GradientDrawable
-     * 画，solid 走解析后的 colorBackground，保证和主题一致。
-     */
-    /**
-     * ☴ 列表里每个配置名称的圆角矩形背景。
-     *
-     * **颜色跟着主题走，不是固定色**：
-     *   底色 = ?attr/colorPrimary 在运行时解析后取 16% alpha，
-     *   与抽屉菜单选中项（res/color/nav_item_fill.xml）完全同源 ——
-     *   那边就是 `?attr/colorPrimary` + alpha 0.16。
-     *   所以换主题（含日间/夜间、各种配色）时这里会自动跟着变。
-     *
-     * 圆角同样取主题里那套：@dimen/nav_item_corner_radius (14dp)。
-     *
-     * 选中项额外描一圈主题色边 —— 与配置列表里「选定了节点」一模一样
-     * （ConfigurationFragment#applySelected）：
-     *   strokeColor = colorPrimary
-     *   strokeWidth = @dimen/card_stroke_width_selected (2dp)
-     * 这样当前分组一眼可见。
-     *
-     * 注意不要改成 setColor(固定值)：一旦写死，切主题就不会跟着变了。
-     */
     private fun groupItemCard(selected: Boolean): Drawable =
         io.nekohasekai.sagernet.widget.ThemedChoiceStyle.itemCard(context, selected)
-
-    private fun roundedCard(): Drawable =
-        io.nekohasekai.sagernet.widget.MenuAppearance.background(context)
 
     private fun dotDrawable(color: Int): Drawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL

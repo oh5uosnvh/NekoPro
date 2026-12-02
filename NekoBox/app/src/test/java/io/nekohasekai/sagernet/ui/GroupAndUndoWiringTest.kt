@@ -26,7 +26,6 @@ class GroupAndUndoWiringTest {
     @Test fun savedUndoIsOfferedOnlyFromMenuActionsAndLiveUndoUsesTheBatchId() {
         val entries = listOf(
             Triple("ConfigurationFragment", "add_profile_menu", "nodes"),
-            Triple("GroupFragment", "add_group_menu", "groups"),
             Triple("RouteFragment", "route_unified_actions", "routes"),
         )
         val action = Regex("\\.offerLatest\\(|\\.restore\\(DeleteUndoScope")
@@ -40,6 +39,8 @@ class GroupAndUndoWiringTest {
             assertTrue((0 until items.length).any { (items.item(it) as Element).getAttribute("android:id") == "@+id/$id" })
         }
         assertFalse(action.containsMatchIn(source("ui/ConfigurationGroupActions")))
+        assertFalse(action.containsMatchIn(source("ui/GroupFragment")))
+        assertFalse(File(app, "src/main/res/menu/add_group_menu.xml").readText().contains("recover_deleted"))
         val snackbar = source("widget/DurableUndoSnackbar")
         val live = snackbar.substringAfter("fun show(").substringBefore("fun offerLatest(")
         assertTrue(live.contains("display(batch, message)"))

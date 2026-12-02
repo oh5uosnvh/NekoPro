@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="connection_test_reset">Connection reset</string>
+    <string name="connection_test_failed_count">Failed: %1$d</string>
     <style name="LatencyDialogNumber">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">wrap_content</item>

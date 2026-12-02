@@ -16,9 +16,6 @@ object MenuAppearance {
     fun popupSurfaceColor(context: Context): Int =
         ContextCompat.getColor(context, R.color.surge_canvas)
 
-    // The TopBarController group picker uses the theme-derived surface.
-    fun background(context: Context): GradientDrawable = background(context, surfaceColor(context))
-
     fun popupBackground(context: Context): GradientDrawable = background(context, popupSurfaceColor(context))
 
     fun background(context: Context, fill: Int): GradientDrawable = GradientDrawable().apply {

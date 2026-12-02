@@ -1,7 +1,8 @@
 <resources>
     <string name="clear">Clear</string>
-    <dimen name="ui_unified_popup_radius">30dp</dimen>
-    <dimen name="ui_unified_card_radius">28dp</dimen>
+    <dimen name="ui_unified_popup_radius">22dp</dimen>
+    <dimen name="ui_unified_card_radius">22dp</dimen>
+    <dimen name="ui_unified_snackbar_radius">28dp</dimen>
     <dimen name="ui_unified_input_radius">22dp</dimen>
     <string name="ui_unified_drag_speed">Card drag speed</string>
     <string name="ui_unified_drag_speed_summary">%1$s / 10 · constant edge scroll speed</string>

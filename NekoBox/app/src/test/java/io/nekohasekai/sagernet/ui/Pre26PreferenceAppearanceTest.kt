@@ -58,6 +58,8 @@ class Pre26PreferenceAppearanceTest {
 
     private fun Element.item(name: String) = elements("item").single { it.getAttribute("name") == name }.textContent.trim()
 
+    private fun source(path: String) = File(main, "java/io/nekohasekai/sagernet/$path.kt").readText()
+
     @Test fun dayAndNightSwatchesReachTheCardListsAndSettingsEditors() {
         val swatches = mapOf(
             "values" to ("#EEECEF" to "#FCF8F9"),
@@ -101,10 +103,32 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("false", styles.getValue(material).item("elevationOverlayEnabled"))
         val fill = xml("drawable/pre26_dialog_background.xml").elements("solid").single()
         assertEquals("@color/pre26_card_surface", fill.getAttributeNS(android, "color"))
+        val background = xml("drawable/pre26_dialog_background.xml")
+        for (edge in listOf("Left", "Top", "Right", "Bottom")) {
+            assertEquals("24dp", background.getAttributeNS(android, "inset$edge"))
+        }
         val nestedField = xml("drawable/bg_pre26_inset_field.xml")
         assertEquals("@color/pre26_inset_surface", nestedField.elements("solid").single().getAttributeNS(android, "color"))
         assertEquals("@dimen/ui_unified_input_radius", nestedField.elements("corners").single().getAttributeNS(android, "radius"))
         assertEquals("0dp", xml("layout/layout_profile.xml").getAttributeNS(app, "strokeWidth"))
+    }
+
+    @Test fun inputDialogsRetainTheOriginalFieldSpacingAndBackground() {
+        for (layout in listOf("password_dialog", "urltest_preference_dialog")) {
+            val field = xml("layout/layout_$layout.xml")
+                .elements("com.google.android.material.textfield.TextInputLayout").single()
+            assertFalse(field.hasAttribute("style"))
+            assertEquals("@color/pre26_card_surface", field.getAttributeNS(app, "boxBackgroundColor"))
+            assertEquals("20dp", field.getAttributeNS(android, "layout_marginStart"))
+            assertEquals("20dp", field.getAttributeNS(android, "layout_marginEnd"))
+        }
+        val editor = source("widget/CopyableEditTextPreferenceDialog")
+        assertTrue(editor.contains("android.R.attr.editTextBackground"))
+        assertTrue(editor.contains("LayerDrawable(arrayOf(fill, underline))"))
+        assertTrue(editor.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE"))
+        assertFalse(editor.contains("bg_pre26_inset_field"))
+        assertFalse(editor.contains("et.setPaddingRelative"))
+        assertTrue(editor.contains("return dialog.withDialogBackdrop()"))
     }
 
     @Test fun layoutCardsAndInsetFieldsAreBorderless() {
@@ -135,13 +159,11 @@ class Pre26PreferenceAppearanceTest {
             assertEquals("@drawable/bg_surge_popup_menu", styles.getValue(style).item("android:popupBackground"))
         }
         assertEquals("@color/surge_surface", styles.getValue("Theme.SagerNet").item("colorSurface"))
-        fun source(path: String) = File(main, "java/$path.kt").readText()
-        val packageDir = "io/nekohasekai/sagernet"
-        val preference = source("moe/matsuri/nb4a/ui/SimpleMenuPreference")
-        val choice = source("$packageDir/widget/ChoiceMenuPopup")
-        val flMenu = source("$packageDir/widget/FlMenu")
-        val appearance = source("$packageDir/widget/MenuAppearance")
-        val picker = source("$packageDir/ui/TopBarController")
+        val preference = File(main, "java/moe/matsuri/nb4a/ui/SimpleMenuPreference.kt").readText()
+        val choice = source("widget/ChoiceMenuPopup")
+        val flMenu = source("widget/FlMenu")
+        val appearance = source("widget/MenuAppearance")
+        val picker = source("ui/TopBarController")
         assertTrue(preference.contains("findViewById<TextView>(android.R.id.title)"))
         assertTrue(preference.contains("ChoiceMenuPopup(target, title,"))
         assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
@@ -149,8 +171,15 @@ class Pre26PreferenceAppearanceTest {
         assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
         assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.surge_canvas)"))
         assertTrue(appearance.contains("getDimension(R.dimen.ui_unified_popup_radius)"))
-        assertTrue(appearance.contains("background(context, surfaceColor(context))"))
-        assertTrue(picker.contains("MenuAppearance.background(context)"))
+        assertTrue(picker.contains("MenuAppearance.popupBackground(context)"))
+        assertTrue(choice.contains("DialogBackdrop.acquire(anchor)"))
+        for (ordinaryMenu in listOf(flMenu, picker, source("widget/AnimatedPopupWindow"))) {
+            assertFalse(ordinaryMenu.contains("DialogBackdrop"))
+            assertFalse(ordinaryMenu.contains("acquireChoiceBackdrop"))
+        }
+        val radius = xml("values/ui_unified.xml").elements("dimen")
+            .single { it.getAttribute("name") == "ui_unified_popup_radius" }
+        assertEquals("22dp", radius.textContent.trim())
     }
 
     @Test fun routeCardUsesPre26ElevationAndOutboundAlignment() {

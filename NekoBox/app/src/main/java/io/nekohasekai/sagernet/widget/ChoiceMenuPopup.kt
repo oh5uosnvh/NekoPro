@@ -13,7 +13,8 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import io.nekohasekai.sagernet.R
 
-/** Own the *visible* exit, then remove the window before delivering a choice.
+/** Anchored form preference dialog. Its host backdrop follows the visible popup motion.
+ * Own the *visible* exit, then remove the window before delivering a choice.
  * PopupWindow.OnDismissListener alone is too early when platform exit transitions are enabled.
  */
 internal class ChoiceMenuPopup(

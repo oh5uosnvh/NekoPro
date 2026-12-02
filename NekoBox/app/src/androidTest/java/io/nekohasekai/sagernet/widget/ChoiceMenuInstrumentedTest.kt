@@ -8,10 +8,14 @@ import android.view.ContextThemeWrapper
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,29 +43,64 @@ class ChoiceMenuInstrumentedTest {
             }
             assertEquals(listOf("Basic", "Subscription"), labels.map { it.text.toString() })
             assertTrue(labels.all { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 })
-            assertTrue(labels.first().typeface.isBold)
+            assertEquals(labels[1].typeface.style, labels[0].typeface.style)
+            assertEquals(labels[1].currentTextColor, labels[0].currentTextColor)
         } finally {
             popup.cancelImmediately()
         }
     }
 
-    @Test fun selectedOptionDrawsOnlyTheThemeStroke() = onMain { context ->
-        val adapter = ThemedChoiceAdapter(context) { 0 }.apply { add("Selected") }
-        val label = adapter.getView(0, null, FrameLayout(context))
-            .findViewById<TextView>(R.id.choice_menu_label)
+    @Test fun selectedOptionAddsOnlyTheThemeStrokeToTheNormalRow() = onMain { context ->
+        val adapter = ThemedChoiceAdapter(context) { 0 }.apply { addAll("Selected", "Idle") }
+        val parent = FrameLayout(context)
+        val selected = adapter.getView(0, null, parent).findViewById<TextView>(R.id.choice_menu_label)
+        val idle = adapter.getView(1, null, parent).findViewById<TextView>(R.id.choice_menu_label)
         val stroke = context.resources.getDimensionPixelSize(R.dimen.card_stroke_width_selected)
         val attrs = context.obtainStyledAttributes(intArrayOf(R.attr.colorPrimary))
         val primary = try { attrs.getColor(0, Color.TRANSPARENT) } finally { attrs.recycle() }
         val size = ThemedChoiceStyle.dp(context, 128)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         try {
-            label.background.setBounds(0, 0, size, size)
-            label.background.draw(Canvas(bitmap))
-            assertEquals(Color.TRANSPARENT, bitmap.getPixel(size / 2, size / 2))
+            idle.background.setBounds(0, 0, size, size)
+            idle.background.draw(Canvas(bitmap))
+            val fill = bitmap.getPixel(size / 2, size / 2)
+            assertTrue(Color.alpha(fill) > 0)
+            bitmap.eraseColor(Color.TRANSPARENT)
+            selected.background.setBounds(0, 0, size, size)
+            selected.background.draw(Canvas(bitmap))
+            assertEquals(fill, bitmap.getPixel(size / 2, size / 2))
             assertTrue(Color.alpha(primary) > 0)
             assertEquals(primary, bitmap.getPixel(size / 2, stroke / 2))
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    @Test fun formChoiceAddsBackdropWhileOrdinaryAnchoredPopupLeavesHostClear() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { host ->
+                val root = host.window.decorView
+                val anchor = host.findViewById<View>(R.id.toolbar)
+                val ordinary = AnimatedPopupWindow(View(host), 100, 100, true, anchor)
+                try {
+                    ordinary.showAsDropDown(anchor)
+                    assertTrue(ordinary.isShowing)
+                    assertNull(root.getTag(R.id.dialog_backdrop))
+                } finally {
+                    ordinary.cancelImmediately()
+                }
+                val adapter = ThemedChoiceAdapter(host) { 0 }.apply { add("Preference option") }
+                val formAnchor = host.findViewById<View>(R.id.nat_stun_server)
+                val choice = ChoiceMenuPopup(formAnchor, null, adapter, 0, null)
+                try {
+                    choice.show()
+                    assertTrue(choice.isShowing)
+                    assertNotNull(root.getTag(R.id.dialog_backdrop))
+                } finally {
+                    choice.cancelImmediately()
+                }
+            }
         }
     }
 

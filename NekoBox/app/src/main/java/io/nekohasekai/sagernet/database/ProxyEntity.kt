@@ -713,6 +713,13 @@ data class ProxyEntity(
         ): Int
 
         @Query(
+            """UPDATE proxy_entities SET status = :status, ping = :ping, error = :error
+                WHERE id = :id AND groupId = :groupId
+                AND (status != :status OR ping != :ping OR error IS NOT :error)"""
+        )
+        fun updateLatency(id: Long, groupId: Long, status: Int, ping: Int, error: String?): Int
+
+        @Query(
             """UPDATE proxy_entities SET
                 status = 0,
                 ping = 0,
