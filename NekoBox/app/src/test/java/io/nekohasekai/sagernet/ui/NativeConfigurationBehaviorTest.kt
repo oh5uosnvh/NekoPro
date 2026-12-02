@@ -108,7 +108,9 @@ class NativeConfigurationBehaviorTest {
     @Test fun tabActionsUseStableIdAndPre26Timing() {
         val quick = File(app, "src/main/java/io/nekohasekai/sagernet/widget/QuickLongPress.kt").readText()
         assertTrue(quick.contains("TIMEOUT_MILLIS = 200L"))
-        assertTrue(source.contains("firstOrNull { it.id == groupId }"))
+        val binding = source.substringAfter("private fun bindGroupTab(").substringBefore("private fun syncGroupTabs(")
+        assertTrue(binding.contains("val id = group.id"))
+        assertTrue(binding.contains("firstOrNull { it.id == id }"))
         assertTrue(source.contains("popup.dismissAnimated(action)"))
         val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
             "R.string.action_export_clipboard", "R.string.action_export_file",
