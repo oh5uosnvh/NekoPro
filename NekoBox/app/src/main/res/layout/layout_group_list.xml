@@ -45,6 +45,7 @@
         app:tabIndicatorColor="@android:color/transparent"
         app:tabIndicatorFullWidth="false"
         app:tabIndicatorHeight="0dp"
+        app:tabMaxWidth="4096dp"
         app:tabMinWidth="0dp"
         app:tabMode="scrollable"
         app:tabPaddingStart="4dp"

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -120,11 +121,7 @@ class ConfigurationChromeInstrumentedTest {
     }
 
     @Test fun configurationNavigationStretchesBetweenEqualWidthsWithoutEdgePlaceholders() = onMain { context ->
-        val strip = GroupPillTabLayout(context).apply {
-            tabMode = TabLayout.MODE_SCROLLABLE
-            fillShortGroupRow = true
-            setBackgroundColor(Color.TRANSPARENT)
-        }
+        val strip = configurationStrip(context)
         repeat(3) {
             strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "AAA") }, false)
         }
@@ -152,11 +149,7 @@ class ConfigurationChromeInstrumentedTest {
     }
 
     @Test fun overflowingTabsKeepBothRoundedEndsInTheViewport() = onMain { context ->
-        val strip = GroupPillTabLayout(context).apply {
-            tabMode = TabLayout.MODE_SCROLLABLE
-            fillShortGroupRow = true
-            setBackgroundColor(Color.TRANSPARENT)
-        }
+        val strip = configurationStrip(context)
         repeat(20) { index ->
             val name = if (index == 19) "Last group with a longer name" else "Group $index"
             strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, name) }, false)
@@ -230,6 +223,13 @@ class ConfigurationChromeInstrumentedTest {
             test(ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_SagerNet))
         }
     }
+
+    private fun configurationStrip(context: Context): GroupPillTabLayout =
+        LayoutInflater.from(context).inflate(R.layout.layout_group_list, null)
+            .findViewById<GroupPillTabLayout>(R.id.group_tab).apply {
+                visibility = View.VISIBLE
+                fillShortGroupRow = true
+            }
 
     private fun layout(view: View, width: Int, height: Int) {
         view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),

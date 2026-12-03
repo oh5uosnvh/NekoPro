@@ -103,7 +103,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
         if (tabGravity != GRAVITY_START) tabGravity = GRAVITY_START
         if (row.paddingLeft != 0 || row.paddingRight != 0) row.setPadding(0, row.paddingTop, 0, row.paddingBottom)
         val gravity = (if (row.childCount == 1) Gravity.CENTER_HORIZONTAL else Gravity.START) or Gravity.CENTER_VERTICAL
-        if (row.gravity != gravity) row.gravity = gravity
+        row.gravity = gravity
         for (index in 0 until row.childCount) {
             val child = row.getChildAt(index)
             val params = child.layoutParams as LinearLayout.LayoutParams
