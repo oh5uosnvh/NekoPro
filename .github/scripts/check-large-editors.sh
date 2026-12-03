@@ -47,6 +47,10 @@ assert not any(n.get("content-desc") == "Subscription Config File" for n in node
 '
 tap_editor_view content-desc 'Close editor'
 "${adb_cmd[@]}" shell input keyevent 4
+# Returning from Subscription Config reveals the original Hosts editor.
+wait_for_view content-desc 'Subscription Config File' >/dev/null
+assert_editor_draft '192.0.2.53' present
+tap_editor_view content-desc 'Close editor'
 wait_for_view text "$marker" >/dev/null
 
 tap_editor_view content-desc 'Navigation menu'
