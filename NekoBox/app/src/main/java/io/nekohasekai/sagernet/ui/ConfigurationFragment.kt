@@ -109,9 +109,10 @@ import io.nekohasekai.sagernet.widget.QRCodeDialog
 import io.nekohasekai.sagernet.widget.EndpointTextView
 import io.nekohasekai.sagernet.widget.ProfileNameTextView
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
-import io.nekohasekai.sagernet.database.DeleteUndoScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -285,10 +286,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
         groupPillMotion = GroupPillMotion(tabLayout)
-        val groupHeader = view.findViewById<View>(R.id.group_header_overlay)
+        var latencyRowHeight = 0
         fun updateGroupHeader() {
-            val height = groupHeader.height
             val capsuleBottom = if (tabLayout.isGone) 0 else tabLayout.bottom
+            val height = capsuleBottom + latencyRowHeight
             if (groupHeaderHeight != height || groupCapsuleBottom != capsuleBottom) {
                 groupHeaderHeight = height
                 groupCapsuleBottom = capsuleBottom
@@ -297,7 +298,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
         }
-        groupHeader.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
+        if (!select) latencyOverlay = LatencyTestOverlay(view, { height ->
+            latencyRowHeight = height
+            updateGroupHeader()
+        }) { activeLatencyDialog?.cancel?.invoke() }
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
         adapter = GroupPagerAdapter()
         ProfileManager.addListener(adapter)
@@ -823,7 +827,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_recover_deleted_nodes -> nodeUndo?.offerLatest(DeleteUndoScope.NODES)
             R.id.action_always_show_address -> {
                 DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
                 item.isChecked = DataStore.alwaysShowAddress
@@ -1241,10 +1244,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         pendingLatencyRequest = null
         pendingLatencyToken = 0
         if (!DataStore.isTestTokenActive(token)) return
-        when (request.method) {
-            LatencyTestMethod.TCP -> pingTest(false, requested = request, preAcquiredToken = token)
-            LatencyTestMethod.URL -> urlTest(requested = request, preAcquiredToken = token)
-        }
+        startLatencyBatch(request, token)
     }
     private fun emptyLatencyMessage(scope: LatencyTestScope): Int = when (scope) {
         LatencyTestScope.ALL -> R.string.native_test_empty
@@ -1253,12 +1253,14 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
     /** One transaction and one reload, with no entity decoding or per-row list events. */
     private suspend fun persistLatencyResults(test: TestDialog, token: Int, groupId: Long) {
-        if (test.results.isEmpty() || !DataStore.isTestTokenActive(token)) return
+        val live = test.cards ?: return
+        if (live.counts().finished == 0 || !DataStore.isTestTokenActive(token)) return
         val changed = withContext(Dispatchers.IO) {
+            val results = live.measurements()
             SagerDatabase.instance.runInTransaction(java.util.concurrent.Callable {
                 val dao = SagerDatabase.proxyDao
                 var rows = 0
-                for (measured in test.results) {
+                for (measured in results) {
                     if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
                     rows += dao.updateLatency(measured.id, groupId, measured.status, measured.ping, measured.error)
                 }
@@ -1403,21 +1405,32 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
+    private inline fun <T> traceLatency(section: String, block: () -> T): T {
+        android.os.Trace.beginSection(section)
+        return try { block() } finally { android.os.Trace.endSection() }
+    }
+
     private var latencyOverlay: LatencyTestOverlay? = null
     private var activeLatencyDialog: TestDialog? = null
-    // Owned by the main thread. Keep completed measurements available during the batch save.
+    // Main-thread index of attached cards, including duplicates while pages transition.
     private var cardLatencyResults: CardLatencyResults<LatencyMeasurement>? = null
-    private val attachedLatencyCards = mutableSetOf<GroupFragment.ConfigurationHolder>()
+    private val attachedLatencyCards = HashMap<Long, MutableSet<GroupFragment.ConfigurationHolder>>()
 
-    private fun refreshCardLatency(fade: Boolean, settle: Boolean = false) {
-        attachedLatencyCards.forEach { it.refreshLatency(fade = fade, settle = settle) }
+    private fun refreshCardLatency() {
+        attachedLatencyCards.values.forEach { holders -> holders.forEach { it.refreshLatency() } }
     }
 
-    private fun latencyOverlay(): LatencyTestOverlay? {
-        val root = view ?: return null
-        return latencyOverlay ?: LatencyTestOverlay(root) { activeLatencyDialog?.cancel?.invoke() }
-            .also { latencyOverlay = it }
+    private fun renderLatencyChanges(changes: Map<Long, LatencyMeasurement>) {
+        // In a large burst, iterate the smaller of the dirty and attached ID sets.
+        if (changes.size < attachedLatencyCards.size) {
+            changes.keys.forEach { id -> attachedLatencyCards[id]?.forEach { it.refreshLatency(fade = true) } }
+        } else {
+            attachedLatencyCards.forEach { (id, holders) ->
+                if (changes.containsKey(id)) holders.forEach { it.refreshLatency(fade = true) }
+            }
+        }
     }
+
     fun minimizeActiveLatencyTest() { activeLatencyDialog?.minimize?.invoke() }
     fun resumeActiveLatencyTest() {
         activeLatencyDialog?.let { test ->
@@ -1426,39 +1439,52 @@ class ConfigurationFragment @JvmOverloads constructor(
                 test.notification = null
                 activeTestHandle?.notification = null
                 activeTestHandle?.isHidden = false
-                val progress = test.progress.snapshot()
-                latencyOverlay()?.running(progress.finished, test.proxyN, progress.failed)
+                test.renderProgress(test.counts())
             }
         }
     }
-    inner class TestDialog(private val testToken: Int) {
+
+    private inner class TestDialog(private val testToken: Int) {
         lateinit var cancel: () -> Unit
         lateinit var minimize: () -> Unit
         val dialogStatus = AtomicInteger(0)
-        @Volatile var notification: ConnectionTestNotification? = null
-        internal val results = java.util.concurrent.ConcurrentLinkedQueue<LatencyMeasurement>()
-        @Volatile var proxyN = 0
-        private val main = android.os.Handler(android.os.Looper.getMainLooper())
-        @Volatile private var cards: CardLatencyResults<LatencyMeasurement>? = null
+        var notification: ConnectionTestNotification? = null
+        var proxyN = 0
+            private set
+        var cards: CardLatencyResults<LatencyMeasurement>? = null
+            private set
+        private var lastNotification = 0L
 
-        fun startCards(ids: Set<Long>) {
-            if (view == null || activeLatencyDialog !== this || dialogStatus.get() == 2 ||
-                !DataStore.isTestTokenActive(testToken)
-            ) return
-            val live = CardLatencyResults<LatencyMeasurement>(ids, { main.postDelayed(it, 16L) }, main::removeCallbacks) {
+        fun counts() = cards?.counts() ?: CardLatencyResults.Counts(0, 0)
+
+        fun startCards(ids: Set<Long>): CardLatencyResults<LatencyMeasurement> {
+            val choreographer = android.view.Choreographer.getInstance()
+            lateinit var publish: Runnable
+            val callback = android.view.Choreographer.FrameCallback { publish.run() }
+            val live = CardLatencyResults<LatencyMeasurement>(ids, { task ->
+                publish = task
+                choreographer.postFrameCallback(callback)
+            }, { choreographer.removeFrameCallback(callback) }) { frame ->
                 if (activeLatencyDialog === this && dialogStatus.get() != 2 &&
                     DataStore.isTestTokenActive(testToken)
-                ) refreshCardLatency(fade = true)
+                ) {
+                    traceLatency("NekoPro.latency.publish") {
+                        renderLatencyChanges(frame.changes)
+                        renderProgress(frame.counts)
+                    }
+                }
             }
+            proxyN = ids.size
             cards = live
             cardLatencyResults = live
-            refreshCardLatency(fade = false)
+            renderProgress(live.counts())
+            refreshCardLatency()
+            return live
         }
 
-        fun stopCards(interrupted: Boolean) {
+        fun stopCards() {
             val live = cards ?: return
-            live.stop()
-            if (cardLatencyResults === live) refreshCardLatency(fade = !interrupted, settle = interrupted)
+            if (live.stop() && cardLatencyResults === live) refreshCardLatency()
         }
 
         fun releaseCards() {
@@ -1466,43 +1492,37 @@ class ConfigurationFragment @JvmOverloads constructor(
             cards = null
         }
 
-        internal val progress = LatencyProgress({ task, delay -> main.postDelayed(task, delay) }, main::removeCallbacks) { counts ->
-            if (DataStore.isTestTokenActive(testToken) && activeLatencyDialog === this && dialogStatus.get() != 2) {
-                notification?.updateNotification(counts.finished, proxyN, counts.finished >= proxyN)
-                if (isAdded && view != null && dialogStatus.get() == 0)
-                    latencyOverlay()?.running(counts.finished, proxyN, counts.failed)
+        fun renderProgress(counts: CardLatencyResults.Counts) {
+            if (proxyN == 0) return
+            if (dialogStatus.get() == 0) {
+                latencyOverlay?.running(counts.finished, proxyN, counts.failed)
+            } else if (dialogStatus.get() == 1) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastNotification >= 250L) {
+                    lastNotification = now
+                    notification?.updateNotification(counts.finished, proxyN, counts.finished >= proxyN)
+                }
             }
-        }
-
-        fun update(profile: ProxyEntity) {
-            if (!DataStore.isTestTokenActive(testToken) || dialogStatus.get() == 2) return
-            val measurement = LatencyMeasurement(profile.id, profile.status, profile.ping, profile.error)
-            results.add(measurement)
-            cards?.complete(measurement.id, measurement)
-            progress.record(profile.status == 1)
         }
     }
 
     internal data class LatencyMeasurement(val id: Long, val status: Int, val ping: Int, val error: String?)
 
     private fun showLatencyResult(test: TestDialog, interrupted: Boolean) {
-        test.progress.close()
-        val counts = test.progress.snapshot()
-        latencyOverlay()?.completed(counts.success, counts.failed, interrupted)
+        val counts = test.counts()
+        latencyOverlay?.completed(counts.success, counts.failed, interrupted)
     }
 
-    private suspend fun finishLatencyTest(test: TestDialog, handle: ActiveTestHandle, groupId: Long?) {
+    private suspend fun finishLatencyTest(test: TestDialog, handle: ActiveTestHandle, groupId: Long) {
         val token = handle.token
         withContext(NonCancellable) {
             try {
-                // Show the terminal state before the database and list refresh. The token
-                // stays held until both are scheduled, so cleanup cannot race the save.
+                // Keep the token held through the database write so cleanup cannot race it.
                 withContext(Dispatchers.Main.immediate) {
-                    test.stopCards(interrupted = test.dialogStatus.get() == 2 || !DataStore.isTestTokenActive(token))
+                    test.stopCards()
                     if (DataStore.isTestTokenActive(token) && activeLatencyDialog === test &&
                         test.dialogStatus.get() != 2 && test.proxyN > 0 && view != null
                     ) showLatencyResult(test, interrupted = false)
-                    test.progress.close()
                     test.dialogStatus.set(2)
                     if (activeLatencyDialog === test) activeLatencyDialog = null
                     if (activeTestHandle === handle) {
@@ -1511,7 +1531,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     test.notification = null
                 }
-                if (groupId != null) persistLatencyResults(test, token, groupId)
+                persistLatencyResults(test, token, groupId)
             } catch (_: SupersededLatencyResults) {
                 // Roll back if this generation was invalidated during the write.
             } catch (e: Exception) {
@@ -1525,94 +1545,92 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
-    @Suppress("EXPERIMENTAL_API_USAGE")
-    fun pingTest(icmpPing: Boolean, force: Boolean = false, requested: LatencyTestRequest? = null, preAcquiredToken: Int = 0) {
-        if (!isAdded) {
-            if (preAcquiredToken != 0) DataStore.releaseTestToken(preAcquiredToken)
+    @OptIn(DelicateCoroutinesApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun startLatencyBatch(request: LatencyTestRequest, token: Int) {
+        if (!isAdded || view == null) {
+            DataStore.releaseTestToken(token)
             return
         }
-        val request = requested ?: LatencyTestRequest(DataStore.currentGroupId(),
-            LatencyTestMethod.TCP, LatencyTestScope.ALL)
-        val testToken = if (preAcquiredToken != 0) preAcquiredToken else DataStore.acquireTestToken()
-        if (testToken == 0) return
-        val group = SagerDatabase.groupDao.getById(request.groupId)
-        if (group == null) { DataStore.releaseTestToken(testToken); return }
-
-        val test = TestDialog(testToken)
+        val visibleGroup = adapter.groupList.getOrNull(groupPager.currentItem)
+        val title = getString(R.string.connection_test)
+        val notificationTitle = visibleGroup?.takeIf { it.id == request.groupId }
+            ?.let { "[${it.displayName()}] $title" } ?: title
+        val test = TestDialog(token)
         activeLatencyDialog = test
-        latencyOverlay()?.running(0, 0, 0)
-        val tcpTest = TcpLatencyTest(group.effectiveNodeDnsList(), group.requiresNodeDnsAdoption(), DataStore.connectionTestTimeoutMs)
-        val concurrency = DataStore.connectionTestConcurrent
-
         var mainJob: Job? = null
-        val handle = ActiveTestHandle(token = testToken, dialog = null) {
+        val handle = ActiveTestHandle(token = token, dialog = null) {
             test.dialogStatus.set(2)
-            test.progress.close()
-            test.stopCards(interrupted = true)
+            test.stopCards()
             mainJob?.cancel()
         }
         activeTestHandle = handle
-
         test.cancel = {
-            showLatencyResult(test, interrupted = true)
             handle.cancel(dismissDialog = true)
+            if (test.proxyN > 0) showLatencyResult(test, interrupted = true)
         }
         test.minimize = {
-            if (isAdded && DataStore.isTestTokenActive(testToken) && test.dialogStatus.compareAndSet(0, 1)) {
-                val notif = ConnectionTestNotification(
-                    requireContext(),
-                    "[${group.displayName()}] ${getString(R.string.connection_test)}"
-                )
-                test.notification = notif
-                handle.notification = notif
+            if (isAdded && DataStore.isTestTokenActive(token) && test.dialogStatus.compareAndSet(0, 1)) {
+                val notification = ConnectionTestNotification(requireContext(), notificationTitle)
+                test.notification = notification
+                handle.notification = notification
                 handle.isHidden = true
-
+                test.renderProgress(test.counts())
             }
         }
 
         mainJob = kotlinx.coroutines.GlobalScope.launch(
-            Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Logs.w(error) },
+            Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Logs.w(error) },
             start = kotlinx.coroutines.CoroutineStart.ATOMIC,
         ) {
             try {
-                val profilesList = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) {
-                    if (icmpPing) {
-                        it.requireBean().canICMPing()
-                    } else {
-                        it.requireBean().canTCPing()
-                    }
+                val isTcp = request.method == LatencyTestMethod.TCP
+                val profiles = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) {
+                    !isTcp || it.requireBean().canTCPing()
                 }
-                test.proxyN = profilesList.size
-                if (profilesList.isEmpty()) {
-                    onMainDispatcher {
-                        if (isAdded && DataStore.isTestTokenActive(testToken)) latencyOverlay()?.empty(getString(emptyLatencyMessage(request.scope)))
+                if (profiles.isEmpty()) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (view != null && activeLatencyDialog === test && DataStore.isTestTokenActive(token)) {
+                            latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
+                        }
                     }
                     return@launch
                 }
-                val cardIds = profilesList.mapTo(HashSet(profilesList.size)) { it.id }
-                onMainDispatcher {
-                    if (isAdded && DataStore.isTestTokenActive(testToken)) {
-                        test.startCards(cardIds)
-                        latencyOverlay()?.running(0, profilesList.size, 0)
+                val ids = profiles.mapTo(HashSet(profiles.size)) { it.id }
+                val concurrency = DataStore.connectionTestConcurrent
+                val tcp = if (isTcp) {
+                    val group = SagerDatabase.groupDao.getById(request.groupId) ?: return@launch
+                    TcpLatencyTest(group.effectiveNodeDnsList(), group.requiresNodeDnsAdoption(), DataStore.connectionTestTimeoutMs)
+                } else null
+                val url = if (isTcp) null else UrlTest()
+                val live = withContext(Dispatchers.Main.immediate) {
+                    if (activeLatencyDialog !== test || view == null || !DataStore.isTestTokenActive(token)) {
+                        return@withContext null
                     }
-                }
-                LatencyBatch.run(profilesList, concurrency, { DataStore.isTestTokenActive(testToken) }) { profile ->
+                    traceLatency("NekoPro.latency.showBatch") { test.startCards(ids) }.also {
+                        // Frame callbacks run before traversal. Two callbacks give the
+                        // newly visible row a traversal before probe fan-out. A paused
+                        // or throttled window cannot indefinitely block the batch.
+                        if (test.dialogStatus.get() == 0 && view?.isShown == true) {
+                            withTimeoutOrNull(100L) { awaitFrame(); awaitFrame() }
+                        }
+                    }
+                } ?: return@launch
+                LatencyBatch.run(profiles, concurrency, { DataStore.isTestTokenActive(token) }) { profile ->
                     try {
-                        if (icmpPing) return@run // ICMP is disabled in favor of TCP/URL tests.
-                        val bean = profile.requireBean()
-                        profile.ping = tcpTest.doTest(bean.serverAddress.orEmpty(), bean.serverPort!!)
+                        profile.ping = if (tcp != null) {
+                            val bean = profile.requireBean()
+                            tcp.doTest(bean.serverAddress.orEmpty(), bean.serverPort!!)
+                        } else checkNotNull(url).doTest(profile)
                         profile.status = 1
                         profile.error = ""
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
-                    } catch (e: TcpLatencyTest.NameNotResolved) {
-                        profile.status = 2
-                        profile.error = app.getString(R.string.connection_test_domain_not_found)
                     } catch (e: Exception) {
                         val message = Protocols.sanitizeErrorMessage(e.readableMessage)
-                        profile.status = 2
+                        profile.status = if (isTcp) 2 else 3
                         profile.error = when {
+                            !isTcp -> message
+                            e is TcpLatencyTest.NameNotResolved -> app.getString(R.string.connection_test_domain_not_found)
                             e is SocketTimeoutException -> "timeout"
                             message.contains("ECONNREFUSED") -> app.getString(R.string.connection_test_refused)
                             message.contains("ENETUNREACH") -> app.getString(R.string.connection_test_unreachable)
@@ -1622,99 +1640,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                             }
                         }
                     }
-                    test.update(profile)
+                    if (DataStore.isTestTokenActive(token)) {
+                        live.complete(profile.id, LatencyMeasurement(profile.id, profile.status, profile.ping, profile.error), profile.status == 1)
+                    }
                 }
             } finally {
-                finishLatencyTest(test, handle, group.id)
-            }
-        }
-    }
-
-    @OptIn(DelicateCoroutinesApi::class)
-    fun urlTest(force: Boolean = false, requested: LatencyTestRequest? = null, preAcquiredToken: Int = 0) {
-        if (!isAdded) {
-            if (preAcquiredToken != 0) DataStore.releaseTestToken(preAcquiredToken)
-            return
-        }
-        val testToken = if (preAcquiredToken != 0) preAcquiredToken else DataStore.acquireTestToken()
-        if (testToken == 0) return
-
-        val test = TestDialog(testToken)
-        activeLatencyDialog = test
-        latencyOverlay()?.running(0, 0, 0)
-        val visibleGroup = if (::adapter.isInitialized) adapter.groupList.getOrNull(groupPager.currentItem) else null
-        val notificationTitle = getString(R.string.connection_test).let { title ->
-            visibleGroup?.takeIf { requested == null || it.id == requested.groupId }
-                ?.let { "[${it.displayName()}] $title" } ?: title
-        }
-
-        var mainJob: Job? = null
-        val handle = ActiveTestHandle(token = testToken, dialog = null) {
-            test.dialogStatus.set(2)
-            test.progress.close()
-            test.stopCards(interrupted = true)
-            mainJob?.cancel()
-        }
-        activeTestHandle = handle
-
-        test.cancel = {
-            showLatencyResult(test, interrupted = true)
-            handle.cancel(dismissDialog = true)
-        }
-        test.minimize = {
-            if (isAdded && DataStore.isTestTokenActive(testToken) && test.dialogStatus.compareAndSet(0, 1)) {
-                val notif = ConnectionTestNotification(
-                    requireContext(),
-                    notificationTitle
-                )
-                test.notification = notif
-                handle.notification = notif
-                handle.isHidden = true
-
-            }
-        }
-
-        mainJob = kotlinx.coroutines.GlobalScope.launch(
-            Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Logs.w(error) },
-            start = kotlinx.coroutines.CoroutineStart.ATOMIC,
-        ) {
-            var groupId: Long? = null
-            try {
-                val request = requested ?: withContext(Dispatchers.IO) {
-                    LatencyTestRequest(DataStore.currentGroupId(), LatencyTestMethod.URL, LatencyTestScope.ALL)
-                }
-                groupId = request.groupId
-                val profilesList = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) { true }
-                test.proxyN = profilesList.size
-                if (profilesList.isEmpty()) {
-                    onMainDispatcher {
-                        if (isAdded && DataStore.isTestTokenActive(testToken)) latencyOverlay()?.empty(getString(emptyLatencyMessage(request.scope)))
-                    }
-                    return@launch
-                }
-                val cardIds = profilesList.mapTo(HashSet(profilesList.size)) { it.id }
-                onMainDispatcher {
-                    if (isAdded && DataStore.isTestTokenActive(testToken)) {
-                        test.startCards(cardIds)
-                        latencyOverlay()?.running(0, profilesList.size, 0)
-                    }
-                }
-                val (urlTest, concurrency) = withContext(Dispatchers.IO) { UrlTest() to DataStore.connectionTestConcurrent }
-                LatencyBatch.run(profilesList, concurrency, { DataStore.isTestTokenActive(testToken) }) { profile ->
-                    try {
-                        profile.ping = urlTest.doTest(profile)
-                        profile.status = 1
-                        profile.error = ""
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        profile.status = 3
-                        profile.error = Protocols.sanitizeErrorMessage(e.readableMessage)
-                    }
-                    test.update(profile)
-                }
-            } finally {
-                finishLatencyTest(test, handle, groupId)
+                finishLatencyTest(test, handle, request.groupId)
             }
         }
     }
@@ -2278,17 +2209,15 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onViewAttachedToWindow(holder: ConfigurationHolder) {
-                (parentFragment as? ConfigurationFragment)?.attachedLatencyCards?.add(holder)
                 holder.attachLatency()
             }
 
             override fun onViewDetachedFromWindow(holder: ConfigurationHolder) {
-                (parentFragment as? ConfigurationFragment)?.attachedLatencyCards?.remove(holder)
                 holder.detachLatency()
             }
 
             override fun onViewRecycled(holder: ConfigurationHolder) {
-                (parentFragment as? ConfigurationFragment)?.attachedLatencyCards?.remove(holder)
+                holder.detachLatency()
                 holder.waitForProfile()
             }
 
@@ -2548,6 +2477,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 private set
 
             fun waitForProfile() {
+                indexLatency(null)
                 isWaiting = true
                 cardLatency.reset()
                 renderedLatency = null
@@ -2562,9 +2492,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             private val profileAddress: EndpointTextView = view.findViewById(R.id.profile_address)
             private val addressRow: View = view.findViewById(R.id.address_row)
             private val titleContainer: View = view.findViewById(R.id.title_text_container)
-            private val profileStatus: CardLatencyTextView = view.findViewById(R.id.profile_status)
+            private val profileStatus: TextView = view.findViewById(R.id.profile_status)
             private val defaultStatusColors = profileStatus.textColors
-            private val cardLatency = profileStatus.latencyBinding
+            private val cardLatency = CardLatencyBinding(profileStatus)
+            private var latencyAttached = false
+            private var indexedLatencyId: Long? = null
             private var renderedLatency: LatencyMeasurement? = null
             val trafficText: TextView = view.findViewById(R.id.traffic_text)
             private val dualColumnMenu: ImageView = view.findViewById(R.id.double_column_menu)
@@ -2653,41 +2585,50 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileAddress.text = if (showAddress) proxyEntity.displayAddress() else ""
                 addressRow.isVisible = showAddress
 
-                refreshLatency(fade = true, force = true)
+                if (latencyAttached) indexLatency(entity.id)
+                refreshLatency(force = true)
                 bindActions(proxyEntity, isDualColumn)
             }
 
             fun attachLatency() {
-                refreshLatency(fade = false)
-                cardLatency.attach()
+                latencyAttached = true
+                if (!isWaiting && ::entity.isInitialized) indexLatency(entity.id)
+                refreshLatency()
             }
 
-            fun detachLatency() = cardLatency.detach()
+            fun detachLatency() {
+                latencyAttached = false
+                indexLatency(null)
+                cardLatency.reset()
+            }
 
-            fun refreshLatency(fade: Boolean, force: Boolean = false, settle: Boolean = false) {
+            private fun indexLatency(id: Long?) {
+                if (id == indexedLatencyId) return
+                val cards = (parentFragment as? ConfigurationFragment)?.attachedLatencyCards
+                indexedLatencyId?.let { old ->
+                    val holders = cards?.get(old)
+                    if (holders != null && holders.remove(this) && holders.isEmpty()) cards.remove(old)
+                }
+                indexedLatencyId = id
+                if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
+            }
+
+            fun refreshLatency(force: Boolean = false, fade: Boolean = false) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
-                val live = pf.cardLatencyResults?.state(itemId)
-                if (settle) cardLatency.detach()
-                if (live?.pending == true) {
-                    if (renderedLatency != null || force) {
-                        profileStatus.text = ""
-                        profileStatus.setOnClickListener(null)
-                        profileStatus.isClickable = false
-                        renderedLatency = null
-                    }
+                val live = pf.cardLatencyResults
+                if (live?.isPending(itemId) == true) {
                     cardLatency.showPending(defaultStatusColors.defaultColor)
                     return
                 }
-                val measurement = live?.result ?: LatencyMeasurement(
+                cardLatency.showResult(fade)
+                val measurement = live?.result(itemId) ?: LatencyMeasurement(
                     proxyEntity.id, proxyEntity.status, proxyEntity.ping, proxyEntity.error,
                 )
                 val isDualColumn = layoutManager is GridLayoutManager
                 if (!force && renderedLatency == measurement) return
                 renderedLatency = measurement
-                profileStatus.text = ""
-                profileStatus.setTextColor(defaultStatusColors)
                 profileStatus.setOnClickListener(null)
                 profileStatus.isClickable = false
                 profileStatus.maxWidth = if (measurement.status > 1) {
@@ -2730,8 +2671,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                             builder.show()
                         }
                     }
+                } else {
+                    profileStatus.text = ""
+                    profileStatus.setTextColor(defaultStatusColors)
                 }
-                cardLatency.showResult(fade = fade && live?.result != null)
             }
 
             private fun bindActions(proxyEntity: ProxyEntity, isDualColumn: Boolean) {

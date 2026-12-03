@@ -21,7 +21,6 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.database.DeleteUndoScope
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.RuleEntity
@@ -228,7 +227,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 menu.findItem(R.id.action_update_builtin_routes).isEnabled = !updatingBuiltinRules
                 toolbarPopup = FlMenu.show(anchor, menu, ::onMenuItemClick)
             }
-            R.id.action_recover_deleted_routes -> undoManager.offerLatest(DeleteUndoScope.ROUTES)
             R.id.action_new_route -> {
                 startActivity(Intent(context, RouteSettingsActivity::class.java))
             }

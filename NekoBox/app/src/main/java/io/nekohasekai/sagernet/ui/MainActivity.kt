@@ -511,8 +511,7 @@ class MainActivity : ThemedActivity(),
 
 
     private fun updateBottomBarVisibility(fragment: androidx.fragment.app.Fragment) {
-        binding.vpnControlBar.isVisible = fragment !is AboutFragment &&
-            (fragment is ConfigurationFragment || DataStore.showBottomBar)
+        binding.vpnControlBar.isVisible = fragment is ConfigurationFragment
     }
 
     @SuppressLint("CommitTransaction")
@@ -715,7 +714,6 @@ class MainActivity : ThemedActivity(),
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         when (key) {
             Key.SERVICE_MODE -> onBinderDied()
-            Key.SHOW_BOTTOM_BAR -> runOnUiThread { activeToolbarFragment()?.let(::updateBottomBarVisibility) }
             Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                 if (DataStore.serviceState.canStop) {
                     snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {

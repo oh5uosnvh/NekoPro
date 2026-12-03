@@ -35,6 +35,7 @@ import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButton
+import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -81,6 +82,7 @@ import java.util.regex.PatternSyntaxException
 class SubscriptionConfigActivity : ThemedActivity() {
 
     private lateinit var binding: LayoutSubscriptionConfigBinding
+    private var jsonProfileId: Long? = null
     private var groupId: Long = 0L
     private var focusDnsOnLoad: Boolean = false
     private var snapshotAtMs = 0L
@@ -135,7 +137,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         groupId = intent.getLongExtra(EXTRA_GROUP_ID, 0L)
         focusDnsOnLoad = intent.getBooleanExtra(EXTRA_FOCUS_DNS, false)
-        if (groupId <= 0L) {
+        jsonProfileId = intent.takeIf { it.hasExtra(EXTRA_JSON_PROFILE_ID) }
+            ?.getLongExtra(EXTRA_JSON_PROFILE_ID, -1L)
+        if (jsonProfileId?.let { it < 0L || it != DataStore.editingId } ?: (groupId <= 0L)) {
             finish()
             return
         }
@@ -146,16 +150,18 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
-            setTitle(R.string.subscription_config_card_btn)
+            setTitle(if (jsonProfileId != null) R.string.custom_config else R.string.subscription_config_card_btn)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
 
         setupEditorAndKeyboard()
-        setupQuickActions()
         setupSearchPanel()
+        val profileId = jsonProfileId
+        binding.subscriptionConfigHeader.isVisible = profileId == null
+        if (profileId == null) setupQuickActions()
         updateActions()
-        loadInitialSubscriptionConfig()
+        if (profileId == null) loadInitialSubscriptionConfig() else loadJsonProfileDraft()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -207,7 +213,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val extendedKeyboard = findViewById<ExtendedKeyboard>(R.id.extended_keyboard)
         extendedKeyboard.setKeyListener { symbol -> insert(symbol) }
         extendedKeyboard.setHasFixedSize(true)
-        extendedKeyboard.submitList(listOf(":", "-", "#", "/", ".", "_", "\"", "[", "]", "{", "}"))
+        extendedKeyboard.submitList(if (jsonProfileId != null) {
+            listOf("{", "}", "[", "]", ",", ":", "_", "\"")
+        } else {
+            listOf(":", "-", "#", "/", ".", "_", "\"", "[", "]", "{", "}")
+        })
         extendedKeyboard.setBackgroundColor(getColour(R.color.surge_canvas))
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.editorFooter) { v, windowInsets ->
@@ -546,6 +556,49 @@ class SubscriptionConfigActivity : ThemedActivity() {
         hasUnsavedEdits = false
     }
 
+    private fun loadJsonProfileDraft() {
+        lifecycleScope.launch {
+            setOriginalText(DataStore.serverConfig)
+            ready = true
+            updateActions()
+        }
+    }
+
+    private fun returnJsonProfileDraft(profileId: Long) {
+        val document = binding.editor.text
+        isBusy = true
+        updateActions()
+        lifecycleScope.launch {
+            try {
+                val editedText = withContext(Dispatchers.Default) {
+                    document.toString().also(::validateJsonProfileConfig)
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (profileId != DataStore.editingId) {
+                    finish()
+                    return@launch
+                }
+                // Only the server form's existing Apply action persists the profile.
+                DataStore.serverConfig = editedText
+                hasUnsavedEdits = false
+                finish()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFinishing && !isDestroyed) {
+                    MaterialAlertDialogBuilder(this@SubscriptionConfigActivity)
+                        .setTitle(R.string.error_title)
+                        .setMessage(e.readableMessage)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
+            } finally {
+                isBusy = false
+                if (!isFinishing && !isDestroyed) updateActions()
+            }
+        }
+    }
+
     private fun updateMetaBanner(stored: StoredSubscriptionConfig?) {
         binding.subscriptionConfigDate.isVisible = stored != null
         binding.subscriptionConfigMeta.text = if (stored != null) {
@@ -692,6 +745,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     fun saveAndApplyEditedConfig() {
         if (isBusy || !ready || !hasUnsavedEdits) return
+        jsonProfileId?.let {
+            returnJsonProfileDraft(it)
+            return
+        }
         val document = binding.editor.text
         isBusy = true
         updateActions()
@@ -759,7 +816,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
         menu.findItem(R.id.action_apply)?.apply {
             isEnabled = ready && !isBusy && hasUnsavedEdits
-            if (basicGroup) setTitle(R.string.save)
+            if (jsonProfileId != null) setTitle(R.string.apply)
+            else if (basicGroup) setTitle(R.string.save)
         }
         menu.findItem(R.id.action_config_search)?.isEnabled = ready && !isBusy
         menu.findItem(R.id.action_config_wrap)?.isChecked = wordWrap
@@ -809,6 +867,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (!::binding.isInitialized) return super.onBackPressed()
         if (isBusy) return
         if (binding.searchPanel.isVisible) {
             showSearchPanel(false)
@@ -836,11 +895,16 @@ class SubscriptionConfigActivity : ThemedActivity() {
     companion object {
         const val EXTRA_GROUP_ID = "group_id"
         const val EXTRA_FOCUS_DNS = "focus_dns"
+        private const val EXTRA_JSON_PROFILE_ID = "json_profile_id"
 
         fun intent(context: Context, groupId: Long, focusDns: Boolean = false): Intent =
             Intent(context, SubscriptionConfigActivity::class.java)
                 .putExtra(EXTRA_GROUP_ID, groupId)
                 .putExtra(EXTRA_FOCUS_DNS, focusDns)
+
+        internal fun jsonProfileIntent(context: Context, profileId: Long): Intent =
+            Intent(context, SubscriptionConfigActivity::class.java)
+                .putExtra(EXTRA_JSON_PROFILE_ID, profileId)
     }
 }
 

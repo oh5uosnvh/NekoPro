@@ -23,6 +23,7 @@ class DialogBackdropInstrumentedTest {
             lateinit var child: AlertDialog
             var dismissals = 0
             fun showDialog(host: StunActivity) = AlertDialog.Builder(host).setTitle("Choice")
+                .setSingleChoiceItems(arrayOf("Option"), 0) { _, _ -> }
                 .setNegativeButton(android.R.string.cancel, null)
                 .showWithDialogBackdrop().apply { setOnDismissListener { dismissals++ } }
             scenario.onActivity { parent = showDialog(it) }
@@ -50,20 +51,20 @@ class DialogBackdropInstrumentedTest {
         }
     }
 
-    @Test fun activityDetachmentClearsOutstandingLease() {
+    @Test fun standaloneWindowDetachmentClearsTheBackdrop() {
         lateinit var root: android.view.View
-        lateinit var lease: DialogBackdrop.Lease
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
-            await(scenario) { it.window.decorView.isAttachedToWindow }
-            scenario.onActivity {
-                root = it.window.decorView
-                lease = checkNotNull(DialogBackdrop.acquire(root))
-                assertNotNull(root.getTag(R.id.dialog_backdrop))
+            lateinit var dialog: AlertDialog
+            scenario.onActivity { host ->
+                root = host.window.decorView
+                dialog = AlertDialog.Builder(host).setTitle("Input")
+                    .setView(android.widget.EditText(host)).showWithDialogBackdrop()
             }
+            await(scenario) { root.getTag(R.id.dialog_backdrop) != null }
+            scenario.onActivity { dialog.dismiss() }
+            await(scenario) { root.getTag(R.id.dialog_backdrop) == null }
         }
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            assertNull(root.getTag(R.id.dialog_backdrop))
-            lease.close()
             assertNull(root.getTag(R.id.dialog_backdrop))
         }
     }

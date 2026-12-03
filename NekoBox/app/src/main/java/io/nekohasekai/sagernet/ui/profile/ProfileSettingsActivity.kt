@@ -10,6 +10,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.activity.result.component1
@@ -17,6 +18,7 @@ import androidx.activity.result.component2
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -40,6 +42,7 @@ import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.Pre26PreferenceFragment
 import io.nekohasekai.sagernet.ui.ThemedActivity
+import io.nekohasekai.sagernet.widget.FlMenu
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.parcelize.Parcelize
 import kotlin.properties.Delegates
@@ -90,6 +93,8 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     val proxyEntity by lazy { SagerDatabase.proxyDao.getById(DataStore.editingId)?.normalizeLegacyProtocol() }
     protected var isSubscription by Delegates.notNull<Boolean>()
+    protected open val useUnifiedOverflow: Boolean = false
+    private var overflowPopup: PopupWindow? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,6 +180,22 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.profile_config_menu, menu)
+        if (useUnifiedOverflow) {
+            menu.removeItem(R.id.action_create_shortcut)
+            menu.removeItem(R.id.action_move)
+            menu.removeItem(R.id.action_custom_outbound_json)
+            menu.removeItem(R.id.action_custom_config_json)
+            menu.findItem(R.id.action_delete).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            menu.add(Menu.NONE, R.id.action_profile_overflow, Menu.NONE, R.string.more_options)
+                .setIcon(R.drawable.ic_baseline_more_vert_24)
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        } else {
+            updateProfileMenuVisibility(menu)
+        }
+        return true
+    }
+
+    private fun updateProfileMenuVisibility(menu: Menu) {
         menu.findItem(R.id.action_move)?.apply {
             if (DataStore.editingId != 0L // not new profile
                 && SagerDatabase.groupDao.getById(DataStore.editingGroup)?.type == GroupType.BASIC // not in subscription group
@@ -190,10 +211,21 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
         // shared menu item
         menu.findItem(R.id.action_custom_outbound_json)?.isVisible = true
         menu.findItem(R.id.action_custom_config_json)?.isVisible = true
-        return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_profile_overflow) {
+            val anchor = findViewById<View>(R.id.action_profile_overflow) ?: return false
+            if (overflowPopup?.isShowing == true) return true
+            // Build the same actions and visibility rules without showing AppCompat's popup.
+            val menu = PopupMenu(this, anchor).menu
+            menuInflater.inflate(R.menu.profile_config_menu, menu)
+            updateProfileMenuVisibility(menu)
+            menu.removeItem(R.id.action_apply)
+            menu.removeItem(R.id.action_delete)
+            overflowPopup = FlMenu.show(anchor, menu, ::onOptionsItemSelected)
+            return true
+        }
         if (item.itemId == android.R.id.home) {
             return onSupportNavigateUp()
         }
@@ -215,6 +247,7 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
     }
 
     override fun onDestroy() {
+        overflowPopup?.dismiss()
         DataStore.profileCacheStore.unregisterChangeListener(this)
         super.onDestroy()
     }

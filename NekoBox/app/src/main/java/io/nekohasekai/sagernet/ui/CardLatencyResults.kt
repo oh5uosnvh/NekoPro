@@ -1,48 +1,58 @@
 package io.nekohasekai.sagernet.ui
 
-/** One scheduled card refresh for a burst of completions. Workers never touch views. */
+/** Workers publish measurements, never views. The render thread chooses which IDs need work. */
 internal class CardLatencyResults<T : Any>(
     private val targets: Set<Long>,
     private val post: (Runnable) -> Unit,
     private val remove: (Runnable) -> Unit,
-    private val refresh: () -> Unit,
+    private val render: (Frame<T>) -> Unit,
 ) {
+    data class Counts(val success: Int, val failed: Int) {
+        val finished: Int get() = success + failed
+    }
+    data class Frame<T>(val changes: Map<Long, T>, val counts: Counts)
+
     private val lock = Any()
     private val results = HashMap<Long, T>()
+    private var changes = HashMap<Long, T>()
+    private var success = 0
+    private var failed = 0
     private var running = true
     private var scheduled = false
     private val publish = Runnable {
-        synchronized(lock) {
+        val frame = synchronized(lock) {
             if (!running) return@Runnable
             scheduled = false
+            Frame(changes, Counts(success, failed)).also { changes = HashMap() }
         }
-        refresh()
+        render(frame)
     }
 
-    data class State<T>(val pending: Boolean, val result: T?)
+    fun isPending(id: Long): Boolean = synchronized(lock) { running && id in targets && id !in results }
+    fun result(id: Long): T? = synchronized(lock) { results[id] }
+    fun counts(): Counts = synchronized(lock) { Counts(success, failed) }
 
-    fun state(id: Long): State<T>? = synchronized(lock) {
-        val result = results[id]
-        when {
-            result != null -> State(false, result)
-            running && id in targets -> State(true, null)
-            else -> null
-        }
-    }
-
-    fun complete(id: Long, result: T) = synchronized(lock) {
-        if (!running || id !in targets) return@synchronized
+    fun complete(id: Long, result: T, succeeded: Boolean) = synchronized(lock) {
+        if (!running || id !in targets || id in results) return@synchronized
         results[id] = result
+        changes[id] = result
+        if (succeeded) success++ else failed++
         if (!scheduled) {
             scheduled = true
             post(publish)
         }
     }
 
-    /** Stop pending states and suppress queued refreshes. The caller renders the final snapshot. */
-    fun stop() = synchronized(lock) {
+    /** On main: suppress pending callbacks. Completed records remain available to bindings. */
+    fun stop(): Boolean = synchronized(lock) {
+        if (!running) return@synchronized false
         running = false
         if (scheduled) remove(publish)
         scheduled = false
+        changes = HashMap()
+        true
     }
+
+    /** Called off main for the one database transaction after workers have joined. */
+    fun measurements(): List<T> = synchronized(lock) { results.values.toList() }
 }

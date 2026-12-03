@@ -44,7 +44,8 @@ class TopologyUiWiringTest {
             (0 until nodes.length).mapNotNull { nodes.item(it) as? org.w3c.dom.Element }
                 .map { it.getAttribute("android:id").substringAfter('/') }
         }
-        assertEquals(listOf("profile_type", "profile_status"), children("status_row"))
+        assertEquals(listOf("profile_type", "profile_status_slot"), children("status_row"))
+        assertEquals(listOf("profile_status"), children("profile_status_slot"))
         assertFalse(views.containsKey("profile_ip_probe"))
         assertFalse(views.containsKey("profile_ip_info"))
         assertEquals("uniform", views.getValue("profile_type").getAttribute("app:autoSizeTextType"))

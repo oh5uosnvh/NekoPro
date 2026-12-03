@@ -186,8 +186,6 @@ fun buildConfig(
     val bypassDNSBeans = hashSetOf<AbstractBean>()
     val isVPN = environment.serviceMode == Key.MODE_VPN
     val bind = if (!forTest && environment.allowAccess) "0.0.0.0" else LOCALHOST
-    val remoteDns = environment.remoteDns.split("\n")
-        .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
     val directDnsSettings = group?.directDnsOverride?.takeUnless { forExport || it.isBlank() } ?: environment.directDns
     val directDNS = directDnsSettings.split('\n', ',')
         .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
@@ -866,8 +864,23 @@ fun buildConfig(
             }
         }
 
-        remoteDns.forEach {
-            SingBoxDnsServerParser.extractHost(it)?.let { host ->
+        val hasProxyTarget = outbounds.any {
+            (it as? Outbound)?.tag == TAG_PROXY ||
+                it._hack_config_map["tag"] == TAG_PROXY ||
+                (it as? CustomSingBoxOption)?.basicMap?.get("tag") == TAG_PROXY
+        } || (endpoints?.any {
+            it._hack_config_map["tag"] == TAG_PROXY ||
+                (it as? CustomSingBoxOption)?.basicMap?.get("tag") == TAG_PROXY
+        } == true)
+        val remoteDnsServers = when {
+            !forTest -> buildRemoteDnsServers(environment.remoteDns, TAG_PROXY, forExport, Logs::w)
+            hasProxyTarget -> runCatching {
+                buildRemoteDnsServers(environment.remoteDns, TAG_PROXY, forExport, Logs::w)
+            }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
+        remoteDnsServers.forEach { serverOpt ->
+            serverOpt.server?.let { host ->
                 val normalized = host.trim().trimEnd('.')
                 if (normalized.isNotEmpty() && !SingBoxDnsServerParser.isIpLiteral(normalized)) {
                     domainListDNSDirectForce.add("full:$normalized")
@@ -948,39 +961,7 @@ fun buildConfig(
             }
         }
 
-        val hasProxyTarget = outbounds.any {
-            (it as? Outbound)?.tag == TAG_PROXY ||
-                it._hack_config_map["tag"] == TAG_PROXY ||
-                (it as? CustomSingBoxOption)?.basicMap?.get("tag") == TAG_PROXY
-        } || (endpoints?.any {
-            it._hack_config_map["tag"] == TAG_PROXY ||
-                (it as? CustomSingBoxOption)?.basicMap?.get("tag") == TAG_PROXY
-        } == true)
-        val remoteDnsAddr = remoteDns.firstOrNull()
-        if (!forTest && remoteDnsAddr == null) {
-            throw Exception("No remote DNS, check your settings!")
-        }
-        if (remoteDnsAddr != null && (!forTest || hasProxyTarget)) {
-            if (forTest) {
-                runCatching {
-                    SingBoxDnsServerParser.parse(
-                        rawAddress = remoteDnsAddr,
-                        tag = "dns-remote",
-                        defaultDetour = TAG_PROXY,
-                        domainResolver = "dns-direct",
-                    )
-                }.getOrNull()?.let { dns.servers.add(it) }
-            } else {
-                dns.servers.add(
-                    SingBoxDnsServerParser.parse(
-                        rawAddress = remoteDnsAddr,
-                        tag = "dns-remote",
-                        defaultDetour = TAG_PROXY,
-                        domainResolver = "dns-direct",
-                    )
-                )
-            }
-        }
+        dns.servers.addAll(remoteDnsServers)
 
         dns.servers.addAll(groupNodeDnsPlan.servers)
         // As in pre26, only the selected group's hosts apply to application DNS.
@@ -1063,12 +1044,8 @@ fun buildConfig(
                 dns.servers.add(DNSServerOptions().apply {
                     type = "fakeip"
                     tag = "dns-fake"
-                    if (ipv6Mode != IPv6Mode.ONLY) {
-                        inet4_range = "198.18.0.0/15"
-                    }
-                    if (ipv6Mode != IPv6Mode.DISABLE) {
-                        inet6_range = "fc00::/18"
-                    }
+                    inet4_range = FakeDnsRanges.ipv4(ipv6Mode)
+                    inet6_range = FakeDnsRanges.ipv6(ipv6Mode)
                 })
                 dns.rules.add(DNSRule_DefaultOptions().apply {
                     inbound = listOf("tun-in")

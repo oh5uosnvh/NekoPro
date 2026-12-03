@@ -1,11 +1,10 @@
 package io.nekohasekai.sagernet.ui
 
 import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.w3c.dom.Element
 
 class GroupAndUndoWiringTest {
     private val app = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
@@ -23,29 +22,25 @@ class GroupAndUndoWiringTest {
         assertTrue(reload.indexOf("groupList.addAll(groups)") in 0 until reload.indexOf("notifyDataSetChanged()"))
     }
 
-    @Test fun savedUndoIsOfferedOnlyFromMenuActionsAndLiveUndoUsesTheBatchId() {
-        val entries = listOf(
-            Triple("ConfigurationFragment", "add_profile_menu", "nodes"),
-            Triple("RouteFragment", "route_unified_actions", "routes"),
-        )
-        val action = Regex("\\.offerLatest\\(|\\.restore\\(DeleteUndoScope")
-        for ((fragment, menu, scope) in entries) {
-            val id = "action_recover_deleted_$scope"
-            val call = source("ui/$fragment").lineSequence().map(String::trim).filter(action::containsMatchIn).single()
-            assertTrue(call.startsWith("R.id.$id -> "))
-            assertTrue(call.endsWith(".offerLatest(DeleteUndoScope.${scope.uppercase()})"))
-            val items = DocumentBuilderFactory.newInstance().newDocumentBuilder()
-                .parse(File(app, "src/main/res/menu/$menu.xml")).getElementsByTagName("item")
-            assertTrue((0 until items.length).any { (items.item(it) as Element).getAttribute("android:id") == "@+id/$id" })
+    @Test fun deletionHistoryIsGoneAndLiveUndoStillUsesTheBatchId() {
+        for (menu in listOf("add_profile_menu", "route_unified_actions", "add_group_menu")) {
+            assertFalse(File(app, "src/main/res/menu/$menu.xml").readText().contains("recover_deleted"))
         }
-        assertFalse(action.containsMatchIn(source("ui/ConfigurationGroupActions")))
-        assertFalse(action.containsMatchIn(source("ui/GroupFragment")))
-        assertFalse(File(app, "src/main/res/menu/add_group_menu.xml").readText().contains("recover_deleted"))
         val snackbar = source("widget/DurableUndoSnackbar")
-        val live = snackbar.substringAfter("fun show(").substringBefore("fun offerLatest(")
-        assertTrue(live.contains("display(batch, message)"))
-        assertTrue(live.contains("DurableDeleteManager.undo(batch.id)"))
-        assertFalse(live.contains("DurableDeleteManager.latest("))
-        assertTrue(snackbar.substringAfter("fun offerLatest(").contains("DurableDeleteManager.latest(scope)"))
+        assertFalse(snackbar.contains("offerLatest"))
+        assertTrue(snackbar.contains("DurableDeleteManager.undo(batch.id)"))
+    }
+
+    @Test fun routeToolbarReusesGroupIconAndOffersFourActionsInOrder() {
+        fun resource(path: String) = File(app, "src/main/res/$path.xml").readText()
+        val icon = "@drawable/ic_av_playlist_add"
+        assertTrue(resource("menu/add_group_menu").contains(icon))
+        assertTrue(resource("menu/route_unified").contains(icon))
+        val ids = Regex("android:id=\"@\\+id/(\\w+)\"")
+            .findAll(resource("menu/route_unified_actions")).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("action_manage_assets", "action_update_builtin_routes", "action_new_route", "action_reset_route"), ids)
+        assertFalse(resource("xml/route_preferences").contains("route_rule_url_help"))
+        assertFalse(resource("xml/global_preferences").contains("showBottomBar"))
+        assertTrue(source("ui/MainActivity").contains("vpnControlBar.isVisible = fragment is ConfigurationFragment"))
     }
 }

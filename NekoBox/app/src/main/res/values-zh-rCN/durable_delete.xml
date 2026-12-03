@@ -2,7 +2,4 @@
 <resources>
     <string name="durable_delete_unavailable">无法删除所选项目，可能正在使用或被引用。</string>
     <string name="undo_delete_unavailable">无法撤销此次删除。</string>
-    <string name="undo_delete_empty">没有可撤销的近期删除记录。</string>
-    <string name="recently_deleted_nodes">最近删除的配置</string>
-    <string name="recently_deleted_routes">最近删除的路由</string>
 </resources>

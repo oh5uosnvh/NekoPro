@@ -25,6 +25,7 @@ internal class SettingsCardIndex(source: List<Preference>) {
     val sourceToPosition = IntArray(source.size) { RecyclerView.NO_POSITION }
     val sections = ArrayList<IntRange>()
     val sectionAt: IntArray
+    val reserveIconSlot: BooleanArray
 
     init {
         val positions = ArrayList<Int>()
@@ -81,8 +82,14 @@ internal class SettingsCardIndex(source: List<Preference>) {
         if (preferences.size > first) sections.add(first until preferences.size)
         sourcePositions = positions.toIntArray()
         sectionAt = IntArray(preferences.size)
+        reserveIconSlot = BooleanArray(preferences.size)
         sections.forEachIndexed { section, range ->
-            for (position in range) sectionAt[position] = section
+            val parentsWithIcons = range.map { preferences[it] }
+                .filter { it !is PreferenceCategory && it.icon != null }.map { it.parent }.toSet()
+            for (position in range) {
+                sectionAt[position] = section
+                reserveIconSlot[position] = preferences[position].parent in parentsWithIcons
+            }
         }
     }
 }
@@ -194,9 +201,10 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
         if (heading) {
             if (preference.icon == null) icon?.visibility = View.GONE
         } else {
-            val row = holder.itemView
             val iconFrame = icon?.parent as? LinearLayout
-            if (iconFrame?.parent === row) {
+            val row = iconFrame?.parent as? LinearLayout
+            val title = holder.findViewById(android.R.id.title) as? TextView
+            if (iconFrame != null && row != null && title != null && title.parent?.parent === row) {
                 // AndroidX reserves 56dp for a standard 24dp icon. Halve the 32dp
                 // clearance while retaining the full slot for rows reserving icon space.
                 val inset = row.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
@@ -204,8 +212,13 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
                 val slot = (24 * row.resources.displayMetrics.density + 0.5f).toInt()
                 iconFrame.minimumWidth = slot + gap
                 iconFrame.setPaddingRelative(0, iconFrame.paddingTop, gap, iconFrame.paddingBottom)
+                iconFrame.visibility = when {
+                    preference.icon != null -> View.VISIBLE
+                    index.reserveIconSlot[position] -> View.INVISIBLE
+                    else -> View.GONE
+                }
                 row.setPaddingRelative(inset, row.paddingTop, inset, row.paddingBottom)
-                (holder.findViewById(android.R.id.title) as? TextView)?.apply {
+                title.apply {
                     setSingleLine(false)
                     ellipsize = null
                     textAlignment = View.TEXT_ALIGNMENT_VIEW_START

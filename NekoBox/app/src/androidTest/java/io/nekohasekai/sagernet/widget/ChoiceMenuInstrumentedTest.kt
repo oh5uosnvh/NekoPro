@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.widget
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,7 +15,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -64,7 +64,7 @@ class ChoiceMenuInstrumentedTest {
             idle.background.setBounds(0, 0, size, size)
             idle.background.draw(Canvas(bitmap))
             val fill = bitmap.getPixel(size / 2, size / 2)
-            assertTrue(Color.alpha(fill) > 0)
+            assertEquals(Color.TRANSPARENT, fill)
             bitmap.eraseColor(Color.TRANSPARENT)
             selected.background.setBounds(0, 0, size, size)
             selected.background.draw(Canvas(bitmap))
@@ -76,7 +76,25 @@ class ChoiceMenuInstrumentedTest {
         }
     }
 
-    @Test fun formChoiceAddsBackdropWhileOrdinaryAnchoredPopupLeavesHostClear() {
+    @Test fun panelUsesNodeCardSurfaceInBothColorModes() = onMain { context ->
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            val mode = Configuration(context.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+            }
+            val themed = ContextThemeWrapper(context.createConfigurationContext(mode), R.style.Theme_SagerNet)
+            val adapter = ThemedChoiceAdapter(themed) { 0 }.apply { add("Choice") }
+            val popup = ChoiceMenuPopup(View(themed), null, adapter, 0, null)
+            try {
+                val panelFill = (popup.contentView.background as android.graphics.drawable.GradientDrawable).color
+                val nodeFill = androidx.core.content.ContextCompat.getColor(themed, R.color.pre26_card_surface)
+                assertEquals(nodeFill, checkNotNull(panelFill).defaultColor)
+            } finally {
+                popup.cancelImmediately()
+            }
+        }
+    }
+
+    @Test fun anchoredChoicesKeepTheHostClearOnSelectCancelAndReopen() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             instrumentation.waitForIdleSync()
             scenario.onActivity { host ->
@@ -90,15 +108,31 @@ class ChoiceMenuInstrumentedTest {
                 } finally {
                     ordinary.cancelImmediately()
                 }
-                val adapter = ThemedChoiceAdapter(host) { 0 }.apply { add("Preference option") }
-                val formAnchor = host.findViewById<View>(R.id.nat_stun_server)
-                val choice = ChoiceMenuPopup(formAnchor, null, adapter, 0, null)
-                try {
-                    choice.show()
-                    assertTrue(choice.isShowing)
-                    assertNotNull(root.getTag(R.id.dialog_backdrop))
-                } finally {
-                    choice.cancelImmediately()
+            }
+            repeat(3) { attempt ->
+                val expectedChoice = if (attempt == 1) 0 else null
+                val closed = java.util.concurrent.CountDownLatch(1)
+                val delivered = java.util.concurrent.atomic.AtomicReference<Int?>()
+                lateinit var popup: ChoiceMenuPopup
+                scenario.onActivity { host ->
+                    val anchor = host.findViewById<View>(R.id.nat_stun_server)
+                    val adapter = ThemedChoiceAdapter(host) { 0 }.apply { add("Preference option") }
+                    popup = ChoiceMenuPopup(anchor, null, adapter, 0) { choice ->
+                        delivered.set(choice)
+                        closed.countDown()
+                    }
+                    popup.show()
+                    assertTrue(popup.isShowing)
+                    assertNull(host.window.decorView.getTag(R.id.dialog_backdrop))
+                    if (expectedChoice != null) assertTrue(popup.performItemClick(expectedChoice))
+                    else popup.dismiss()
+                    assertNull(host.window.decorView.getTag(R.id.dialog_backdrop))
+                }
+                assertTrue(closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                scenario.onActivity { host ->
+                    assertEquals(expectedChoice, delivered.get())
+                    assertTrue(!popup.isShowing)
+                    assertNull(host.window.decorView.getTag(R.id.dialog_backdrop))
                 }
             }
         }

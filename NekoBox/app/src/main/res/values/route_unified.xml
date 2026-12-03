@@ -40,7 +40,6 @@
     <string name="route_quick_choose">Change outbound: %s</string>
     <string name="route_quick_save_failed">Could not save outbound. Check the selected profile or custom rule action.</string>
     <string name="route_rule_url">Rule URL</string>
-    <string name="route_rule_url_help">Confirm the URL, then tap Apply to download or refresh a Clash rule list. The list replaces domain and destination IP entries. Clear the URL to restore the default source if one exists. For routes without a default source, clearing the URL keeps the entries as manual criteria.</string>
     <string name="route_rule_url_invalid">Enter a valid HTTPS rule URL.</string>
     <string name="route_rule_download_failed">Could not download a usable Clash rule list. The saved route was kept.</string>
     <string name="route_edit_save_failed">Could not save the route.</string>

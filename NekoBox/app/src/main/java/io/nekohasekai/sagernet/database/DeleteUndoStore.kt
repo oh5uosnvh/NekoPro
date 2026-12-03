@@ -38,16 +38,6 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
         id, now,
     )
 
-    fun latest(scope: DeleteUndoScope, groupId: Long?): DeleteUndoBatch? {
-        val kinds = DeleteKind.entries.filter { it.scope == scope }.map { it.name }
-        val args: List<Any> = kinds + listOfNotNull(now, groupId)
-        val group = if (groupId == null) "" else "AND groupId = ?"
-        return batch(
-            "SELECT id, kind, groupId, count FROM delete_undo_batches " +
-                "WHERE kind IN (${placeholders(kinds.size)}) AND expiresAt > ? $group ORDER BY id DESC LIMIT 1",
-            *args.toTypedArray(),
-        )?.first
-    }
 
     private fun create(kind: DeleteKind, groupId: Long, count: Int): DeleteUndoBatch {
         val id = db.compileStatement(

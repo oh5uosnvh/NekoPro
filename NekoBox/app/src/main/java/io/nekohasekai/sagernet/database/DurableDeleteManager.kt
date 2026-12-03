@@ -36,12 +36,6 @@ object DurableDeleteManager {
         store.prune()
     }
 
-    suspend fun latest(scope: DeleteUndoScope, groupId: Long? = null): DeleteUndoBatch? = withContext(Dispatchers.IO) {
-        transaction { _, store ->
-            prune(store)
-            store.latest(scope, groupId)
-        }
-    }
 
     private fun activeIds(): Set<Long> {
         val state = DataStore.serviceState

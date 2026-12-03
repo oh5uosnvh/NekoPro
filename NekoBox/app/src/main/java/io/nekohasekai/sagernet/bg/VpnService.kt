@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import io.nekohasekai.sagernet.*
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.fmt.FakeDnsRanges
 import io.nekohasekai.sagernet.fmt.LOCALHOST
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.ktx.*
@@ -25,7 +26,6 @@ class VpnService : BaseVpnService(),
 
         const val PRIVATE_VLAN4_CLIENT = "172.19.0.1"
         const val PRIVATE_VLAN4_ROUTER = "172.19.0.2"
-        const val FAKEDNS_VLAN4_CLIENT = "198.18.0.0"
         const val PRIVATE_VLAN6_CLIENT = "fdfe:dcba:9876::1"
         const val PRIVATE_VLAN6_ROUTER = "fdfe:dcba:9876::2"
 
@@ -120,11 +120,15 @@ class VpnService : BaseVpnService(),
                     builder.addRoute(subnet.address.hostAddress!!, subnet.prefixSize)
                 }
                 builder.addRoute(PRIVATE_VLAN4_ROUTER, 32)
-                builder.addRoute(FAKEDNS_VLAN4_CLIENT, 15)
             }
             // https://issuetracker.google.com/issues/149636790
             if (ipv6Mode != IPv6Mode.DISABLE) {
                 builder.addRoute("2000::", 3)
+                builder.addRoute(PRIVATE_VLAN6_ROUTER, 128)
+            }
+            FakeDnsRanges.lanBypassRoutes(ipv6Mode, DataStore.enableFakeDns).forEach { range ->
+                val (address, length) = range.split('/')
+                builder.addRoute(address, length.toInt())
             }
         } else {
             if (ipv6Mode != IPv6Mode.ONLY) {

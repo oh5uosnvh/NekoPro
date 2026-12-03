@@ -187,17 +187,24 @@
                     app:autoSizeMaxTextSize="14sp"
                     app:autoSizeStepGranularity="1sp" />
 
-                <io.nekohasekai.sagernet.ui.CardLatencyTextView
-                    android:id="@+id/profile_status"
+                <FrameLayout
+                    android:id="@+id/profile_status_slot"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:gravity="end"
-                    android:singleLine="true"
-                    android:ellipsize="none"
-                    android:minWidth="56dp"
-                    android:textAppearance="?android:attr/textAppearanceSmall"
-                    android:textColor="?android:textColorSecondary" />
+                    android:layout_marginStart="8dp">
+
+                    <TextView
+                        android:id="@+id/profile_status"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="none"
+                        android:gravity="end"
+                        android:minWidth="56dp"
+                        android:singleLine="true"
+                        android:textAppearance="?android:attr/textAppearanceSmall"
+                        android:textColor="?android:textColorSecondary" />
+
+                </FrameLayout>
 
             </LinearLayout>
 

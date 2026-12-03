@@ -15,6 +15,7 @@ import androidx.activity.result.component1
 import androidx.activity.result.component2
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
+import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.RecyclerView
 import com.danielstone.materialaboutlibrary.MaterialAboutFragment
 import com.danielstone.materialaboutlibrary.items.MaterialAboutActionItem
@@ -42,6 +43,14 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
 
         ViewCompat.setOnApplyWindowInsetsListener(view, ListListener)
         toolbar.setTitle(R.string.menu_about)
+        val scroll = view.findViewById<NestedScrollView>(R.id.about_scroll)
+        val intro = view.findViewById<View>(R.id.title_card)
+        val details = view.findViewById<View>(R.id.about_fragment_holder)
+        intro.translationZ = resources.getDimension(R.dimen.day_card_elevation) + 1f
+        scroll.setOnScrollChangeListener(NestedScrollView.OnScrollChangeListener { _, _, y, _, _ ->
+            val pushLine = intro.top + intro.height * .75f
+            intro.translationY = minOf(y.toFloat(), (details.top - pushLine).coerceAtLeast(0f))
+        })
 
         childFragmentManager.beginTransaction()
             .replace(R.id.about_fragment_holder, AboutContent())
@@ -185,17 +194,19 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                     override fun onChildViewAttachedToWindow(child: View) {
                         val card = child as? androidx.cardview.widget.CardView ?: return
                         val ctx = child.context
-                        val density = ctx.resources.displayMetrics.density
-                        card.cardElevation = 0f
-                        card.maxCardElevation = 0f
+                        val elevation = ctx.resources.getDimension(R.dimen.day_card_elevation)
+                        card.maxCardElevation = elevation
+                        card.cardElevation = elevation
                         card.radius = ctx.resources.getDimension(R.dimen.ui_unified_card_radius)
                         card.setCardBackgroundColor(
                             androidx.core.content.ContextCompat.getColor(ctx, R.color.pre26_card_surface)
                         )
-                        (card.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.apply {
-                            val horizontal = (12f * density).toInt()
-                            marginStart = horizontal
-                            marginEnd = horizontal
+                        val params = card.layoutParams as? android.view.ViewGroup.MarginLayoutParams ?: return
+                        val inset = ctx.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
+                        if (params.marginStart != inset || params.marginEnd != inset) {
+                            params.marginStart = inset
+                            params.marginEnd = inset
+                            card.layoutParams = params
                         }
                     }
 

@@ -40,7 +40,6 @@
     <string name="route_quick_choose">更改出站：%s</string>
     <string name="route_quick_save_failed">无法保存出站，请检查所选节点或自定义规则动作。</string>
     <string name="route_rule_url">规则链接</string>
-    <string name="route_rule_url_help">确认链接后，点右上角的应用按钮，即可下载或刷新 Clash 规则列表。列表会替换域名和目标 IP 条目。清空链接将恢复默认来源（如有）。没有默认来源的路由会将现有条目保留为手动条件。</string>
     <string name="route_rule_url_invalid">请输入有效的 HTTPS 规则链接。</string>
     <string name="route_rule_download_failed">无法下载可用的 Clash 规则列表，已保留原路由。</string>
     <string name="route_edit_save_failed">无法保存路由。</string>

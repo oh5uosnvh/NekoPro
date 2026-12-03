@@ -78,7 +78,7 @@ class NativeConfigurationBehaviorTest {
         assertEquals(listOf("action_url_test_all", "action_url_test_failed", "action_url_test_untested"), children("action_connection_url_test"))
         assertEquals(listOf(
             "action_update_subscription", "action_clear_traffic_statistics", "action_remove_duplicate",
-            "action_recover_deleted_nodes", "action_connection_tcp_ping", "action_connection_url_test",
+            "action_connection_tcp_ping", "action_connection_url_test",
             "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
             "action_always_show_address", "action_group_private_dns",
             "action_order",
@@ -95,21 +95,25 @@ class NativeConfigurationBehaviorTest {
         }
         assertTrue(children("action_manual_input").contains("action_add_xhttp"))
     }
-    @Test fun realExecutorsUseFrozenRequestAndTokenBeforeStatusReset() {
-        val s = source
-        assertEquals(2, Regex("LatencyTestSelector.select\\(SagerDatabase.proxyDao.getByGroup\\(request.groupId\\), request\\)").findAll(s).count())
-        assertTrue(s.contains("pendingLatencyToken = token"))
-        assertTrue(s.contains("cancelLatencyTestReservation()"))
-        assertEquals(2, Regex("finishLatencyTest\\(test, handle, ").findAll(s).count())
-        assertTrue(s.contains("persistLatencyResults(test, token, groupId)"))
-        val persistence = s.substringAfter("private suspend fun persistLatencyResults(").substringBefore("private class SupersededLatencyResults")
-        assertEquals(1, Regex("GroupManager.postReload\\(").findAll(persistence).count())
+    @Test fun bothMethodsUseOneFrozenRequestAndGuardedBatch() {
+        val reserved = source.substringAfter("private fun startReservedLatencyTest(").substringBefore("private fun emptyLatencyMessage(")
+        assertTrue(reserved.contains("val request = pendingLatencyRequest ?: return"))
+        assertTrue(reserved.indexOf("if (!DataStore.isTestTokenActive(token)) return") in 0 until reserved.indexOf("startLatencyBatch(request, token)"))
+        val batch = source.substringAfter("private fun startLatencyBatch(").substringBefore("private companion object")
+        val io = batch.indexOf("Dispatchers.IO")
+        val select = batch.indexOf("LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request)")
+        val main = batch.indexOf("val live = withContext(Dispatchers.Main.immediate)")
+        val workers = batch.indexOf("LatencyBatch.run(profiles, concurrency, { DataStore.isTestTokenActive(token) })")
+        assertTrue(io >= 0 && select > io && main > select && workers > main)
+        assertTrue(batch.contains("request.method == LatencyTestMethod.TCP"))
+        assertTrue(batch.contains("finishLatencyTest(test, handle, request.groupId)"))
+        val persistence = source.substringAfter("private suspend fun persistLatencyResults(").substringBefore("private class SupersededLatencyResults")
         assertTrue(persistence.contains("runInTransaction"))
-        assertTrue(persistence.contains("dao.updateLatency("))
+        assertTrue(persistence.contains("dao.updateLatency(measured.id, groupId"))
         assertFalse(persistence.contains("ProfileManager.updateProfile("))
-        assertTrue(s.contains("latencyOverlay()?.completed"))
-        assertTrue(s.contains("test.dialogStatus.set(2)"))
-        assertFalse(s.contains("refreshSurgeStatusHeader"))
+        assertTrue(source.contains("latencyOverlay?.completed"))
+        assertTrue(source.contains("test.dialogStatus.set(2)"))
+        assertFalse(source.contains("refreshSurgeStatusHeader"))
     }
     @Test fun initialGroupLoadRunsOnlyAfterPagerAndTabCallbacksAreInstalled() {
         val setup = source.substringAfter("adapter = GroupPagerAdapter()").substringBefore("private fun bindGroupTab(")

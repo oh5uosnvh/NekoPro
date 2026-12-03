@@ -9,61 +9,81 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class CardLatencyResultsTest {
-    @Test fun eachResultPublishesWhileOtherCardsArePending() {
-        val queue = ArrayDeque<Runnable>()
-        val snapshots = mutableListOf<List<CardLatencyResults.State<String>?>>()
-        lateinit var cards: CardLatencyResults<String>
-        cards = CardLatencyResults(setOf(3L, 9L), queue::addLast, { queue.remove(it) }) {
-            snapshots.add(listOf(cards.state(3L), cards.state(9L)))
+    @Test fun sparseBurstsDeliverOnlyNewIdsAndKeepWaitingCardsPending() {
+        val frames = ArrayDeque<Runnable>()
+        val updates = mutableListOf<CardLatencyResults.Frame<Int>>()
+        val ids = (1L..42L).toSet()
+        val cards = CardLatencyResults(ids, frames::addLast, { frames.remove(it) }, updates::add)
+        for (id in 1L..41L) {
+            cards.complete(id, id.toInt(), id % 2L != 0L)
+            assertEquals(1, frames.size)
+            frames.removeFirst().run()
+            assertEquals(setOf(id), updates.last().changes.keys)
+            assertEquals(id.toInt(), updates.last().counts.finished)
+            assertTrue(cards.isPending(42L))
+            assertFalse(cards.isPending(id))
         }
-        assertTrue(cards.state(3L)!!.pending)
-        assertNull(cards.state(7L))
-        cards.complete(9L, "23 ms")
-        queue.removeFirst().run()
-        assertTrue(snapshots.single()[0]!!.pending)
-        assertEquals("23 ms", snapshots.single()[1]!!.result)
-        assertFalse(snapshots.single()[1]!!.pending)
-
-        cards.complete(3L, "timeout")
-        queue.removeFirst().run()
-        assertEquals("timeout", snapshots.last()[0]!!.result)
-        assertEquals("23 ms", snapshots.last()[1]!!.result)
+        assertEquals(41, updates.sumOf { it.changes.size })
+        assertEquals(CardLatencyResults.Counts(21, 20), updates.last().counts)
     }
 
-    @Test fun concurrentWorkerBurstPostsOneCallback() {
+    @Test fun concurrentWorkerBurstPostsOneCoherentFrameForCardsAndCounter() {
         val queue = ArrayDeque<Runnable>()
-        val ids = (1L..800L).toSet()
-        var renders = 0
-        val cards = CardLatencyResults<Int>(ids, queue::addLast, { queue.remove(it) }) { renders++ }
+        val ids = (1L..1000L).toSet()
+        val rendered = mutableListOf<CardLatencyResults.Frame<Int>>()
+        val cards = CardLatencyResults(ids, queue::addLast, { queue.remove(it) }, rendered::add)
         val pool = Executors.newFixedThreadPool(4)
         try {
-            ids.chunked(200).map { chunk ->
-                pool.submit { chunk.forEach { cards.complete(it, it.toInt()) } }
+            ids.chunked(250).mapIndexed { worker, chunk ->
+                pool.submit { chunk.forEach { cards.complete(it, it.toInt(), worker != 0) } }
             }.forEach { it.get(5, TimeUnit.SECONDS) }
         } finally {
             pool.shutdownNow()
         }
         assertEquals(1, queue.size)
         queue.removeFirst().run()
-        assertEquals(1, renders)
-        assertTrue(ids.all { cards.state(it)?.result == it.toInt() })
+        assertEquals(ids, rendered.single().changes.keys)
+        assertEquals(CardLatencyResults.Counts(750, 250), rendered.single().counts)
+        assertEquals(1000, cards.measurements().size)
     }
 
-    @Test fun stoppingClearsPendingAndKeepsCompletedWithoutLateWork() {
+    @Test fun completionDuringRenderQueuesExactlyOneFollowingFrame() {
         val queue = ArrayDeque<Runnable>()
-        var renders = 0
-        val cards = CardLatencyResults<Int>(setOf(1L, 2L), queue::addLast, { queue.remove(it) }) { renders++ }
-        cards.complete(99L, 1)
+        val frames = mutableListOf<CardLatencyResults.Frame<Int>>()
+        lateinit var cards: CardLatencyResults<Int>
+        cards = CardLatencyResults(setOf(1L, 2L, 3L), queue::addLast, { queue.remove(it) }) { frame ->
+            frames.add(frame)
+            if (frame.counts.finished == 1) {
+                cards.complete(2L, 22, true)
+                cards.complete(3L, 33, false)
+            }
+        }
+        cards.complete(1L, 11, true)
+        queue.removeFirst().run()
+        assertEquals(1, queue.size)
+        queue.removeFirst().run()
+        assertEquals(listOf(setOf(1L), setOf(2L, 3L)), frames.map { it.changes.keys })
+        assertEquals(CardLatencyResults.Counts(2, 1), frames.last().counts)
         assertTrue(queue.isEmpty())
-        cards.complete(1L, 12)
+    }
+
+    @Test fun stoppingClearsPendingAndRetainsCompletedWithoutLateWork() {
+        val queue = ArrayDeque<Runnable>()
+        val frames = mutableListOf<CardLatencyResults.Frame<Int>>()
+        val cards = CardLatencyResults(setOf(1L, 2L), queue::addLast, { queue.remove(it) }, frames::add)
+        cards.complete(99L, 1, true)
+        assertTrue(queue.isEmpty())
+        cards.complete(1L, 12, true)
+        cards.complete(1L, 999, false)
         val staleCallback = queue.single()
         cards.stop()
-        assertTrue(queue.isEmpty())
         staleCallback.run()
-        cards.complete(2L, 42)
-        assertNull(cards.state(2L))
-        assertEquals(12, cards.state(1L)!!.result)
-        assertEquals(0, renders)
+        cards.complete(2L, 42, false)
+        assertFalse(cards.isPending(2L))
+        assertNull(cards.result(2L))
+        assertEquals(12, cards.result(1L))
+        assertEquals(CardLatencyResults.Counts(1, 0), cards.counts())
+        assertTrue(frames.isEmpty())
         assertTrue(queue.isEmpty())
     }
 }

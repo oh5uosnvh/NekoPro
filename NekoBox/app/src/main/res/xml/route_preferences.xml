@@ -12,7 +12,6 @@
         app:title="@string/custom_config"
         app:useSimpleSummaryProvider="true" />
     <EditTextPreference
-        app:dialogMessage="@string/route_rule_url_help"
         app:icon="@drawable/ic_baseline_link_24"
         app:key="routeRuleUrl"
         app:title="@string/route_rule_url"

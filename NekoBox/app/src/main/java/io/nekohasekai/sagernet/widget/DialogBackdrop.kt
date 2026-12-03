@@ -74,8 +74,8 @@ private tailrec fun Context.backdropActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** One non-interactive scrim per activity. A popup can acquire the same backdrop with its anchor. */
-internal object DialogBackdrop {
+/** One non-interactive scrim per activity for standalone dialogs. */
+private object DialogBackdrop {
     fun acquire(anchor: View): Lease? {
         val root = anchor.context.backdropActivity()?.window?.decorView ?: anchor.rootView
         if (!root.isAttachedToWindow) return null

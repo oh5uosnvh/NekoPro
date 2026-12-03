@@ -8,13 +8,10 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.ListView
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import io.nekohasekai.sagernet.R
 
 /** Theme-derived styling shared by preference choices and the group picker. */
 object ThemedChoiceStyle {
-    private const val NEUTRAL_FILL_ALPHA = 0.09f
-
     private fun color(context: Context, attr: Int): Int {
         val values = context.obtainStyledAttributes(intArrayOf(attr))
         return try { values.getColor(0, Color.GRAY) } finally { values.recycle() }
@@ -22,18 +19,16 @@ object ThemedChoiceStyle {
 
     fun itemCard(context: Context, selected: Boolean): GradientDrawable {
         val radius = context.resources.getDimension(R.dimen.choice_corner_radius)
-        val foreground = color(context, android.R.attr.textColorPrimary)
-        val fill = ColorUtils.setAlphaComponent(foreground, (Color.alpha(foreground) * NEUTRAL_FILL_ALPHA).toInt())
-        if (selected) return SelectedMenuBackground.outline(context, radius, fill)
+        if (selected) return SelectedMenuBackground.outline(context, radius)
 
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
-            setColor(fill)
+            setColor(Color.TRANSPARENT)
         }
     }
 
-    /** The label owns the card; the transparent row's insets keep every rounded edge visible. */
+    /** Choice labels share the panel's fill and draw only the selection outline. */
     fun bind(row: View, label: TextView, selected: Boolean) {
         row.isSelected = selected
         label.isSelected = selected

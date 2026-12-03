@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/action_new_route" android:title="@string/route_add" />
-    <item android:id="@+id/action_reset_route" android:title="@string/route_reset" />
     <item android:id="@+id/action_manage_assets" android:title="@string/route_manage_assets" />
     <item android:id="@+id/action_update_builtin_routes" android:title="@string/route_update_builtin" />
-    <item android:id="@+id/action_recover_deleted_routes" android:title="@string/recently_deleted_routes" />
+    <item android:id="@+id/action_new_route" android:title="@string/route_add" />
+    <item android:id="@+id/action_reset_route" android:title="@string/route_reset" />
 </menu>

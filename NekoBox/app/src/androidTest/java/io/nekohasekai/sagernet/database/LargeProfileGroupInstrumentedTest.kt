@@ -63,9 +63,9 @@ class LargeProfileGroupInstrumentedTest {
             assertEquals(survivors, dao.getIdsByGroup(groupId))
 
             db.undoTransaction {
-                assertEquals(batch, latest(DeleteUndoScope.NODES, groupId))
+                assertEquals(batch, get(batch.id)?.first)
                 assertTrue(restore(batch, DeleteKind.NODES))
-                assertNull(latest(DeleteUndoScope.NODES, groupId))
+                assertNull(get(batch.id))
             }
             assertEquals(NODE_COUNT.toLong(), dao.countByGroup(groupId))
             assertEquals(ordered, dao.getIdsByGroup(groupId))

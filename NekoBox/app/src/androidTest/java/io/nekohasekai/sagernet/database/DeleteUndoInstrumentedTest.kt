@@ -61,7 +61,7 @@ class DeleteUndoInstrumentedTest {
         }
         open().use { db ->
             db.undo {
-                assertEquals(batch, latest(DeleteUndoScope.GROUPS, null))
+                assertEquals(batch, get(batch.id)?.first)
                 assertTrue(restore(batch, DeleteKind.GROUP))
                 assertNull(get(batch.id))
             }
@@ -102,7 +102,7 @@ class DeleteUndoInstrumentedTest {
         }
         open().use { db ->
             db.undo {
-                assertEquals(batch, latest(DeleteUndoScope.NODES, batch.groupId))
+                assertEquals(batch, get(batch.id)?.first)
                 assertTrue(restore(batch, DeleteKind.NODES))
                 assertFalse(get(batch.id) != null)
             }

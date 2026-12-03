@@ -11,10 +11,9 @@ import android.widget.FrameLayout
 import android.widget.ListView
 import android.widget.PopupWindow
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 
-/** Anchored form preference dialog. Its host backdrop follows the visible popup motion.
+/** Anchored preference menu. The host page stays clear throughout the popup motion.
  * Own the *visible* exit, then remove the window before delivering a choice.
  * PopupWindow.OnDismissListener alone is too early when platform exit transitions are enabled.
  */
@@ -26,7 +25,7 @@ internal class ChoiceMenuPopup(
     private var onClosed: ((Int?) -> Unit)?,
 ) : PopupWindow(anchor.context), View.OnAttachStateChangeListener {
     private val surface = FrameLayout(anchor.context).apply {
-        background = MenuAppearance.background(context, ContextCompat.getColor(context, R.color.surge_canvas))
+        background = MenuAppearance.popupBackground(context)
         setPadding(0, ThemedChoiceStyle.dp(context, 6), 0, ThemedChoiceStyle.dp(context, 6))
         clipToOutline = true
         layoutDirection = anchor.layoutDirection
@@ -36,7 +35,6 @@ internal class ChoiceMenuPopup(
         layoutDirection = anchor.layoutDirection
         ThemedChoiceStyle.clipMenu(this)
     }
-    private var backdrop: DialogBackdrop.Lease? = null
     private var pending: Int? = null
     private var exiting = false
     private var finished = false
@@ -57,7 +55,6 @@ internal class ChoiceMenuPopup(
             exitTransition = null
         }
         setOnDismissListener {
-            releaseBackdrop()
             if (!finished) {
                 finished = true
                 PopupEntrance.cancel(surface)
@@ -136,9 +133,6 @@ internal class ChoiceMenuPopup(
     }
 
 
-    /** Modal list semantics (takes input focus), same contract as ListPopupWindow.isModal(). */
-    val isModal: Boolean get() = isFocusable
-
     fun show() {
         if (!anchor.isAttachedToWindow || anchor.windowToken == null) {
             cancelImmediately()
@@ -156,7 +150,6 @@ internal class ChoiceMenuPopup(
             // Keep the row as the vertical anchor. Android places the capped list below
             // it when it fits or flips it above, and keeps tracking the anchor on scroll.
             showAsDropDown(anchor, horizontalOffset(visible, location[0], textInset), 0, Gravity.LEFT)
-            backdrop = DialogBackdrop.acquire(anchor)
             PopupEntrance.animate(surface, isAboveAnchor, anchor)
         } catch (_: WindowManager.BadTokenException) {
             cancelImmediately()
@@ -175,7 +168,6 @@ internal class ChoiceMenuPopup(
             return
         }
         exiting = true
-        releaseBackdrop()
         listView.isEnabled = false
         // PopupEntrance owns both the spring and the close session.  Starting a second
         // animator here races the entrance and can commit a stale selection on cancel.
@@ -184,7 +176,6 @@ internal class ChoiceMenuPopup(
 
     /** Rebind/detach is cancellation, including a selection still in its exit animation. */
     fun cancelImmediately() {
-        releaseBackdrop()
         pending = null
         PopupEntrance.cancel(surface)
         if (isShowing) removeWindow() else if (!finished) {
@@ -196,11 +187,6 @@ internal class ChoiceMenuPopup(
             onClosed = null
             callback?.invoke(null)
         }
-    }
-
-    private fun releaseBackdrop() {
-        backdrop?.close()
-        backdrop = null
     }
 
     private fun removeWindow() = super.dismiss()

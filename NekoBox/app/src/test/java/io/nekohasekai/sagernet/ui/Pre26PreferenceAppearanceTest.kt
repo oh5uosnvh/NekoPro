@@ -168,14 +168,13 @@ class Pre26PreferenceAppearanceTest {
         val picker = source("ui/TopBarController")
         assertTrue(preference.contains("findViewById<TextView>(android.R.id.title)"))
         assertTrue(preference.contains("ChoiceMenuPopup(target, title,"))
-        assertTrue(choice.contains("MenuAppearance.background(context, ContextCompat.getColor(context, R.color.surge_canvas))"))
+        assertTrue(choice.contains("MenuAppearance.popupBackground(context)"))
         assertTrue(choice.contains("showAsDropDown(anchor, horizontalOffset("))
         assertTrue(flMenu.contains("MenuAppearance.popupSurfaceColor(anchor.context)"))
         assertTrue(appearance.contains("ContextCompat.getColor(context, R.color.pre26_card_surface)"))
         assertTrue(appearance.contains("getDimension(R.dimen.ui_unified_popup_radius)"))
         assertTrue(picker.contains("MenuAppearance.popupBackground(context)"))
-        assertTrue(choice.contains("DialogBackdrop.acquire(anchor)"))
-        for (ordinaryMenu in listOf(flMenu, picker, source("widget/AnimatedPopupWindow"))) {
+        for (ordinaryMenu in listOf(choice, flMenu, picker, source("widget/AnimatedPopupWindow"))) {
             assertFalse(ordinaryMenu.contains("DialogBackdrop"))
             assertFalse(ordinaryMenu.contains("acquireChoiceBackdrop"))
         }

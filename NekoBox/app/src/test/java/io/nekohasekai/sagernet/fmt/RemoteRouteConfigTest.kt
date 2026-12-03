@@ -10,20 +10,23 @@ import org.junit.Test
 
 /** Complete production builder fixtures, not a separately reimplemented rule generator. */
 class RemoteRouteConfigTest {
-    private class Environment(val group: ProxyGroup, val routeRules: List<RuleEntity>) : ConfigBuildEnvironment {
+    private class Environment(
+        val group: ProxyGroup,
+        val routeRules: List<RuleEntity>,
+        override val routeMode: Int = 0,
+        override val remoteDns: String = "https://resolver.example/dns-query",
+        override val enableFakeDns: Boolean = true,
+    ) : ConfigBuildEnvironment {
         override fun group(id: Long): ProxyGroup? = group.takeIf { it.id == id }
         override fun profiles(ids: List<Long>): List<ProxyEntity> = emptyList()
         override fun profile(id: Long): ProxyEntity? = null
         override fun groupProfiles(id: Long): List<ProxyEntity> = emptyList()
         override fun rules(): List<RuleEntity> = routeRules
         override fun domainStrategy(tag: String) = ""
-        override val routeMode = 0
         override val serviceMode = Key.MODE_VPN
         override val allowAccess = false
-        override val remoteDns = "https://resolver.example/dns-query"
         override val directDns = "192.0.2.53"
         override val enableDnsRouting = true
-        override val enableFakeDns = true
         override val trafficSniffing = 0
         override val ipv6Mode = IPv6Mode.ENABLE
         override val enableClashAPI = false
@@ -40,14 +43,17 @@ class RemoteRouteConfigTest {
     }
 
 
-    private fun build(rules: List<RuleEntity>, label: String): com.google.gson.JsonObject {
-        val group = ProxyGroup(id = 31, hostsOverride = "node.example: 192.0.2.8")
+    private fun build(rules: List<RuleEntity>, label: String) =
+        build(Environment(ProxyGroup(id = 31, hostsOverride = "node.example: 192.0.2.8"), rules), label)
+
+    private fun build(environment: Environment, label: String, forTest: Boolean = false): com.google.gson.JsonObject {
+        val group = environment.group
         val bean = TrojanBean().apply {
             name = "routes-fixture"; serverAddress = "node.example"; serverPort = 443
             password = "fixture-only"; security = "tls"; type = "ws"; initializeDefaultValues()
         }
         val result = buildConfig(ProxyEntity(id = 77, groupId = group.id).putBean(bean),
-            false, false, Environment(group, rules))
+            forTest = forTest, environment = environment)
         val dir = System.getProperty("NEKOPRO_FIXTURE_DIR") ?: System.getenv("NEKOPRO_FIXTURE_DIR")
         if (!dir.isNullOrBlank()) java.io.File(dir).apply { mkdirs() }.resolve("remote-route-$label.json").writeText(result.config)
         return JsonParser.parseString(result.config).asJsonObject
@@ -82,6 +88,44 @@ class RemoteRouteConfigTest {
                 assertEquals("predefined", dns["action"].asString)
                 assertEquals("NOERROR", dns["rcode"].asString)
             }
+        }
+    }
+
+    @Test fun globalSkipsUserRulesButKeepsNodeDnsAndApplicationDnsSeparate() {
+        val group = ProxyGroup(id = 34, dohOverride = "https://private.example/dns-query",
+            directDnsOverride = "192.0.2.54")
+        val rules = listOf(RuleEntity(domains = "full:rule.example", outbound = -1, enabled = true))
+        for (mode in listOf(0, 1)) for (fakeDns in listOf(false, true)) {
+            val environment = Environment(group, rules, mode,
+                "https://resolver.example/dns-query\nhttps://192.0.2.55/dns-query", fakeDns)
+            val root = build(environment, "dns-$mode-$fakeDns")
+            val route = root.getAsJsonObject("route")
+            val dns = root.getAsJsonObject("dns")
+            val servers = dns.getAsJsonArray("servers").associate { it.asJsonObject["tag"].asString to it.asJsonObject }
+            val dnsRules = dns.getAsJsonArray("rules").map { it.asJsonObject }
+            assertEquals("proxy", route["final"].asString)
+            assertEquals("dns-direct", route["default_domain_resolver"].asString)
+            assertEquals("dns-remote", dns["final"].asString)
+            assertEquals("192.0.2.54", servers.getValue("dns-direct-1")["server"].asString)
+            assertEquals("fallback", servers.getValue("dns-remote")["type"].asString)
+            assertEquals("proxy", servers.getValue("dns-remote-1")["detour"].asString)
+            assertEquals("dns-direct", servers.getValue("dns-remote-1")["domain_resolver"].asString)
+            assertEquals("dns-direct", servers.getValue("dns-group-34")["domain_resolver"].asString)
+            assertFalse(servers.getValue("dns-group-34").has("detour"))
+            val nodeRule = dnsRules.single { it["server"]?.asString == "dns-group-34" }
+            assertEquals(listOf("node.example"), nodeRule.getAsJsonArray("domain").map { it.asString })
+            assertEquals(mode == 0, route.getAsJsonArray("rules").any { it.toString().contains("rule.example") })
+            assertEquals(mode == 0, dnsRules.any { it.toString().contains("rule.example") })
+            assertEquals(fakeDns, servers.containsKey("dns-fake"))
+            if (fakeDns) {
+                val fakeRule = dnsRules.single { it["server"]?.asString == "dns-fake" }
+                assertEquals(listOf("tun-in"), fakeRule.getAsJsonArray("inbound").map { it.asString })
+                assertEquals("fc00::/18", servers.getValue("dns-fake")["inet6_range"].asString)
+            }
+            val probe = build(environment, "dns-$mode-$fakeDns-test", forTest = true).getAsJsonObject("dns")
+            assertEquals("dns-direct", probe["final"].asString)
+            assertFalse(probe.getAsJsonArray("servers").any { it.asJsonObject["tag"].asString == "dns-fake" })
+            assertTrue(probe.getAsJsonArray("rules").any { it.asJsonObject["server"]?.asString == "dns-group-34" })
         }
     }
 
