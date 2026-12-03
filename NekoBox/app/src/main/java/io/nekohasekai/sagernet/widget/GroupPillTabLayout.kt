@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
@@ -77,9 +78,16 @@ class GroupPillTabLayout @JvmOverloads constructor(
     internal fun selectionScrollX(position: Int): Int {
         val view = getTabAt(position)?.view ?: return scrollX
         val row = getChildAt(0)
+        val range = scrollRange()
+        if (fillShortGroupRow && range > 0) {
+            // End tabs align with the physical edge; only interior tabs try to center.
+            val rtl = row.layoutDirection == LAYOUT_DIRECTION_RTL
+            if (position == 0) return if (rtl) range else 0
+            if (position == tabCount - 1) return if (rtl) 0 else range
+        }
         val viewport = width - paddingLeft - paddingRight
         return (row.left - paddingLeft + view.left + (view.width - viewport) / 2f)
-            .roundToInt().coerceIn(0, scrollRange())
+            .roundToInt().coerceIn(0, range)
     }
 
     internal fun scrollRange(): Int =
@@ -91,11 +99,16 @@ class GroupPillTabLayout @JvmOverloads constructor(
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             return
         }
-        // Measure the real labels first. Only distribute space when every label fits.
+        // Keep Material from equalizing widths after we assign the real slots.
+        if (tabGravity != GRAVITY_START) tabGravity = GRAVITY_START
+        if (row.paddingLeft != 0 || row.paddingRight != 0) row.setPadding(0, row.paddingTop, 0, row.paddingBottom)
+        val gravity = (if (row.childCount == 1) Gravity.CENTER_HORIZONTAL else Gravity.START) or Gravity.CENTER_VERTICAL
+        if (row.gravity != gravity) row.gravity = gravity
         for (index in 0 until row.childCount) {
             val child = row.getChildAt(index)
             val params = child.layoutParams as LinearLayout.LayoutParams
-            if (params.weight == 0f) continue
+            if (params.width == WRAP_CONTENT && params.weight == 0f) continue
+            params.width = WRAP_CONTENT
             params.weight = 0f
             child.forceLayout()
             row.forceLayout()
@@ -103,20 +116,17 @@ class GroupPillTabLayout @JvmOverloads constructor(
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val viewport = measuredWidth - paddingLeft - paddingRight
         val used = (0 until row.childCount).sumOf { row.getChildAt(it).measuredWidth }
-        if (row.childCount == 1) {
-            row.gravity = Gravity.CENTER
-        } else if (row.childCount > 1 && used < viewport) {
-            row.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        if (row.childCount > 1 && used < viewport) {
+            val spare = viewport - used
             for (index in 0 until row.childCount) {
                 val child = row.getChildAt(index)
-                (child.layoutParams as LinearLayout.LayoutParams).weight = 1f
+                (child.layoutParams as LinearLayout.LayoutParams).width = child.measuredWidth +
+                    spare / row.childCount + if (index < spare % row.childCount) 1 else 0
                 child.forceLayout()
             }
             row.forceLayout()
             row.measure(MeasureSpec.makeMeasureSpec(viewport, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(row.measuredHeight, MeasureSpec.EXACTLY))
-        } else {
-            row.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         }
     }
 
