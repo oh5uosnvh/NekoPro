@@ -34,10 +34,11 @@ for label in ("cancel", "clear", "copy", "save"):
     assert label in texts, "Missing editor action: " + label
 ' <<< "$xml"
 tap_view resource-id android:id/button2
+wait_for_view content-desc 'Navigation menu' enabled >/dev/null
 wait_for_view text 'Card drag speed' >/dev/null
 capture_unified settings-alignment
 nav_to 'Tools'
-tap_text 'Backup'
+tap_view content-desc 'Backup'
 wait_for_view resource-id "$pkg:id/action_export" >/dev/null
 # WebDAV controls are below local backup controls on short emulator screens.
 for ((attempt=0; attempt<7; attempt++)); do

@@ -274,10 +274,12 @@ position=$(wait_for_view content-desc 'Detect')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Hosts candidates' >/dev/null
-wait_for_view text 'Use selection' >/dev/null
+wait_for_view resource-id android:id/button1 enabled >/dev/null
 ui_dump | python3 -c '
 import re, sys, xml.etree.ElementTree as ET
 nodes = list(ET.parse(sys.stdin).iter("node"))
+confirm, = [n for n in nodes if n.get("resource-id") == "android:id/button1"]
+assert confirm.get("text", "").casefold() == "use selection", "Unexpected Hosts confirmation action"
 assert any("fixture.example" in n.get("text", "") and n.get("checked") == "true"
            for n in nodes), "Imported Hosts mapping was not preselected"
 assert not any(n.get("class") == "android.widget.EditText" for n in nodes), "Detect should show a choice dialog"

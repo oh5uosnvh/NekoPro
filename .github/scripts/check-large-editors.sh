@@ -40,7 +40,7 @@ text = field.get("text", "")
 assert all(part in text for part in ("proxies:", "fixture.example", "port: 1080", "dns:", "hosts:")), "Config must contain the entire local group source"
 '
 tap_view resource-id "$pkg:id/btn_extract_dns"
-wait_for_view text 'DoH and Hosts' >/dev/null
+wait_for_view content-desc 'Detect' enabled >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 nodes = list(ET.parse(sys.stdin).iter("node"))
@@ -96,5 +96,5 @@ tap_view text 'Configuration'
 wait_for_view text "$marker" >/dev/null
 open_overflow
 tap_view text 'DoH and Hosts'
-wait_for_view text 'DoH and Hosts' >/dev/null
+wait_for_view resource-id "$pkg:id/large_editor_input" enabled >/dev/null
 printf 'DoH/Hosts drafts survive tab changes and discard on close. Template reset persists only on Save.\n'
