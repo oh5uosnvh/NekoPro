@@ -248,9 +248,13 @@ internal class FlMenuPopup(
             val metrics = anchor.context.getSystemService(WindowManager::class.java).currentWindowMetrics
             val insets = metrics.windowInsets.getInsets(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            val safe = Rect(metrics.bounds).apply {
-                inset(insets.left, insets.top, insets.right, insets.bottom)
-            }
+            val bounds = metrics.bounds
+            val safe = Rect(
+                bounds.left + insets.left,
+                bounds.top + insets.top,
+                bounds.right - insets.right,
+                bounds.bottom - insets.bottom,
+            )
             it.intersect(safe)
         }
     }
