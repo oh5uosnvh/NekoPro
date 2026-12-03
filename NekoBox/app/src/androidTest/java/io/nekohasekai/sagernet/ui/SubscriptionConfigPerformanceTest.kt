@@ -174,6 +174,59 @@ class SubscriptionConfigPerformanceTest {
     }
 
     @Test
+    fun rebuildingEitherLayoutBlocksInputUntilTheLatestDocumentIsReady() {
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor layout", type = GroupType.SUBSCRIPTION))
+        try {
+            SubscriptionConfigStore.save(id, "original\nsecond line", "editor-test")
+            val intent = SubscriptionConfigActivity.intent(app, id)
+            ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
+                lateinit var editor: CodeEditor
+                frame(scenario, "initial layout", { editor.isEditable && editor.text.toString() == "original\nsecond line" }) {
+                    editor = it.findViewById(R.id.editor)
+                }
+                for (wrap in listOf(false, true)) {
+                    val latest = "latest\n${"abcdefghij".repeat(40)}\nlast"
+                    frame(scenario, "latest layout (wrap=$wrap)", { editor.isEditable && editor.text.toString() == latest }) {
+                        val previousConnection = requireNotNull(editor.onCreateInputConnection(EditorInfo()))
+                        editor.setSelection(0, 0)
+                        assertTrue(previousConnection.commitText("x", 1))
+                        val beforeRebuild = editor.text.toString()
+                        assertTrue(editor.canUndo())
+                        editor.setTextSizePx(editor.textSizePx + 1f)
+                        editor.setSelectionRegion(0, 0, 0, 2, false)
+                        previousConnection.performContextMenuAction(android.R.id.cut)
+                        previousConnection.performContextMenuAction(android.R.id.undo)
+                        assertEquals(beforeRebuild, editor.text.toString())
+                        editor.setWordwrap(wrap)
+                        editor.setText("superseded\n${"obsolete\n".repeat(100)}")
+                        assertFalse("Input must close in the same turn as the rebuild", editor.isEditable)
+                        assertFalse(previousConnection.commitText("!", 1))
+                        editor.setText(latest)
+                        assertFalse(editor.isEditable)
+                    }
+                    scenario.onActivity {
+                        assertEquals(wrap, editor.isWordwrap)
+                        val lastLine = editor.text.lineCount - 1
+                        assertEquals(lastLine, editor.layout.getLineNumberForRow(editor.layout.rowCount - 1))
+                        if (wrap) assertTrue(editor.layout.rowCount > editor.text.lineCount)
+                        editor.setSelection(lastLine, 4)
+                        assertTrue(requireNotNull(editor.onCreateInputConnection(EditorInfo())).commitText("!", 1))
+                        assertEquals("$latest!", editor.text.toString())
+                        editor.undo()
+                        assertEquals(latest, editor.text.toString())
+                    }
+                }
+            }
+        } finally {
+            try {
+                SubscriptionConfigStore.delete(id)
+            } finally {
+                SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+            }
+        }
+    }
+
+    @Test
     fun searchOptionsUseLatestDocumentAndReplaceAllRemainsUndoable() {
         val original = "CAT cat cat_\r\ndog cat"
         val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor search", type = GroupType.SUBSCRIPTION))
@@ -224,30 +277,36 @@ class SubscriptionConfigPerformanceTest {
                     click(panel, R.string.config_editor_regex)
                     query.setText("[")
                 }
-                frame(scenario, "single regex replacement", { editor.text.toString() == "CAT [cat] cat_\r\ndog cat" }) {
+                frame(scenario, "single regex replacement", { editor.isEditable && editor.text.toString() == "CAT [cat] cat_\r\ndog cat" }) {
                     query.setText("(cat)")
                     replacement.setText("[\$1]")
                     click(panel, R.string.subscription_config_replace)
                 }
-                val updated = "CAT [cat] cat_\r\ndog cat!"
-                frame(scenario, "replacement on the old document is dropped", { total(0) && editor.text.toString() == updated }) {
+                val updated = "CAT [cat] cat_\r\ndog cat! cat"
+                val replaced = "CAT [new] cat_\r\ndog new! new"
+                frame(scenario, "replacement on the old document is dropped", { total(3) && editor.text.toString() == updated }) {
+                    assertTrue(editor.isEditable)
                     replacement.setText("obsolete")
                     click(panel, R.string.subscription_config_replace_all)
                     val text = editor.text
                     val lastLine = text.lineCount - 1
-                    text.insert(lastLine, text.getColumnCount(lastLine), "!")
-                    query.setText("missing")
+                    text.insert(lastLine, text.getColumnCount(lastLine), "! cat")
+                    editor.setSelection(lastLine, text.getColumnCount(lastLine), false)
                 }
-                frame(scenario, "replace all on current document", { editor.text.toString() == "CAT [new] cat_\r\ndog new!" }) {
+                frame(scenario, "replace all on current document", {
+                    editor.isEditable && editor.text.toString() == replaced && editor.historyActionEnabled(R.id.action_editor_undo)
+                }) {
                     query.setText("cat")
                     replacement.setText("new")
                     click(panel, R.string.subscription_config_replace_all)
                 }
-                frame(scenario, "undo replace all", { editor.text.toString() == updated }) { activity ->
+                frame(scenario, "undo replace all", {
+                    editor.isEditable && editor.text.toString() == updated && editor.historyActionEnabled(R.id.action_editor_redo)
+                }) { activity ->
                     val undo = requireNotNull(activity.findViewById<View>(R.id.action_editor_undo))
                     assertTrue(undo.isEnabled && undo.performClick())
                 }
-                frame(scenario, "redo replace all", { editor.text.toString() == "CAT [new] cat_\r\ndog new!" }) { activity ->
+                frame(scenario, "redo replace all", { editor.isEditable && editor.text.toString() == replaced }) { activity ->
                     val redo = requireNotNull(activity.findViewById<View>(R.id.action_editor_redo))
                     assertTrue(redo.isEnabled && redo.performClick())
                 }
@@ -384,13 +443,14 @@ class SubscriptionConfigPerformanceTest {
                 }
                 result["replace_all"] = listOf(frame(scenario, "replace all", {
                     val text = editor.text
-                    text.length == replaced.length && containsAt(text, first, REPLACEMENT) &&
+                    editor.isEditable && editor.historyActionEnabled(R.id.action_editor_undo) &&
+                        text.length == replaced.length && containsAt(text, first, REPLACEMENT) &&
                         containsAt(text, last, REPLACEMENT)
                 }) { click(panel, R.string.subscription_config_replace_all) })
                 scenario.onActivity { assertEquals(replaced, editor.text.toString()) }
                 result["undo"] = listOf(frame(scenario, "undo replace all", {
                     val text = editor.text
-                    text.length == typed.length && containsAt(text, first, REPLACE_MARKER)
+                    editor.isEditable && text.length == typed.length && containsAt(text, first, REPLACE_MARKER)
                 }) { activity ->
                     val undo = requireNotNull(activity.findViewById<View>(R.id.action_editor_undo))
                     assertTrue(undo.isEnabled && undo.performClick())
@@ -484,6 +544,8 @@ class SubscriptionConfigPerformanceTest {
         }
     }
     private fun CodeEditor.selection(): Pair<Int, Int> = cursor.left to cursor.right
+
+    private fun CodeEditor.historyActionEnabled(id: Int) = rootView.findViewById<View>(id)?.isEnabled == true
 
     private fun View.descendants(): Sequence<View> = sequence {
         yield(this@descendants)

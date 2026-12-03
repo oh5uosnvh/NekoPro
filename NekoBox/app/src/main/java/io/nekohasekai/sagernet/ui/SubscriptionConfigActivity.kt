@@ -60,6 +60,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.event.ContentChangeEvent
@@ -98,6 +100,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var isBusy: Boolean = false
     private var canSaveGroup = true
     private var ready = false
+    private val editorLayoutReady = MutableStateFlow(false)
     private var basicGroup = false
     private var wordWrap = false
     private var editorOverflow: PopupWindow? = null
@@ -159,6 +162,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         setupEditorAndKeyboard()
         setupSearchPanel()
+        binding.editor.setLayoutStateListener(::updateEditorLayoutActions)
         onBackPressedDispatcher.addCallback(this) { closeEditor() }
         val profileId = jsonProfileId
         binding.subscriptionConfigHeader.isVisible = profileId == null
@@ -274,13 +278,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun insert(value: String) {
-        if (isBusy || !ready || !canSaveGroup) return
+        if (isBusy || !ready || !binding.editor.isEditable) return
         binding.editor.commitText(value)
     }
 
     private fun replay(undo: Boolean) {
         if (isBusy || !ready) return
         val editor = binding.editor
+        if (!editor.isEditable) return
         if (undo && editor.canUndo()) editor.undo()
         else if (!undo && editor.canRedo()) editor.redo()
         else {
@@ -320,7 +325,19 @@ class SubscriptionConfigActivity : ThemedActivity() {
             val rightColumn = right.column.coerceAtMost(editor.text.getColumnCount(right.line))
             editor.setSelectionRegion(left.line, leftColumn, right.line, rightColumn, false, cause)
         }
-        editor.ensurePositionVisible(left.line, leftColumn, true)
+        if (!editor.isRebuildingLayout) {
+            editor.ensurePositionVisible(left.line, leftColumn, true)
+        } else {
+            val version = documentVersion
+            val selection = editor.cursor.left to editor.cursor.right
+            // A document swap cancels the search job; finish scrolling independently of it.
+            lifecycleScope.launch {
+                awaitEditorLayout()
+                if (!isFinishing && !isDestroyed && documentVersion == version &&
+                    editor.cursor.left == selection.first && editor.cursor.right == selection.second
+                ) editor.ensurePositionVisible(left.line, leftColumn, true)
+            }
+        }
     }
 
     private fun setupSearchPanel() {
@@ -457,6 +474,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     updateMatchStatus(matches)
                     return@launch
                 }
+                awaitEditorLayout()
+                if (!isCurrent()) return@launch
                 val backwards = action == SearchAction.PREVIOUS
                 val activeMatch = selected ?: matches.selected(start, end)
                 val sameSelection = { editor.cursor.left == start && editor.cursor.right == end }
@@ -471,7 +490,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val edit = withContext(Dispatchers.Default) {
                     prepareReplacement(results, match, replacement, action == SearchAction.REPLACE_ALL) { ensureActive() }
                 }
-                if (!isCurrent() || (action == SearchAction.REPLACE && !sameSelection())) return@launch
+                awaitEditorLayout()
+                if (!isCurrent() || !editor.isEditable || (action == SearchAction.REPLACE && !sameSelection())) return@launch
                 when (edit) {
                     is SearchEdit.Single -> document.replace(edit.match.start, edit.match.end, edit.replacement)
                     is SearchEdit.Snapshot -> {
@@ -541,13 +561,23 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.editor.setEditable(ready && !isBusy && canSaveGroup)
         binding.configLoadingProgress.isVisible = isBusy
         val editable = ready && !isBusy
-        binding.actionTab.isEnabled = editable && canSaveGroup
+        updateEditorLayoutActions()
         binding.btnExtractDns.isEnabled = editable
         if (!editable) {
             cancelSearch()
             binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
         } else if (binding.searchPanel.isVisible) invalidateSearch()
+    }
+
+    private fun updateEditorLayoutActions() {
+        editorLayoutReady.value = !binding.editor.isRebuildingLayout
+        binding.actionTab.isEnabled = binding.editor.isEditable
         invalidateOptionsMenu()
+    }
+
+    private suspend fun awaitEditorLayout() {
+        // A resize or another document swap can start a newer layout before resumption.
+        while (binding.editor.isRebuildingLayout) editorLayoutReady.first { it }
     }
 
     private suspend fun setOriginalText(content: String) {
@@ -676,6 +706,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val version = documentVersion
         lifecycleScope.launch {
             val offset = withContext(Dispatchers.Default) { SubscriptionConfigStore.findDnsSectionOffset(document.toString()) }
+            awaitEditorLayout()
             if (isFinishing || isDestroyed || documentVersion != version) return@launch
             if (offset >= 0) selectOffsets(offset.coerceAtMost(document.length))
         }
@@ -763,11 +794,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
             MenuItemCompat.setIconTintList(item, ColorStateList.valueOf(color))
         }
         menu.findItem(R.id.action_editor_undo)?.apply {
-            isEnabled = ready && !isBusy && (binding.editor.canUndo() || previousDocuments.isNotEmpty())
+            isEnabled = ready && !isBusy && binding.editor.isEditable && (binding.editor.canUndo() || previousDocuments.isNotEmpty())
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_editor_redo)?.apply {
-            isEnabled = ready && !isBusy && (binding.editor.canRedo() || nextDocuments.isNotEmpty())
+            isEnabled = ready && !isBusy && binding.editor.isEditable && (binding.editor.canRedo() || nextDocuments.isNotEmpty())
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_apply)?.apply {
@@ -850,7 +881,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
     override fun onDestroy() {
         editorOverflow?.dismiss()
         cancelSearch()
-        if (::binding.isInitialized) binding.editor.release()
+        if (::binding.isInitialized) {
+            binding.editor.setLayoutStateListener(null)
+            binding.editor.release()
+        }
         previousDocuments.clear()
         nextDocuments.clear()
         originalDocument = null

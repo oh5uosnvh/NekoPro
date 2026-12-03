@@ -90,7 +90,7 @@
         android:layout_weight="1"
         android:orientation="horizontal">
 
-        <io.github.rosemoe.sora.widget.CodeEditor
+        <io.nekohasekai.sagernet.ui.ConfigCodeEditor
             android:id="@+id/editor"
             android:layout_width="0dp"
             android:layout_height="match_parent"
