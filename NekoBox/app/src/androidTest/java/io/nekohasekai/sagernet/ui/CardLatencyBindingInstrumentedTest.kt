@@ -1,16 +1,27 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.PixelCopy
 import android.view.View
+import android.view.Window
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.widget.LatencySpinnerView
 import io.nekohasekai.sagernet.widget.LatencyTestStrip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,8 +30,14 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
-    @Test fun progressAndRemainingCardRotateWithoutRequestingLayout() {
+    @SdkSuppress(minSdkVersion = 26)
+    @Test fun stripAndPendingCardKeepAnimatingWhileMainIsBusy() = withAnimationsEnabled {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val scaleDeadline = SystemClock.uptimeMillis() + 2_000L
+            while (!ValueAnimator.areAnimatorsEnabled() && SystemClock.uptimeMillis() < scaleDeadline) {
+                SystemClock.sleep(20L)
+            }
+            assertTrue("The device must deliver the enabled animator scale", ValueAnimator.areAnimatorsEnabled())
             lateinit var host: FrameLayout
             lateinit var strip: LatencyTestStrip
             lateinit var first: TextView
@@ -30,7 +47,7 @@ class CardLatencyBindingInstrumentedTest {
             lateinit var secondSpinner: LatencySpinnerView
             lateinit var stripSpinner: LatencySpinnerView
             scenario.onActivity { activity ->
-                host = FrameLayout(activity)
+                host = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
                 activity.findViewById<FrameLayout>(android.R.id.content).addView(host)
                 fun addCard(top: Int): TextView {
                     val slot = FrameLayout(activity)
@@ -48,57 +65,118 @@ class CardLatencyBindingInstrumentedTest {
                 second = addCard(240)
                 firstBinding = CardLatencyBinding(first)
                 secondBinding = CardLatencyBinding(second)
-                firstBinding.showPending(Color.GRAY)
-                secondBinding.showPending(Color.GRAY)
+                firstBinding.showPending(Color.WHITE)
+                secondBinding.showPending(Color.WHITE)
                 secondSpinner = (second.parent as FrameLayout).getChildAt(1) as LatencySpinnerView
                 assertEquals(View.INVISIBLE, first.visibility)
                 assertEquals(View.VISIBLE, secondSpinner.visibility)
                 assertEquals(42, strip.displayedTotal)
                 assertEquals(0, strip.displayedDone)
             }
-            val firstRotations = afterFrames(scenario) { stripSpinner.rotation to secondSpinner.rotation }
-            val waitingRotations = afterFrames(scenario) { stripSpinner.rotation to secondSpinner.rotation }
-            assertNotEquals(firstRotations.first, waitingRotations.first)
-            assertNotEquals(firstRotations.second, waitingRotations.second)
+            afterFrames(scenario)
             scenario.onActivity {
                 assertFalse(strip.isLayoutRequested)
                 strip.updateRunning(1, 42, 0)
                 assertFalse(strip.isLayoutRequested)
                 first.text = "23 ms"
-                firstBinding.showResult()
+                firstBinding.reset()
                 assertEquals("23 ms", first.text.toString())
                 assertEquals(1f, first.alpha, 0f)
                 assertEquals(View.INVISIBLE, (first.parent as FrameLayout).getChildAt(1).visibility)
                 assertEquals(View.INVISIBLE, second.visibility)
                 assertEquals(1, strip.displayedDone)
             }
-            val nextRotations = afterFrames(scenario) { stripSpinner.rotation to secondSpinner.rotation }
-            assertNotEquals(waitingRotations.first, nextRotations.first)
-            assertNotEquals(waitingRotations.second, nextRotations.second)
+            afterFrames(scenario)
+            val copyThread = HandlerThread("SpinnerPixelCopy").apply { start() }
+            try {
+                scenario.onActivity { activity ->
+                    // Settle the strip entrance before fixing its screen bounds. Keep main occupied
+                    // during both captures so a Choreographer-driven implementation fails here.
+                    assertTrue(stripSpinner.isHardwareAccelerated)
+                    val stripRect = windowRect(stripSpinner)
+                    val cardRect = windowRect(secondSpinner)
+                    val handler = Handler(copyThread.looper)
+                    val firstStrip = pixels(activity.window, stripRect, handler)
+                    val firstCard = pixels(activity.window, cardRect, handler)
+                    for (attempt in 1..4) {
+                        android.os.SystemClock.sleep(65L)
+                        val stripMoved = !firstStrip.contentEquals(pixels(activity.window, stripRect, handler))
+                        val cardMoved = !firstCard.contentEquals(pixels(activity.window, cardRect, handler))
+                        if (stripMoved && cardMoved) return@onActivity
+                    }
+                    throw AssertionError("Both spinner crops must change while the UI thread is blocked")
+                }
+            } finally {
+                copyThread.quitSafely()
+            }
             scenario.onActivity {
+                // Parent hiding, showing and detaching cover the cases cards cannot drive directly.
+                host.visibility = View.INVISIBLE
+                assertFalse(stripSpinner.hasAnimationStarted)
+                assertFalse(secondSpinner.hasAnimationStarted)
+                host.visibility = View.VISIBLE
+                assertTrue(stripSpinner.hasAnimationStarted)
+                assertTrue(secondSpinner.hasAnimationStarted)
                 strip.showResult(1, 0, interrupted = true)
-                secondBinding.reset()
                 assertEquals(View.INVISIBLE, stripSpinner.visibility)
+                assertFalse(stripSpinner.hasAnimationStarted)
+                (host.parent as FrameLayout).removeView(host)
+                assertFalse(secondSpinner.hasAnimationStarted)
+                secondBinding.reset()
                 assertEquals(View.INVISIBLE, secondSpinner.visibility)
                 assertEquals(View.VISIBLE, second.visibility)
-                (host.parent as FrameLayout).removeView(host)
             }
-            val stopped = afterFrames(scenario) { stripSpinner.rotation to secondSpinner.rotation }
-            assertEquals(stopped, afterFrames(scenario) { stripSpinner.rotation to secondSpinner.rotation })
         }
     }
 
-    private fun <T : Any> afterFrames(scenario: ActivityScenario<MainActivity>, block: () -> T): T {
+    private fun withAnimationsEnabled(block: () -> Unit) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun settings(command: String): String =
+            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("settings $command"))
+                .bufferedReader().use { it.readText().trim() }
+        val previous = settings("get global animator_duration_scale").toFloatOrNull()
+        try {
+            // The CI emulator runner sets animator duration scale to zero by default.
+            settings("put global animator_duration_scale 1.0")
+            block()
+        } finally {
+            if (previous == null) settings("delete global animator_duration_scale")
+            else settings("put global animator_duration_scale $previous")
+        }
+    }
+
+    private fun windowRect(view: View): Rect {
+        val point = IntArray(2)
+        view.getLocationInWindow(point)
+        return Rect(point[0], point[1], point[0] + view.width, point[1] + view.height)
+    }
+
+    private fun pixels(window: Window, rect: Rect, handler: Handler): IntArray {
         val latch = CountDownLatch(1)
-        var value: T? = null
+        var status = PixelCopy.ERROR_UNKNOWN
+        val bitmap = Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(window, Rect(rect), bitmap, { status = it; latch.countDown() }, handler)
+            assertTrue(latch.await(2, TimeUnit.SECONDS))
+            assertEquals(PixelCopy.SUCCESS, status)
+            return IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun afterFrames(scenario: ActivityScenario<MainActivity>) {
+        val latch = CountDownLatch(1)
         scenario.onActivity {
-            val clock = android.view.Choreographer.getInstance()
-            clock.postFrameCallback { clock.postFrameCallback { clock.postFrameCallback {
-                value = block()
-                latch.countDown()
-            } } }
+            // Let the 220 ms strip entrance finish and both spinner nodes reach RenderThread.
+            Handler(it.mainLooper).postDelayed({
+                Choreographer.getInstance().postFrameCallback {
+                    Choreographer.getInstance().postFrameCallback { latch.countDown() }
+                }
+            }, 250L)
         }
         assertTrue(latch.await(3, TimeUnit.SECONDS))
-        return checkNotNull(value)
     }
 }

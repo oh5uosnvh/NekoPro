@@ -44,7 +44,6 @@ import androidx.viewpager2.adapter.FragmentStateAdapter
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
-import com.google.android.material.tabs.TabLayoutMediator
 import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
@@ -109,6 +108,8 @@ import io.nekohasekai.sagernet.widget.QRCodeDialog
 import io.nekohasekai.sagernet.widget.EndpointTextView
 import io.nekohasekai.sagernet.widget.ProfileNameTextView
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.android.awaitFrame
@@ -187,7 +188,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private val topBar = TopBarController(this)
     private val searchScope = SearchScopeController()
-    private var groupTabsMediator: TabLayoutMediator? = null
+    private var coldPageId: Long? = null
     private var groupPillMotion: GroupPillMotion? = null
     private val groupTabs = LinkedHashMap<Long, TabLayout.Tab>()
     private var pageTransition: GroupPageTransition? = null
@@ -215,22 +216,24 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     fun getCurrentGroupFragment(): GroupFragment? {
         return try {
-            adapter.groupList.getOrNull(groupPager.currentItem)?.id?.let { id ->
-                (childFragmentManager.findFragmentByTag("f$id") as? GroupFragment) ?: adapter.groupFragments[id]
-            }
+            adapter.groupList.getOrNull(groupPager.currentItem)?.id?.let(::groupFragment)
         } catch (e: Exception) {
             Logs.e(e)
             null
         }
     }
 
+    private fun groupFragment(id: Long): GroupFragment? =
+        (childFragmentManager.findFragmentByTag("f$id") as? GroupFragment) ?: adapter.groupFragments[id]
+
     private fun onGroupPageSettled(position: Int) {
         val id = adapter.groupList.getOrNull(position)?.id ?: return
+        coldPageId = null
         adapter.selectedGroupIndex = position
         if (!select && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
             DataStore.selectedGroup = id
         }
-        if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText)
+        if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText, reusePrepared = true)
         cancelSelectedCardJump()
     }
 
@@ -285,6 +288,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
+        tabLayout.centerGroupLabels = true
         groupPillMotion = GroupPillMotion(tabLayout)
         var latencyRowHeight = 0
         fun updateGroupHeader() {
@@ -302,26 +306,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             latencyRowHeight = height
             updateGroupHeader()
         }) { activeLatencyDialog?.cancel?.invoke() }
-        tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
+        tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateGroupHeader()
+            if (!restoringPager && groupSelection.pendingId == null && !tabLayout.isViewportLocked &&
+                pageTransition?.isActive != true && groupPager.scrollState == ViewPager2.SCROLL_STATE_IDLE
+            ) tabLayout.scrollTo(tabLayout.selectionScrollX(groupPager.currentItem), 0)
+        }
         adapter = GroupPagerAdapter()
         ProfileManager.addListener(adapter)
         GroupManager.addListener(adapter)
         groupPager.adapter = adapter
+        // Keep both neighboring fragments resident; each warms its card rows in onViewCreated.
         groupPager.offscreenPageLimit = 1
-        // Keep Mediator's pager/swipe callbacks. Its adapter observer removes and
-        // re-adds every tab, which loses stable views and their in-flight fill.
-        groupTabsMediator = TabLayoutMediator(tabLayout, groupPager, false) { tab, position ->
-            bindGroupTab(tab, adapter.groupList[position])
-        }.also { it.attach() }
-        // Mediator observes pager changes; clicks are handled by GroupPageTransition.
-        tabLayout.clearOnTabSelectedListeners()
-        tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: TabLayout.Tab) {
-                if (!restoringPager && tab.position != groupPager.currentItem) requestGroupPage(tab.position)
-            }
-            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
-            override fun onTabReselected(tab: TabLayout.Tab) = onTabSelected(tab)
-        })
+        // GroupPageTransition alone owns the strip during clicks and real pager swipes.
+        tabLayout.onGroupTap = ::requestGroupPage
         resetPageTransition()
         view.post { applyPendingGroupSelection() }
         if (!select) {
@@ -340,7 +338,6 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun bindGroupTab(tab: TabLayout.Tab, group: ProxyGroup) {
         val id = group.id
         GroupTabPill.bindTab(tab, group.displayName())
-        tab.view.setOnClickListener { requestGroupPage(tab.position) }
         tabLongPressBindings.remove(tab.view)?.unbind()
         tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
             val current = adapter.groupList.firstOrNull { it.id == id }
@@ -354,6 +351,16 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     /** Update membership in place. A real reorder falls back to rebuilding the strip. */
     private fun syncGroupTabs(): Map<Long, TabLayout.Tab> {
+        val onGroupTap = tabLayout.onGroupTap
+        tabLayout.onGroupTap = null // Allow Material to repair metadata when removing the selected tab.
+        return try {
+            updateGroupTabViews()
+        } finally {
+            tabLayout.onGroupTap = onGroupTap
+        }
+    }
+
+    private fun updateGroupTabViews(): Map<Long, TabLayout.Tab> {
         val ids = adapter.groupList.map { it.id }
         val wanted = ids.toHashSet()
         if (groupTabs.entries.sortedBy { it.value.position }.map { it.key }.filter { it in wanted } !=
@@ -447,7 +454,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             val tab = tabLayout.getTabAt(current) ?: return@doOnPreDraw
             if (!tab.isSelected) tabLayout.selectTab(tab, false)
-            tabLayout.setScrollPosition(current, 0f, true)
+            for (index in 0 until tabLayout.tabCount) tabLayout.getTabAt(index)?.view?.isSelected = index == current
+            tabLayout.scrollTo(tabLayout.selectionScrollX(current), 0)
             tabLayout.settleSelection(current)
             val id = adapter.groupList[current].id
             if (groupSelection.complete(id)) onGroupPageSettled(current)
@@ -457,10 +465,23 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun resetPageTransition() {
         pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
+        coldPageId = null
         pageTransition = GroupPageTransition(groupPager, tabLayout,
             ids = { adapter.groupList.map { it.id } },
             ignoreAutomaticCallbacks = { restoringPager || groupSelection.pendingId != null || tabLayout.isViewportLocked },
             onDragStarted = { groupPillMotion?.finish() },
+            preparePage = { id, distant ->
+                val incoming = groupFragment(id)?.adapter
+                val cold = distant && incoming == null
+                coldPageId = id.takeIf { cold }
+                incoming?.ensureLoaded(searchQueryText, searchScope.current == SearchScopeController.Scope.GLOBAL)
+                if (searchQueryText.isNotBlank()) searchScope.updateDeleteVisibility(false)
+            },
+            isPageReady = { id ->
+                groupFragment(id)?.adapter?.isPageReady(searchQueryText,
+                    searchScope.current == SearchScopeController.Scope.GLOBAL) == true && !groupPager.isLayoutRequested
+            },
+            releaseColdTail = { groupFragment(it)?.adapter?.releaseColdTail() },
             onSettled = { position ->
                 if (!restoringPager && groupSelection.acceptsPagerCallback(position, groupPager.currentItem)) {
                     onGroupPageSettled(position)
@@ -480,6 +501,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val targetId = DataStore.editingGroup
                 if (targetId > 0 && targetId != DataStore.selectedGroup) {
                     groupPillMotion?.finish()
+                    resetPageTransition()
                     DataStore.selectedGroup = targetId
                     val targetIndex = adapter.groupList.indexOfFirst { it.id == targetId }
                     if (targetIndex >= 0) {
@@ -516,13 +538,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPillMotion?.finish()
         groupPillMotion = null
         groupTabs.clear()
-        groupTabsMediator?.detach()
-        groupTabsMediator = null
+        coldPageId = null
         if (::groupPager.isInitialized) pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
         pageTransition = null
         groupHeaderHeight = 0
         groupCapsuleBottom = 0
-        if (::tabLayout.isInitialized) tabLayout.clearOnTabSelectedListeners()
+        if (::tabLayout.isInitialized) tabLayout.onGroupTap = null
         tabLongPressBindings.values.forEach { it.unbind() }
         tabLongPressBindings.clear()
         nodeUndo?.dismiss()
@@ -576,7 +597,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private fun onSearchQueryChanged(query: String) {
+    private fun onSearchQueryChanged(query: String, reusePrepared: Boolean = false) {
         searchQueryText = query
         val current = getCurrentGroupFragment()?.adapter
         if (searchResultsAdapter !== current) {
@@ -585,7 +606,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         // Old rows are still on screen while the new query loads. They are not deletable results.
         searchScope.updateDeleteVisibility(false)
-        current?.filter(query, global = searchScope.current == SearchScopeController.Scope.GLOBAL)
+        val global = searchScope.current == SearchScopeController.Scope.GLOBAL
+        if (reusePrepared) {
+            current?.let {
+                it.ensureLoaded(query, global)
+                onSearchResultsChanged(it)
+            }
+        } else current?.filter(query, global)
     }
 
     private fun onSearchResultsChanged(source: GroupFragment.ConfigurationAdapter) {
@@ -1423,10 +1450,10 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun renderLatencyChanges(changes: Map<Long, LatencyMeasurement>) {
         // In a large burst, iterate the smaller of the dirty and attached ID sets.
         if (changes.size < attachedLatencyCards.size) {
-            changes.keys.forEach { id -> attachedLatencyCards[id]?.forEach { it.refreshLatency(fade = true) } }
+            changes.forEach { (id, result) -> attachedLatencyCards[id]?.forEach { it.refreshLatency(result = result) } }
         } else {
             attachedLatencyCards.forEach { (id, holders) ->
-                if (changes.containsKey(id)) holders.forEach { it.refreshLatency(fade = true) }
+                changes[id]?.let { result -> holders.forEach { it.refreshLatency(result = result) } }
             }
         }
     }
@@ -1458,13 +1485,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         fun counts() = cards?.counts() ?: CardLatencyResults.Counts(0, 0)
 
         fun startCards(ids: Set<Long>): CardLatencyResults<LatencyMeasurement> {
-            val choreographer = android.view.Choreographer.getInstance()
-            lateinit var publish: Runnable
-            val callback = android.view.Choreographer.FrameCallback { publish.run() }
-            val live = CardLatencyResults<LatencyMeasurement>(ids, { task ->
-                publish = task
-                choreographer.postFrameCallback(callback)
-            }, { choreographer.removeFrameCallback(callback) }) { frame ->
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            val live = CardLatencyResults<LatencyMeasurement>(ids, { task, delay ->
+                main.postDelayed(task, delay)
+            }, main::removeCallbacks) { frame ->
                 if (activeLatencyDialog === this && dialogStatus.get() != 2 &&
                     DataStore.isTestTokenActive(testToken)
                 ) {
@@ -2040,12 +2064,15 @@ class ConfigurationFragment @JvmOverloads constructor(
             val parent = parentFragment as? ConfigurationFragment
             applyGroupHeader(parent?.groupHeaderHeight ?: 0, parent?.groupCapsuleBottom ?: 0)
             applyLayoutMode()
-            adapter = ConfigurationAdapter()
+            val cold = parent?.coldPageId == proxyGroup.id
+            adapter = ConfigurationAdapter(cold)
             ProfileManager.addListener(adapter!!)
             GroupManager.addListener(adapter!!)
             configurationListView.adapter = adapter
             configurationListView.setItemViewCacheSize(20)
-            adapter?.reloadProfiles()
+            val active = parent?.takeIf { cold || it.getCurrentGroupFragment()?.adapter === adapter }
+            adapter?.filter(active?.searchQueryText.orEmpty(),
+                active?.searchScope?.current == SearchScopeController.Scope.GLOBAL)
 
             if (!select) {
                 ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
@@ -2128,7 +2155,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         }
 
-        inner class ConfigurationAdapter : RecyclerView.Adapter<ConfigurationHolder>(),
+        inner class ConfigurationAdapter(private var coldStart: Boolean) : RecyclerView.Adapter<ConfigurationHolder>(),
             ProfileManager.Listener,
             GroupManager.Listener {
 
@@ -2141,9 +2168,22 @@ class ConfigurationFragment @JvmOverloads constructor(
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ProxyEntity>?) = size > 256
             }
             private val pendingLoads = mutableMapOf<Int, Job>()
-            private val boundPageSize = 48
+            private val boundPageSize = GroupCardLoading.BATCH_SIZE
+            private val coldTail = if (coldStart) CompletableDeferred<Unit>() else null
 
-            fun isPageReady() = appliedSearch != null
+            fun releaseColdTail() { coldTail?.complete(Unit) }
+
+            private fun pageQuery(name: String, global: Boolean) =
+                ProfileSearchQuery(name, proxyGroup.id, global && name.isNotBlank())
+
+            fun isPageReady(name: String, global: Boolean): Boolean =
+                appliedSearch?.query == pageQuery(name, global) && !configurationListView.hasPendingAdapterUpdates()
+
+            fun ensureLoaded(name: String, global: Boolean) {
+                val query = pageQuery(name, global)
+                if (query != searchGeneration.currentQuery ||
+                    (!hasCurrentSearchResult() && searchLoading?.isActive != true)) filter(name, global)
+            }
 
             private fun loadCards(position: Int) {
                 val start = position / boundPageSize * boundPageSize
@@ -2239,13 +2279,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 appliedSearch = null
             }
             fun filter(name: String, global: Boolean = false) {
-                val query = ProfileSearchQuery(name, proxyGroup.id, global)
+                val query = pageQuery(name, global)
                 val request = searchGeneration.begin(query)
+                val staged = coldStart && name.isBlank()
                 appliedSearch = null
                 searchLoading?.cancel()
                 val owner = viewLifecycleOwnerLiveData.value ?: return
                 val order = proxyGroup.order
-                searchLoading = owner.lifecycleScope.launch(Dispatchers.IO) {
+                searchLoading = owner.lifecycleScope.launch(Dispatchers.IO + CoroutineExceptionHandler { _, error -> Logs.w(error) }) {
                     val dao = SagerDatabase.proxyDao
                     val ids = when {
                         query.isGlobal -> dao.getAllIds()
@@ -2284,25 +2325,49 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                         labels.map { it.first }
                     }
-                    val firstPageIds = ordered.take(boundPageSize)
-                    val firstPage = if (firstPageIds.isEmpty()) emptyList() else dao.getEntities(firstPageIds)
-                    onMainDispatcher {
-                        if (!isAdded || view == null || !searchGeneration.accepts(request) ||
-                            hideAddress != DataStore.hideNodeAddress) return@onMainDispatcher
-                        pendingLoads.values.toList().forEach { it.cancel() }
-                        pendingLoads.clear()
-                        configurationList.clear()
-                        configurationList.putAll(firstPage.associateBy { it.id })
-                        configurationIdList = ordered.toMutableList()
-                        appliedSearch = request
-                        notifyDataSetChanged()
-                        (parentFragment as? ConfigurationFragment)?.onSearchResultsChanged(this@ConfigurationAdapter)
+                    var start = 0
+                    for (stage in GroupCardLoading.plan(ordered.size, staged)) {
+                        ensureActive()
+                        // Only a bounded front window is hydrated; the final update exposes
+                        // every sorted ID, not thousands of eagerly deserialized entities.
+                        val rows = if (stage.hydrateThrough > start)
+                            dao.getEntities(ordered.subList(start, stage.hydrateThrough)) else emptyList()
+                        val additions = ordered.subList(start, stage.visibleThrough)
+                        val accepted = onMainDispatcher {
+                            if (!isAdded || view == null || adapter !== this@ConfigurationAdapter ||
+                                !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress
+                            ) return@onMainDispatcher false
+                            if (start == 0) {
+                                pendingLoads.values.toList().forEach { it.cancel() }
+                                pendingLoads.clear()
+                                configurationList.clear()
+                                configurationIdList = additions.toMutableList()
+                            } else {
+                                configurationIdList.addAll(additions)
+                            }
+                            for (row in rows) if (row.id !in configurationList) configurationList[row.id] = row
+                            appliedSearch = request
+                            if (start == 0) notifyDataSetChanged()
+                            else notifyItemRangeInserted(start, additions.size)
+                            if (stage.visibleThrough == ordered.size) {
+                                coldStart = false
+                                (parentFragment as? ConfigurationFragment)?.onSearchResultsChanged(this@ConfigurationAdapter)
+                            }
+                            true
+                        }
+                        if (!accepted) return@launch
+                        start = stage.visibleThrough
+                        if (start < ordered.size) {
+                            // Don't queue tail layout ahead of the first transition frame.
+                            coldTail?.await()
+                            awaitFrame()
+                        }
                     }
                 }
             }
 
             fun move(from: Int, to: Int) {
-                if (from !in configurationIdList.indices || to !in configurationIdList.indices) return
+                if (coldStart || from !in configurationIdList.indices || to !in configurationIdList.indices) return
                 val affected = minOf(from, to)..maxOf(from, to)
                 if (affected.any { configurationIdList[it] !in configurationList }) return
                 val first = configurationList.getValue(configurationIdList[from])
@@ -2330,14 +2395,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onAdd(profile: ProxyEntity) {
-                if (searchGeneration.currentQuery?.text?.isNotBlank() == true || proxyGroup.order != GroupOrder.ORIGIN) {
-                    reloadProfiles()
-                    return
-                }
-                if (profile.groupId != proxyGroup.id) return
-
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter || profile.id in configurationIdList) return@post
+                    if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
+                    if (!hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
+                        proxyGroup.order != GroupOrder.ORIGIN) {
+                        reloadProfiles()
+                        return@post
+                    }
                     val pos = itemCount
                     configurationList[profile.id] = profile
                     configurationIdList.add(profile.id)
@@ -2346,13 +2411,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean) {
-                if (searchGeneration.currentQuery?.text?.isNotBlank() == true) {
-                    reloadProfiles()
-                    return
-                }
-                if (profile.groupId != proxyGroup.id) return
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
+                    if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
+                    if (!hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true) {
+                        reloadProfiles()
+                        return@post
+                    }
                     val index = configurationIdList.indexOf(profile.id)
                     if (index < 0) return@post
                     val oldProfile = configurationList[profile.id]
@@ -2397,9 +2462,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override suspend fun onRemoved(groupId: Long, profileId: Long) {
-                if (searchGeneration.currentQuery?.isGlobal != true && groupId != proxyGroup.id) return
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
+                    if (searchGeneration.currentQuery?.isGlobal != true && groupId != proxyGroup.id) return@post
+                    if (!hasCurrentSearchResult() || coldStart) {
+                        reloadProfiles()
+                        return@post
+                    }
                     val index = configurationIdList.indexOf(profileId)
                     if (index < 0) return@post
                     configurationIdList.removeAt(index)
@@ -2427,7 +2496,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun reloadProfiles() {
                 val host = parentFragment as? ConfigurationFragment
                 configurationListView.post {
-                    val active = host?.takeIf { it.getCurrentGroupFragment()?.adapter === this }
+                    if (view == null || adapter !== this@ConfigurationAdapter) return@post
+                    val active = host?.takeIf {
+                        it.coldPageId == proxyGroup.id || it.getCurrentGroupFragment()?.adapter === this
+                    }
                     filter(active?.searchQueryText.orEmpty(), active?.searchScope?.current == SearchScopeController.Scope.GLOBAL)
                 }
             }
@@ -2613,30 +2685,23 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
             }
 
-            fun refreshLatency(force: Boolean = false, fade: Boolean = false) {
+            internal fun refreshLatency(force: Boolean = false, result: LatencyMeasurement? = null) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
                 val live = pf.cardLatencyResults
-                if (live?.isPending(itemId) == true) {
+                if (result == null && live?.isPending(itemId) == true) {
                     cardLatency.showPending(defaultStatusColors.defaultColor)
                     return
                 }
-                cardLatency.showResult(fade)
-                val measurement = live?.result(itemId) ?: LatencyMeasurement(
+                cardLatency.reset()
+                val measurement = result ?: live?.result(itemId) ?: LatencyMeasurement(
                     proxyEntity.id, proxyEntity.status, proxyEntity.ping, proxyEntity.error,
                 )
-                val isDualColumn = layoutManager is GridLayoutManager
                 if (!force && renderedLatency == measurement) return
                 renderedLatency = measurement
                 profileStatus.setOnClickListener(null)
                 profileStatus.isClickable = false
-                profileStatus.maxWidth = if (measurement.status > 1) {
-                    resources.getDimensionPixelSize(
-                        if (isDualColumn) R.dimen.profile_card_error_width_dual else R.dimen.profile_card_error_width
-                    )
-                } else Int.MAX_VALUE
-                profileStatus.ellipsize = if (measurement.status > 1) android.text.TextUtils.TruncateAt.END else null
                 if (measurement.status == 1) {
                     val pingText = getString(R.string.available, measurement.ping)
                     profileStatus.text = pingText

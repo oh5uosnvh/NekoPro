@@ -5,7 +5,6 @@ import android.os.Bundle
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import android.widget.LinearLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.Toolbar
@@ -467,7 +466,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
             val isSubscription = proxyGroup.type == GroupType.SUBSCRIPTION
             editButton.isGone = proxyGroup.ungrouped
-            updateButton.isInvisible = !isSubscription
             groupName.text = proxyGroup.displayName()
             groupJump.isGone = proxyGroup.ungrouped
             groupJump.setOnClickListener {
@@ -498,13 +496,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
             }
 
-            if (proxyGroup.id in GroupUpdater.updating) {
-                (groupName.parent as LinearLayout).apply {
-                    setPadding(paddingLeft, dp2px(11), paddingRight, paddingBottom)
-                }
-
-                subscriptionUpdateProgress.isVisible = true
-
+            val updating = proxyGroup.id in GroupUpdater.updating
+            updateButton.isInvisible = !isSubscription || updating
+            subscriptionUpdateProgress.isVisible = updating
+            if (updating) {
                 if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
                     subscriptionUpdateProgress.isIndeterminate = true
                 } else {
@@ -514,18 +509,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                         subscriptionUpdateProgress.progress = it.progress
                     }
                 }
-
-                updateButton.isInvisible = true
-            } else {
-                (groupName.parent as LinearLayout).apply {
-                    setPadding(paddingLeft, dp2px(15), paddingRight, paddingBottom)
-                }
-
-                subscriptionUpdateProgress.isVisible = false
-                updateButton.isInvisible = !isSubscription
-                editButton.isGone = proxyGroup.ungrouped
             }
-            editButton.isEnabled = proxyGroup.id !in GroupUpdater.updating
+            editButton.isEnabled = !updating
             editButton.alpha = if (editButton.isEnabled) 1f else 0.5f
 
             val subscription = proxyGroup.subscription
@@ -545,7 +530,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             groupTraffic.text = if (usage != null && expiry != null) {
                 getString(R.string.subscription_card_expiry, usage, expiry)
             } else usage ?: expiry.orEmpty()
-            groupTraffic.isVisible = groupTraffic.text.isNotEmpty()
+            groupTraffic.isInvisible = groupTraffic.text.isEmpty()
 
             groupUser.text = subscription?.username ?: ""
 

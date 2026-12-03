@@ -1,0 +1,113 @@
+package io.nekohasekai.sagernet.ui
+
+import android.graphics.Color
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.viewpager2.widget.ViewPager2
+import com.google.android.material.tabs.TabLayout
+import io.nekohasekai.sagernet.widget.GroupPillTabLayout
+import io.nekohasekai.sagernet.widget.GroupTabPill
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ConfigurationGroupMotionInstrumentedTest {
+    @Test fun hotNeighborsUseRealPagerOffsetsAndDistantClickWaitsForFirstCards() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val ids = (1L..6L).toList()
+            lateinit var pager: ViewPager2
+            lateinit var strip: GroupPillTabLayout
+            lateinit var transition: GroupPageTransition
+            var ready = true
+            var firstCardPresented = false
+            var middleOffsets = 0
+            val preparations = mutableListOf<Pair<Long, Boolean>>()
+            val settled = mutableListOf<Int>()
+            scenario.onActivity { host ->
+                val parent = host.findViewById<ViewGroup>(android.R.id.content)
+                val frame = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+                strip = GroupPillTabLayout(host).apply {
+                    tabMode = TabLayout.MODE_SCROLLABLE
+                    centerGroupLabels = true
+                }
+                ids.forEach { id -> strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group $id") }, false) }
+                pager = ViewPager2(host).apply {
+                    offscreenPageLimit = 1
+                    adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                        override fun getItemCount() = ids.size
+                        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
+                            object : RecyclerView.ViewHolder(View(parent.context).apply {
+                                layoutParams = ViewGroup.LayoutParams(-1, -1)
+                            }) {}
+                        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                            holder.itemView.setBackgroundColor(if (position % 2 == 0) Color.BLUE else Color.GREEN)
+                        }
+                    }
+                }
+                frame.addView(strip, LinearLayout.LayoutParams(-1, -2))
+                frame.addView(pager, LinearLayout.LayoutParams(-1, 220))
+                parent.addView(frame, ViewGroup.LayoutParams(-1, -2))
+                transition = GroupPageTransition(pager, strip, { ids }, { settled.add(it) }, { false },
+                    preparePage = { id, distant -> preparations.add(id to distant) },
+                    isPageReady = { ready }, releaseColdTail = { if (it == 6L) firstCardPresented = true })
+                strip.onGroupTap = { transition.request(ids[it]) }
+                pager.registerOnPageChangeCallback(transition)
+                pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                    override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+                        if (positionOffset > .1f && positionOffset < .9f) middleOffsets++
+                    }
+                })
+            }
+            waitUntil(scenario) { pager.width > 0 && !strip.isLayoutRequested }
+            scenario.onActivity { strip.getTabAt(1)?.view?.performClick() }
+            waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 1 }
+            scenario.onActivity {
+                assertEquals(1, pager.currentItem)
+                assertEquals(1, strip.selectedTabPosition)
+                assertTrue(middleOffsets > 0)
+                assertEquals(2L to false, preparations.single())
+                ready = false
+                strip.getTabAt(5)?.view?.performClick()
+            }
+            // The pager can lay out the cold target behind its snapshot, but the
+            // selected label and cold tail must not advance before the first batch.
+            scenario.onActivity {
+                assertEquals(5, pager.currentItem)
+                assertEquals(1, strip.selectedTabPosition)
+                assertTrue(transition.isActive)
+                assertFalse(firstCardPresented)
+                ready = true
+            }
+            waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 5 }
+            scenario.onActivity {
+                assertTrue(firstCardPresented)
+                assertEquals(6L to true, preparations.last())
+                assertEquals(5, strip.selectedTabPosition)
+                assertEquals(strip.selectionScrollX(5), strip.scrollX)
+                assertEquals(0f, pager.getChildAt(0).translationX, 0f)
+                assertTrue(pager.isUserInputEnabled)
+                pager.unregisterOnPageChangeCallback(transition)
+                transition.close()
+            }
+        }
+    }
+
+    private fun waitUntil(scenario: ActivityScenario<MainActivity>, done: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        do {
+            var finished = false
+            scenario.onActivity { finished = done() }
+            if (finished) return
+            Thread.sleep(16)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Timed out waiting for configuration group transition")
+    }
+}

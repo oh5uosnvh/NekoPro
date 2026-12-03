@@ -9,6 +9,4 @@
     <dimen name="profile_card_status_row_height">32dp</dimen>
     <dimen name="profile_card_traffic_row_height">24dp</dimen>
     <dimen name="profile_card_no_actions_width">8dp</dimen>
-    <dimen name="profile_card_error_width_dual">64dp</dimen>
-    <dimen name="profile_card_error_width">132dp</dimen>
 </resources>

@@ -1,9 +1,9 @@
 package io.nekohasekai.sagernet.ui
 
-/** Workers publish measurements, never views. The render thread chooses which IDs need work. */
+/** Workers record measurements immediately. Main publishes the changed IDs in bounded batches. */
 internal class CardLatencyResults<T : Any>(
     private val targets: Set<Long>,
-    private val post: (Runnable) -> Unit,
+    private val post: (Runnable, delayMillis: Long) -> Unit,
     private val remove: (Runnable) -> Unit,
     private val render: (Frame<T>) -> Unit,
 ) {
@@ -11,6 +11,11 @@ internal class CardLatencyResults<T : Any>(
         val finished: Int get() = success + failed
     }
     data class Frame<T>(val changes: Map<Long, T>, val counts: Counts)
+
+    private companion object {
+        // Keep text, accessibility and card layout work below display refresh cadence.
+        const val PUBLISH_INTERVAL_MS = 50L
+    }
 
     private val lock = Any()
     private val results = HashMap<Long, T>()
@@ -39,7 +44,7 @@ internal class CardLatencyResults<T : Any>(
         if (succeeded) success++ else failed++
         if (!scheduled) {
             scheduled = true
-            post(publish)
+            post(publish, PUBLISH_INTERVAL_MS)
         }
     }
 

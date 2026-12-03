@@ -13,7 +13,7 @@ class CardLatencyResultsTest {
         val frames = ArrayDeque<Runnable>()
         val updates = mutableListOf<CardLatencyResults.Frame<Int>>()
         val ids = (1L..42L).toSet()
-        val cards = CardLatencyResults(ids, frames::addLast, { frames.remove(it) }, updates::add)
+        val cards = CardLatencyResults(ids, { task, _ -> frames.addLast(task) }, { frames.remove(it) }, updates::add)
         for (id in 1L..41L) {
             cards.complete(id, id.toInt(), id % 2L != 0L)
             assertEquals(1, frames.size)
@@ -31,7 +31,7 @@ class CardLatencyResultsTest {
         val queue = ArrayDeque<Runnable>()
         val ids = (1L..1000L).toSet()
         val rendered = mutableListOf<CardLatencyResults.Frame<Int>>()
-        val cards = CardLatencyResults(ids, queue::addLast, { queue.remove(it) }, rendered::add)
+        val cards = CardLatencyResults(ids, { task, _ -> queue.addLast(task) }, { queue.remove(it) }, rendered::add)
         val pool = Executors.newFixedThreadPool(4)
         try {
             ids.chunked(250).mapIndexed { worker, chunk ->
@@ -47,11 +47,37 @@ class CardLatencyResultsTest {
         assertEquals(1000, cards.measurements().size)
     }
 
+    @Test fun sustainedFastResultsPublishAtMostOncePer50Ms() {
+        var now = 0L
+        var scheduled: Pair<Long, Runnable>? = null
+        val rendered = mutableListOf<CardLatencyResults.Frame<Long>>()
+        val cards = CardLatencyResults((1L..100L).toSet(), { task, delay ->
+            assertNull(scheduled)
+            scheduled = now + delay to task
+        }, { scheduled = null }, rendered::add)
+        for (time in 0L..500L) {
+            now = time
+            scheduled?.takeIf { it.first <= now }?.let { (_, task) ->
+                scheduled = null
+                task.run()
+            }
+            if (now % 5L == 0L && now < 500L) {
+                val id = now / 5L + 1L
+                cards.complete(id, id, true)
+                assertEquals(id, cards.result(id))
+            }
+            if (now == 49L) assertTrue(rendered.isEmpty())
+        }
+        assertEquals((10..100 step 10).toList(), rendered.map { it.counts.finished })
+        assertTrue(rendered.all { it.changes.size == 10 })
+        assertNull(scheduled)
+    }
+
     @Test fun completionDuringRenderQueuesExactlyOneFollowingFrame() {
         val queue = ArrayDeque<Runnable>()
         val frames = mutableListOf<CardLatencyResults.Frame<Int>>()
         lateinit var cards: CardLatencyResults<Int>
-        cards = CardLatencyResults(setOf(1L, 2L, 3L), queue::addLast, { queue.remove(it) }) { frame ->
+        cards = CardLatencyResults(setOf(1L, 2L, 3L), { task, _ -> queue.addLast(task) }, { queue.remove(it) }) { frame ->
             frames.add(frame)
             if (frame.counts.finished == 1) {
                 cards.complete(2L, 22, true)
@@ -70,7 +96,7 @@ class CardLatencyResultsTest {
     @Test fun stoppingClearsPendingAndRetainsCompletedWithoutLateWork() {
         val queue = ArrayDeque<Runnable>()
         val frames = mutableListOf<CardLatencyResults.Frame<Int>>()
-        val cards = CardLatencyResults(setOf(1L, 2L), queue::addLast, { queue.remove(it) }, frames::add)
+        val cards = CardLatencyResults(setOf(1L, 2L), { task, _ -> queue.addLast(task) }, { queue.remove(it) }, frames::add)
         cards.complete(99L, 1, true)
         assertTrue(queue.isEmpty())
         cards.complete(1L, 12, true)

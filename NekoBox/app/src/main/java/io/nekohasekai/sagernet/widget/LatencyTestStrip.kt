@@ -29,7 +29,7 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-    private val spinner = LatencySpinnerView(context, 12)
+    private val spinner = LatencySpinnerView(context, R.drawable.latency_spinner_strip)
     private val surfacePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bounds = RectF()
     private val typeface: Typeface = Typeface.DEFAULT

@@ -21,14 +21,6 @@
         android:gravity="bottom"
         android:orientation="vertical">
 
-        <com.google.android.material.progressindicator.LinearProgressIndicator
-            android:id="@+id/subscription_update_progress"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:indeterminate="true"
-            android:visibility="gone"
-            app:indicatorColor="?colorPrimary" />
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -37,12 +29,11 @@
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
                 android:layout_weight="1"
                 android:gravity="center_vertical"
-                android:paddingStart="15dp"
-                android:paddingTop="15dp"
-                android:paddingEnd="8dp"
-                android:paddingBottom="12dp">
+                android:paddingStart="12.5dp"
+                android:paddingEnd="8dp">
 
                 <TextView
                     android:id="@+id/group_name"
@@ -61,6 +52,9 @@
                     android:id="@+id/group_user"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:maxWidth="88dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
                     android:textAppearance="?android:attr/textAppearanceSmall"
                     android:textColor="?android:attr/textColorSecondary"
                     tools:text="user name" />
@@ -102,35 +96,31 @@
 
         </LinearLayout>
 
-        <View
-            android:id="@+id/group_card_spacer"
-            android:layout_width="match_parent"
-            android:layout_height="16dp" />
-
-        <!-- 第三行：流量与到期信息占用整行，不受右侧更新按钮列限制。 -->
+        <!-- Keep the same line height even when the group has no traffic details. -->
         <androidx.appcompat.widget.AppCompatTextView
             android:id="@+id/group_traffic"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="20sp"
             android:layout_marginStart="12.5dp"
             android:layout_marginEnd="12.5dp"
+            android:gravity="center_vertical"
+            android:minLines="1"
             android:maxLines="1"
             android:ellipsize="end"
             android:textAppearance="?android:attr/textAppearanceSmall"
+            android:textSize="14sp"
             android:textColor="?android:textColorSecondary"
-            android:visibility="gone"
+            android:visibility="invisible"
             app:autoSizeTextType="uniform"
             app:autoSizeMinTextSize="11sp"
             app:autoSizeMaxTextSize="14sp"
             tools:text="已用 12.33 GB/300GB · 2026-6-4" />
 
-        <!-- 第四行：配置数量与更新时间，更新按钮独立靠右。 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
-            android:layout_marginBottom="4dp"
             android:gravity="center_vertical"
             android:baselineAligned="false">
 
@@ -158,6 +148,15 @@
         </LinearLayout>
 
     </LinearLayout>
+
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/subscription_update_progress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:indeterminate="true"
+        android:visibility="gone"
+        app:indicatorColor="?colorPrimary" />
 
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/group_selected_indicator"

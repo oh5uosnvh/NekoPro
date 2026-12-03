@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.group.RawUpdater
+import io.nekohasekai.sagernet.ui.GroupCardLoading
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -34,15 +35,21 @@ class LargeProfileGroupInstrumentedTest {
             assertEquals(NODE_COUNT, inserted.toSet().size)
             assertEquals(NODE_COUNT.toLong(), dao.countByGroup(groupId))
 
-            // The default card list loads sorted IDs and hydrates only 48 rows at a time.
+            // A distant-group jump exposes every ordered ID, hydrating 30 entities per stage.
             val ordered = dao.getIdsByGroup(groupId)
             assertEquals(inserted, ordered)
-            val firstPage = ordered.take(CARD_PAGE_SIZE)
+            var start = 0
+            val stages = GroupCardLoading.plan(ordered.size, cold = true)
+            assertEquals(listOf(30, 60, NODE_COUNT), stages.map { it.visibleThrough })
+            for (stage in stages) {
+                val page = ordered.subList(start, stage.hydrateThrough)
+                assertEquals(30, page.size)
+                assertPage(dao, page, firstNumber = start + 1)
+                start = stage.visibleThrough
+            }
             val lastPageStart = ordered.lastIndex / CARD_PAGE_SIZE * CARD_PAGE_SIZE
             val lastPage = ordered.drop(lastPageStart)
-            assertEquals(48, firstPage.size)
-            assertEquals(17, lastPage.size)
-            assertPage(dao, firstPage, firstNumber = 1)
+            assertEquals(11, lastPage.size)
             assertPage(dao, lastPage, firstNumber = lastPageStart + 1)
 
             // All nodes except #2 share an endpoint. Keep the first duplicate and the
@@ -96,7 +103,7 @@ class LargeProfileGroupInstrumentedTest {
 
     private companion object {
         const val NODE_COUNT = 10_001
-        const val CARD_PAGE_SIZE = 48
+        const val CARD_PAGE_SIZE = GroupCardLoading.BATCH_SIZE
         const val FIXTURE_ADDRESS = "192.0.2.1"
     }
 }

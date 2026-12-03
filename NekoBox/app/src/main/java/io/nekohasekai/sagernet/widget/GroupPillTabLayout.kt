@@ -11,12 +11,15 @@ import androidx.core.content.ContextCompat
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.R
+import kotlin.math.roundToInt
 
 /** One scrolling track with one indicator painted behind the tab labels. */
 class GroupPillTabLayout @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = R.attr.tabStyle,
 ) : TabLayout(context, attrs, defStyleAttr) {
     var manualCentering = false
+    internal var centerGroupLabels = false
+    internal var onGroupTap: ((Int) -> Unit)? = null
     internal var drawLeavingPills: ((Canvas) -> Unit)? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val surface = ContextCompat.getColor(context, R.color.pre26_card_surface)
@@ -32,6 +35,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
     private var boldLabel: GroupTabPill? = null
     private var swipeTab: Tab? = null
     private var swipeFraction = 0f
+    private var stretchSwipe = false
     private var motionFraction = 1f
     private var selectionAnimator: ValueAnimator? = null
 
@@ -43,13 +47,49 @@ class GroupPillTabLayout @JvmOverloads constructor(
         invalidate()
     }
 
-    internal fun followSwipe(position: Int, offset: Float) {
+    internal fun followSwipe(position: Int, offset: Float, stretch: Boolean = false) {
         stopSelectionAnimation()
         activeTab = getTabAt(position)
         swipeTab = if (offset > 0f) getTabAt(position + 1) else null
         swipeFraction = offset
+        stretchSwipe = stretch
         showSelectedLabel(if (offset >= .5f) swipeTab ?: activeTab else activeTab)
         invalidate()
+    }
+
+    /** The configuration pager owns the clock; the Tools strip keeps its local animator. */
+    internal fun beginPageSelection(from: Int, to: Int) {
+        stopSelectionAnimation()
+        activeTab = getTabAt(from)
+        swipeTab = getTabAt(to)
+        stretchSwipe = true
+        renderPageSelection(0f)
+    }
+
+    internal fun renderPageSelection(progress: Float) {
+        swipeFraction = progress
+        showSelectedLabel(if (progress >= .5f) swipeTab ?: activeTab else activeTab)
+        invalidate()
+    }
+
+    internal fun selectionScrollX(position: Int): Int {
+        val view = getTabAt(position)?.view ?: return scrollX
+        val row = getChildAt(0)
+        val max = (row.width - (width - paddingLeft - paddingRight)).coerceAtLeast(0)
+        return (view.left + view.width / 2f - (width - paddingLeft - paddingRight) / 2f)
+            .roundToInt().coerceIn(0, max)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        if (!centerGroupLabels || tabCount == 0) return
+        val row = getChildAt(0)
+        val viewport = measuredWidth - paddingLeft - paddingRight
+        val start = ((viewport - (getTabAt(0)?.view?.measuredWidth ?: 0)) / 2).coerceAtLeast(0)
+        val end = ((viewport - (getTabAt(tabCount - 1)?.view?.measuredWidth ?: 0)) / 2).coerceAtLeast(0)
+        if (row.paddingStart == start && row.paddingEnd == end) return
+        row.setPaddingRelative(start, 0, end, 0)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     internal fun animateSelection(position: Int, duration: Long) {
@@ -102,17 +142,23 @@ class GroupPillTabLayout @JvmOverloads constructor(
     private fun indicatorBounds(): Boolean {
         if (!bounds(activeTab, indicator)) return false
         if (bounds(swipeTab, swipeEnd)) {
-            interpolate(indicator, swipeEnd, swipeFraction, indicator)
+            interpolate(indicator, swipeEnd, swipeFraction, indicator, stretchSwipe)
         } else if (motionFraction < 1f) {
             interpolate(animationStart, indicator, motionFraction, indicator)
         }
         return true
     }
 
-    private fun interpolate(start: RectF, end: RectF, fraction: Float, out: RectF) {
+    private fun interpolate(start: RectF, end: RectF, fraction: Float, out: RectF, stretch: Boolean = false) {
+        val rightward = end.centerX() > start.centerX()
+        // The leading edge grows first and the trailing edge catches up. Cap the
+        // extra width: distant taps should not fill the entire scrolling track.
+        val envelope = if (stretch) 4f * fraction * (1f - fraction) else 0f
+        val extra = minOf(start.height() * .40f, kotlin.math.abs(end.centerX() - start.centerX()) * .15f) * envelope
         fun mix(a: Float, b: Float) = a + (b - a) * fraction
-        out.set(mix(start.left, end.left), mix(start.top, end.top),
-            mix(start.right, end.right), mix(start.bottom, end.bottom))
+        out.set(mix(start.left, end.left) - extra * if (rightward) .35f else .65f,
+            mix(start.top, end.top), mix(start.right, end.right) + extra * if (rightward) .65f else .35f,
+            mix(start.bottom, end.bottom))
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -120,8 +166,8 @@ class GroupPillTabLayout @JvmOverloads constructor(
         val stripSave = canvas.save()
         if (tabCount > 0 && row.width > 0 && row.height > 0) {
             // Keep the outer capsule stationary when the labels overflow the viewport.
-            val left = maxOf(row.left, scrollX + paddingLeft)
-            val right = minOf(row.right, scrollX + width - paddingRight)
+            val left = maxOf(row.left + row.paddingLeft, scrollX + paddingLeft)
+            val right = minOf(row.right - row.paddingRight, scrollX + width - paddingRight)
             track.set(left.toFloat(), row.top.toFloat(), right.toFloat(), row.bottom.toFloat())
             val radius = track.height() / 2f
             paint.color = surface
@@ -213,6 +259,13 @@ class GroupPillTabLayout @JvmOverloads constructor(
         if (!manualCentering && !isViewportLocked) super.setScrollPosition(position, offset, updateSelectedText, updateIndicator)
     }
     override fun selectTab(tab: Tab?, updateIndicator: Boolean) {
+        // TabView.performClick selects itself after any OnClickListener. The pager,
+        // not Material's private animator, must commit selection after the card slide.
+        val request = onGroupTap
+        if (updateIndicator && tab != null && request != null) {
+            request(tab.position)
+            return
+        }
         // Preserve selected Tab metadata/callbacks, but do not launch a competing scroll animator.
         if (isViewportLocked && tab != null && tab.position == selectedTabPosition) return
         super.selectTab(tab, updateIndicator && !manualCentering && !isViewportLocked)
