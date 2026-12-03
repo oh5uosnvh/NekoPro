@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -88,6 +89,9 @@ internal class LargeEditorSheet(
         supportRequestWindowFeature(Window.FEATURE_NO_TITLE)
         window?.let { window ->
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
             WindowCompat.setDecorFitsSystemWindows(window, false)
             @Suppress("DEPRECATION") // API 21–29 infer the IME inset from adjustResize.
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
