@@ -65,7 +65,7 @@ class GroupSettingsActivity(
     fun ProxyGroup.init() {
         DataStore.groupName = name ?: ""
         DataStore.groupType = type
-        DataStore.groupOrder = order.takeIf { it in GroupOrder.ORIGIN..GroupOrder.BY_DELAY } ?: GroupOrder.ORIGIN
+        DataStore.groupOrder = order.takeIf { it in GroupOrder.ORIGIN..GroupOrder.CUSTOM } ?: GroupOrder.ORIGIN
         DataStore.groupIsSelector = isSelector
 
         DataStore.frontProxy = frontProxy

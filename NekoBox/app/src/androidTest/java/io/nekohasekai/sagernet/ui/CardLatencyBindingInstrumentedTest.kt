@@ -34,6 +34,41 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
+    @SdkSuppress(minSdkVersion = 26)
+    @Test fun urlTestResultShrinksAndFadesAtItsRestingPosition() = withAnimationsEnabled {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var strip: LatencyTestStrip
+            lateinit var host: FrameLayout
+            val retired = CountDownLatch(1)
+            var sawFade = false
+            scenario.onActivity { activity ->
+                host = activity.findViewById(android.R.id.content)
+                strip = LatencyTestStrip(activity)
+                host.addView(strip, FrameLayout.LayoutParams(-1, 120))
+                strip.showResult(1, 0, shrinkOnExit = true)
+                fun observe(frame: Long) {
+                    if (strip.visibility == View.GONE) {
+                        retired.countDown()
+                        return
+                    }
+                    if (strip.alpha > 0f && strip.alpha < 1f && strip.scaleX < 1f && strip.scaleY < 1f &&
+                        strip.translationY == 0f && frame > 0L) sawFade = true
+                    Choreographer.getInstance().postFrameCallback(::observe)
+                }
+                Choreographer.getInstance().postFrameCallback(::observe)
+            }
+            assertTrue(retired.await(5, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertTrue(sawFade)
+                assertEquals(LatencyTestStrip.State.HIDDEN, strip.state)
+                strip.updateRunning(0, 1, 0)
+                assertEquals(1f, strip.alpha, 0f)
+                assertEquals(1f, strip.scaleX, 0f)
+                host.removeView(strip)
+            }
+        }
+    }
+
     @Test fun latencyOverlayUsesSnackbarDimensionsAndLeavesCardsInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var overlay: LatencyTestOverlay

@@ -43,8 +43,7 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
         alignSelection: () -> Unit,
     ) {
         val scroll = strip.scrollX
-        // Preserve a manually browsed viewport, or keep the selected name centered
-        // when a mutation changes the first or last slot and its scroll padding.
+        // Preserve a manually browsed viewport, or follow the selection after the tabs change.
         val wasCentered = before[selectedId]?.let { abs(scroll - strip.selectionScrollX(it.position)) <= 1 } == true
         val frames = pendingFrames ?: before.mapNotNull { (id, tab) ->
             frame(tab)?.let { id to it }

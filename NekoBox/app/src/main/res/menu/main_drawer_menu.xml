@@ -55,6 +55,10 @@
             android:id="@+id/nav_about"
             android:icon="@drawable/ic_baseline_info_24"
             android:title="@string/menu_about" />
+        <item
+            android:id="@+id/nav_builtin_templates"
+            android:icon="@drawable/ic_action_description"
+            android:title="@string/menu_builtin_templates" />
     </group>
 
 </menu>

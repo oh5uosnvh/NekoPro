@@ -47,6 +47,7 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var retire: Runnable? = null
     private var travelAnimator: ValueAnimator? = null
     private var contentAnimator: ValueAnimator? = null
+    private var retireAnimator: ValueAnimator? = null
     private var travel = 1f
     private var exiting = false
     private var entering = false
@@ -133,14 +134,14 @@ class LatencyTestStrip @JvmOverloads constructor(
         invalidate()
     }
 
-    fun showResult(available: Int, failed: Int, interrupted: Boolean = false) {
+    fun showResult(available: Int, failed: Int, interrupted: Boolean = false, shrinkOnExit: Boolean = false) {
         displayedAvailable = available.coerceAtLeast(0)
         displayedFailed = failed.coerceAtLeast(0)
         displayedMessage = ""
         val title = if (interrupted) "测试中断" else "测试完成"
         val success = "可用:$displayedAvailable"
         val failures = resources.getString(R.string.connection_test_failed_count, displayedFailed)
-        showSummary(State.RESULT, title, "$title，$success，$failures", listOf(title to ink, success to green, failures to red))
+        showSummary(State.RESULT, title, "$title，$success，$failures", listOf(title to ink, success to green, failures to red), shrinkOnExit)
     }
 
     fun showEmpty(message: CharSequence) {
@@ -152,7 +153,8 @@ class LatencyTestStrip @JvmOverloads constructor(
         showSummary(State.EMPTY, message, message, listOf(message.toString() to ink))
     }
 
-    private fun showSummary(next: State, title: CharSequence, description: CharSequence, text: List<Pair<String, Int>>) {
+    private fun showSummary(next: State, title: CharSequence, description: CharSequence,
+                            text: List<Pair<String, Int>>, shrinkOnExit: Boolean = false) {
         val wasRunning = state == State.RUNNING
         stopPendingWork()
         state = next
@@ -166,10 +168,13 @@ class LatencyTestStrip @JvmOverloads constructor(
         collapseRunning = wasRunning
         if (!wasRunning) spinner.setActive(false)
         contentProgress = if (wasRunning) 0f else COLLAPSE_END
+        shrinkSummaryOnExit = shrinkOnExit
         showStrip()
         // Fast tests can finish during entrance. Keep the surface still during the content swap.
         startSummaryWhenSettled()
     }
+
+    private var shrinkSummaryOnExit = false
 
     private fun startSummaryWhenSettled() {
         if (entering || travelAnimator != null || contentAnimator != null || contentProgress >= 1f) return
@@ -186,7 +191,8 @@ class LatencyTestStrip @JvmOverloads constructor(
             }
             onFinished {
                 contentAnimator = null
-                retire = Runnable { retract() }.also { postDelayed(it, 2000L) }
+                retire = Runnable { if (shrinkSummaryOnExit) fadeAndShrink() else retract() }
+                    .also { postDelayed(it, 2000L) }
             }
         }
         contentAnimator?.start()
@@ -211,6 +217,32 @@ class LatencyTestStrip @JvmOverloads constructor(
             state = State.HIDDEN
             exiting = false
         }
+    }
+
+    private fun fadeAndShrink() {
+        retire = null
+        retireAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = 220L
+            addUpdateListener {
+                val remaining = it.animatedValue as Float
+                alpha = remaining
+                scaleX = .68f + .32f * remaining
+                scaleY = scaleX
+            }
+            onFinished {
+                retireAnimator = null
+                state = State.HIDDEN
+                visibility = GONE
+                resetRetireTransform()
+            }
+        }
+        retireAnimator?.start()
+    }
+
+    private fun resetRetireTransform() {
+        alpha = 1f
+        scaleX = 1f
+        scaleY = 1f
     }
 
     private fun animateTravel(target: Float, millis: Long, end: () -> Unit = {}) {
@@ -336,6 +368,9 @@ class LatencyTestStrip @JvmOverloads constructor(
     private fun stopPendingWork() {
         retire?.let(::removeCallbacks)
         retire = null
+        retireAnimator?.cancel()
+        retireAnimator = null
+        resetRetireTransform()
         contentAnimator?.cancel()
         contentAnimator = null
         collapseRunning = false

@@ -535,7 +535,7 @@
     <string name="xhttp_path">XHTTP 路径 (Path)</string>
     <string name="xhttp_mode">XHTTP 模式</string>
     <string name="xhttp_extra">XHTTP 扩展参数 (Extra JSON)</string>
-    <string name="branch_info">Neko Pro 版本信息</string>
+    <string name="branch_info">NekoPro 版本信息</string>
     <string name="branch_desc_detail">基于 MatsuriDayo/NekoBoxForAndroid 深度定制。采用 sing-box 1.14.6 加固版主内核（原生 Snell / AnyTLS 与 1.14 新版 DNS），并内置 mihomo 1.19.34+ 与 sing-juicity 现代协议适配。</string>
     <string name="supported_protocols">实际支持协议</string>
     <string name="route_mode_rule">智能分流 (Rule)</string>

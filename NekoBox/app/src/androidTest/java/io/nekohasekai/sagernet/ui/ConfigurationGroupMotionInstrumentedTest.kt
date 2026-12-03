@@ -36,7 +36,6 @@ class ConfigurationGroupMotionInstrumentedTest {
                 val frame = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
                 strip = GroupPillTabLayout(host).apply {
                     tabMode = TabLayout.MODE_SCROLLABLE
-                    centerGroupLabels = true
                 }
                 ids.forEach { id -> strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group $id") }, false) }
                 pager = ViewPager2(host).apply {
@@ -97,8 +96,10 @@ class ConfigurationGroupMotionInstrumentedTest {
                 assertEquals(6L to true, preparations.last())
                 assertEquals(5, strip.selectedTabPosition)
                 assertEquals(strip.selectionScrollX(5), strip.scrollX)
-                val center = strip.getTabAt(5)!!.view.let { it.left + it.width / 2f } - strip.scrollX
-                assertEquals(strip.width / 2f, center, 1f)
+                val row = strip.getChildAt(0)
+                val last = strip.getTabAt(5)!!.view
+                assertTrue(row.left + last.right - strip.scrollX <= strip.width)
+                assertEquals(0, row.paddingEnd)
                 assertEquals(0f, pager.getChildAt(0).translationX, 0f)
                 assertTrue(pager.isUserInputEnabled)
                 pager.unregisterOnPageChangeCallback(transition)

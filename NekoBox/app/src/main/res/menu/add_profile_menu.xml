@@ -70,6 +70,7 @@
                     </group>
                 </menu>
             </item>
+            <item android:id="@+id/action_order_custom" android:title="@string/group_order_custom" android:checkable="true" />
         </menu>
     </item>
 </menu>

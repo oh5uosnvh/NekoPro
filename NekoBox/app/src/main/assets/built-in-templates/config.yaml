@@ -1,0 +1,76 @@
+# Clash/Mihomo config template. Add your own nodes and routing rules.
+mixed-port: 7890
+mode: rule
+allow-lan: false
+log-level: info
+proxies: []
+
+proxy-groups:
+  - name: 🚀 节点选择
+    type: select
+    proxies: [DIRECT]
+
+  # --- 独立服务策略组 (完全匹配 INJECT_NODES_GROUPS) ---
+  - name: 📲 Telegram
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 📺 YouTube
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🇬 谷歌服务
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🐦 Twitter
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 📘 Facebook
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 📸 Instagram
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🎵 TikTok
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🎥 Netflix
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🤖 OpenAI
+    type: select
+    proxies: [🚀 节点选择]
+
+  - name: 🍎 苹果服务
+    type: select
+    proxies: [🎯 全球直连, 🚀 节点选择]
+
+  - name: Ⓜ️ 微软服务
+    type: select
+    proxies: [🎯 全球直连, 🚀 节点选择]
+
+  - name: 🌍 国外媒体
+    type: select
+    proxies: [🚀 节点选择]
+
+  # --- 基础策略组 ---
+  - name: 🛑 广告拦截
+    type: select
+    proxies: [REJECT, DIRECT]
+
+  - name: 🎯 全球直连
+    type: select
+    proxies: [DIRECT]
+
+  - name: 🐟 漏网之鱼
+    type: select
+    proxies: [🚀 节点选择, 🎯 全球直连]
+
+rules:
+  - MATCH,🐟 漏网之鱼

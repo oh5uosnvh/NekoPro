@@ -1,7 +1,10 @@
 package io.nekohasekai.sagernet.database
 
+import android.content.Context
 import io.nekohasekai.sagernet.fmt.AbstractBean
+import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
+import io.nekohasekai.sagernet.template.BuiltInTemplates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,8 +23,10 @@ internal object ProfileBulkImport {
         db: SagerDatabase,
         groupId: Long,
         beans: List<AbstractBean>,
+        context: Context = app,
     ): List<Long> = withContext(Dispatchers.IO) {
         if (beans.isEmpty()) return@withContext emptyList()
+        BuiltInTemplates.formatImported(context, beans)
         val job = currentCoroutineContext()
         val inserted = ArrayList<Long>(beans.size)
         val proxies = db.proxyDao()

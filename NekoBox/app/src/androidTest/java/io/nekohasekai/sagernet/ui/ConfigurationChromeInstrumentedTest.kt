@@ -119,21 +119,19 @@ class ConfigurationChromeInstrumentedTest {
         frame.recycle()
     }
 
-    @Test fun configurationNavigationCentersEdgeTabsAndStretchesEvenBetweenEqualWidths() = onMain { context ->
+    @Test fun configurationNavigationStretchesBetweenEqualWidthsWithoutEdgePlaceholders() = onMain { context ->
         val strip = GroupPillTabLayout(context).apply {
             tabMode = TabLayout.MODE_SCROLLABLE
-            centerGroupLabels = true
+            fillShortGroupRow = true
             setBackgroundColor(Color.TRANSPARENT)
         }
         repeat(3) {
             strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "AAA") }, false)
         }
         layout(strip, 960, 160)
-        for (index in listOf(0, 2)) {
-            val view = strip.getTabAt(index)!!.view
-            val center = view.left + view.width / 2f - strip.selectionScrollX(index)
-            assertTrue(kotlin.math.abs(center - strip.width / 2f) <= 1f)
-        }
+        assertEquals(0, strip.scrollRange())
+        assertEquals(0, strip.getTabAt(0)!!.view.left)
+        assertEquals(strip.width, strip.getTabAt(2)!!.view.right)
         val attr = context.obtainStyledAttributes(intArrayOf(R.attr.colorMaterial300))
         val accent = try { attr.getColor(0, Color.TRANSPARENT) } finally { attr.recycle() }
         fun accentWidth(): Int {
@@ -156,7 +154,7 @@ class ConfigurationChromeInstrumentedTest {
     @Test fun overflowingTabsKeepBothRoundedEndsInTheViewport() = onMain { context ->
         val strip = GroupPillTabLayout(context).apply {
             tabMode = TabLayout.MODE_SCROLLABLE
-            centerGroupLabels = true
+            fillShortGroupRow = true
             setBackgroundColor(Color.TRANSPARENT)
         }
         repeat(20) { index ->
@@ -183,9 +181,13 @@ class ConfigurationChromeInstrumentedTest {
             frame.recycle()
         }
         val lastPosition = strip.tabCount - 1
+        val first = strip.getTabAt(0)!!.view
         val last = strip.getTabAt(lastPosition)!!.view
+        assertEquals(0, strip.selectionScrollX(0))
+        assertEquals(0, first.left)
         strip.scrollTo(strip.selectionScrollX(lastPosition), 0)
-        assertEquals(strip.width / 2f, row.left + last.left + last.width / 2f - strip.scrollX, 1f)
+        assertEquals(strip.scrollRange(), strip.scrollX)
+        assertEquals(strip.width, row.left + last.right - strip.scrollX)
         // A departing label must be clipped even when its animation crosses an end.
         strip.drawLeavingPills = { it.drawColor(Color.GREEN) }
         val frame = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888)

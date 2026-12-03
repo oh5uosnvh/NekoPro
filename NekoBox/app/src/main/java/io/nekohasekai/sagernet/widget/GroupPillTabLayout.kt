@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.util.AttributeSet
+import android.view.Gravity
+import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.tabs.TabLayout
@@ -18,7 +20,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = R.attr.tabStyle,
 ) : TabLayout(context, attrs, defStyleAttr) {
     var manualCentering = false
-    internal var centerGroupLabels = false
+    internal var fillShortGroupRow = false
     internal var onGroupTap: ((Int) -> Unit)? = null
     internal var drawLeavingPills: ((Canvas) -> Unit)? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -84,15 +86,38 @@ class GroupPillTabLayout @JvmOverloads constructor(
         (getChildAt(0).width - (width - paddingLeft - paddingRight)).coerceAtLeast(0)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val row = getChildAt(0) as? LinearLayout
+        if (!fillShortGroupRow || row == null) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        // Measure the real labels first. Only distribute space when every label fits.
+        for (index in 0 until row.childCount) {
+            val child = row.getChildAt(index)
+            val params = child.layoutParams as LinearLayout.LayoutParams
+            if (params.weight == 0f) continue
+            params.weight = 0f
+            child.forceLayout()
+            row.forceLayout()
+        }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        if (!centerGroupLabels || tabCount == 0) return
-        val row = getChildAt(0)
         val viewport = measuredWidth - paddingLeft - paddingRight
-        val start = ((viewport - (getTabAt(0)?.view?.measuredWidth ?: 0)) / 2).coerceAtLeast(0)
-        val end = ((viewport - (getTabAt(tabCount - 1)?.view?.measuredWidth ?: 0)) / 2).coerceAtLeast(0)
-        if (row.paddingStart == start && row.paddingEnd == end) return
-        row.setPaddingRelative(start, 0, end, 0)
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val used = (0 until row.childCount).sumOf { row.getChildAt(it).measuredWidth }
+        if (row.childCount == 1) {
+            row.gravity = Gravity.CENTER
+        } else if (row.childCount > 1 && used < viewport) {
+            row.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            for (index in 0 until row.childCount) {
+                val child = row.getChildAt(index)
+                (child.layoutParams as LinearLayout.LayoutParams).weight = 1f
+                child.forceLayout()
+            }
+            row.forceLayout()
+            row.measure(MeasureSpec.makeMeasureSpec(viewport, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(row.measuredHeight, MeasureSpec.EXACTLY))
+        } else {
+            row.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        }
     }
 
     internal fun animateSelection(position: Int, duration: Long) {
@@ -170,8 +195,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
             super.dispatchDraw(canvas)
             return
         }
-        // The row's end padding centers the first and last names. It must not
-        // change the shell's width or position as that row scrolls behind it.
+        // The shell stays fixed while the real tabs scroll behind it.
         track.set((scrollX + paddingLeft).toFloat(), row.top.toFloat(),
             (scrollX + width - paddingRight).toFloat(), row.bottom.toFloat())
         val radius = track.height() / 2f

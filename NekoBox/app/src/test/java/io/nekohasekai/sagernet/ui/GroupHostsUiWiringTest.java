@@ -39,22 +39,38 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("draftSource ?: SubscriptionConfigStore.read(group.id)?.content"));
         assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
         assertTrue(helper.contains("addView(clear)"));
-        assertTrue(helper.contains("addView(cancel)"));
-        assertTrue(helper.contains("addView(detect)"));
-        assertTrue(helper.contains("addView(save)"));
+        assertTrue(helper.contains("val dialog = LargeEditorSheet("));
+        assertTrue(helper.contains("dialog.setDetails(root)"));
+        assertTrue(helper.contains("dialog.setDismissEnabled(!busy)"));
+        assertTrue(helper.contains("detect.setOnClickListener { detectCandidates() }"));
+        assertTrue(helper.contains("val save = dialog.save"));
         assertTrue(helper.contains("draft.hasChanges"));
         assertTrue(source("src/main/res/values/group_dns_manager.xml").contains("DoH and Hosts Manager"));
     }
 
     @Test public void editorAndCandidateRowsAreMultilineAndNotEllipsized() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
-        assertTrue(helper.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE"));
-        assertTrue(helper.contains("setSingleLine(false)"));
-        assertTrue(helper.contains("setHorizontallyScrolling(false)"));
+        String shell = source("src/main/java/io/nekohasekai/sagernet/ui/LargeEditorSheet.kt");
+        assertTrue(shell.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE"));
+        assertTrue(shell.contains("setSingleLine(false)"));
+        assertTrue(shell.contains("setHorizontallyScrolling(false)"));
         assertTrue(helper.contains("maxLines = Int.MAX_VALUE"));
         assertTrue(helper.contains("ellipsize = null"));
         assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
         assertTrue(helper.contains("container.addView(CheckBox(context).apply {\n                wrapCandidate()"));
+    }
+    @Test public void templatesUseSharedShellAndSeparateImportFromSave() throws Exception {
+        String screen = source("src/main/java/io/nekohasekai/sagernet/ui/BuiltInTemplatesFragment.kt");
+        String shell = source("src/main/java/io/nekohasekai/sagernet/ui/LargeEditorSheet.kt");
+        assertTrue(screen.contains("listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.SCRIPT)"));
+        assertTrue(screen.contains("ActivityResultContracts.OpenDocument()"));
+        assertTrue(screen.contains("BuiltInTemplates.read(app, kind)"));
+        assertTrue(screen.contains("BuiltInTemplates.save(app, kind, text)"));
+        assertTrue(screen.contains("refreshTemplateOrdering()"));
+        assertTrue(screen.contains("return LargeEditorSheet("));
+        assertFalse(screen.contains("input.hint"));
+        assertTrue(shell.contains("R.color.vpn_bar_panel"));
+        assertTrue(shell.contains("R.color.vpn_bar_text"));
     }
     @Test public void editorUsesUnifiedManagerAndNodeSelectionUsesOnlyOutline() throws Exception {
         String editorLayout = source("src/main/res/layout/layout_subscription_config.xml");

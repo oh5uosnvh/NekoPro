@@ -124,7 +124,7 @@ class ScannerActivity : ThemedActivity(),
                 }
 
                 for (profile in results) {
-                    ProfileManager.createProfile(currentGroupId, profile)
+                    ProfileManager.importProfile(currentGroupId, profile)
                     importedN.addAndGet(1)
                 }
             } else {

@@ -3,17 +3,11 @@ package io.nekohasekai.sagernet.ui
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Context
-import android.graphics.Rect
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.text.InputType
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -274,11 +268,8 @@ object PrivateDnsDialogHelper {
         val draft = GroupDnsEditorDraft(
             group.dohOverride, target.doh, group.dohEnabled, group.hostsOverride, target.hosts,
         )
-        val pad = dp2px(DIALOG_PADDING_DP)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, dp2px(8), pad, dp2px(4))
-            isFocusableInTouchMode = true
         }
         val toggle = ReferenceSwitch(activity).apply {
             isChecked = draft.dohEnabled
@@ -359,61 +350,25 @@ object PrivateDnsDialogHelper {
             setPadding(0, dp2px(8), 0, 0)
         }.also(root::addView)
 
-        val input = EditText(activity).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setSingleLine(false)
-            setHorizontallyScrolling(false)
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            gravity = Gravity.TOP or Gravity.START
+        val dialog = LargeEditorSheet(
+            activity,
+            R.string.group_dns_manager_title,
+            if (activity is MainActivity) activity.activePageAppBar() else activity.findViewById(R.id.appbar),
+            R.drawable.ic_topbar_search,
+            R.string.group_dns_manager_detect,
+        )
+        val input = dialog.input.apply {
             typeface = Typeface.MONOSPACE
             textSize = 14f
-            setPadding(dp2px(12), dp2px(10), dp2px(12), dp2px(10))
-            background = GradientDrawable().apply {
-                setStroke(dp2px(1), MaterialColors.getColor(root, R.attr.colorOutline, 0xFF777777.toInt()))
-                cornerRadius = dp2px(14).toFloat()
-            }
         }
-        fun editorHeight(focused: Boolean) = (activity.resources.configuration.screenHeightDp *
-            if (focused) 0.58f else 0.42f).toInt().coerceIn(128, 360)
-        root.addView(input, LinearLayout.LayoutParams(-1, dp2px(editorHeight(false))).apply {
-            topMargin = dp2px(10)
-        })
-        input.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> if (view.canScrollVertically(1) || view.canScrollVertically(-1)) {
-                    view.parent.requestDisallowInterceptTouchEvent(true)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    view.parent.requestDisallowInterceptTouchEvent(false)
-            }
-            false
-        }
-
-        fun action(label: Int) = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
-            setText(label)
+        val detect = requireNotNull(dialog.secondary)
+        val save = dialog.save
+        val clear = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+            setText(R.string.group_dns_manager_clear)
             isAllCaps = false
             minimumWidth = 0
             minWidth = 0
-            setPadding(dp2px(2), 0, dp2px(2), 0)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-        val clear = action(R.string.group_dns_manager_clear)
-        val cancel = action(android.R.string.cancel)
-        val detect = action(R.string.group_dns_manager_detect)
-        val save = action(R.string.save)
-        val body = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(candidateScroll(activity, root), LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(LinearLayout(activity).apply {
-                val actionPad = dp2px(12)
-                setPadding(actionPad, 0, actionPad, dp2px(4))
-                addView(clear)
-                addView(cancel)
-                addView(detect)
-                addView(save)
-            })
+            setPaddingRelative(dp2px(8), 0, dp2px(8), 0)
         }
         val config = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
             setText(R.string.subscription_config_card_btn)
@@ -428,26 +383,12 @@ object PrivateDnsDialogHelper {
             visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
             contentDescription = activity.getText(R.string.subscription_config_view_edit)
         }
-        val title = LinearLayout(activity).apply {
+        root.addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(pad, dp2px(8), pad - dp2px(8), 0)
-            addView(androidx.appcompat.widget.AppCompatTextView(activity).apply {
-                setText(R.string.group_dns_manager_title)
-                textSize = 20f
-                maxLines = 1
-                gravity = Gravity.CENTER_VERTICAL
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                    this, 12, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
-                )
-                setTypeface(typeface, Typeface.BOLD)
-            }, LinearLayout.LayoutParams(0, dp2px(48), 1f).apply { marginEnd = dp2px(4) })
-            addView(config, LinearLayout.LayoutParams(-2, dp2px(36)))
-        }
-        val dialog = MaterialAlertDialogBuilder(activity)
-            .setCustomTitle(title)
-            .setView(body)
-            .create().withDialogBackdrop()
+            addView(clear)
+            addView(config, LinearLayout.LayoutParams(-2, dp2px(48)).apply { marginStart = dp2px(8) })
+        })
+        dialog.setDetails(root)
 
         var hostsTab = showHosts
         var rendering = false
@@ -460,7 +401,6 @@ object PrivateDnsDialogHelper {
 
         fun renderActions() {
             clear.isEnabled = !busy
-            cancel.isEnabled = !busy
             save.isEnabled = !busy && draft.hasChanges
             previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
             detect.isEnabled = !busy && canDetect && detectionJob == null
@@ -474,8 +414,7 @@ object PrivateDnsDialogHelper {
             ViewCompat.setStateDescription(swap, activity.getString(
                 if (mapped) R.string.group_dns_manager_mapping_on else R.string.group_dns_manager_mapping_off,
             ))
-            dialog.setCancelable(!busy)
-            dialog.setCanceledOnTouchOutside(!busy)
+            dialog.setDismissEnabled(!busy)
         }
 
         fun animateSelectedPill(isHosts: Boolean) {
@@ -535,34 +474,9 @@ object PrivateDnsDialogHelper {
             (if (hostsTab) draft.hosts else draft.doh).clear()
             showTab(hostsTab)
         }
-        cancel.setOnClickListener { dialog.dismiss() }
         dialog.setOnDismissListener { detectionJob?.cancel() }
-        root.requestFocus()
         showTab(hostsTab)
         dialog.show()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        val visible = Rect()
-        val position = IntArray(2)
-        val activityDecor = activity.window.decorView
-        var lastShift = 0f
-        body.viewTreeObserver.addOnGlobalLayoutListener {
-            activityDecor.getWindowVisibleDisplayFrame(visible)
-            activityDecor.getLocationOnScreen(position)
-            val keyboardShown = position[1] + activityDecor.height - visible.bottom > dp2px(120) ||
-                ViewCompat.getRootWindowInsets(body)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-            val editing = input.hasFocus() && keyboardShown
-            val height = dp2px(editorHeight(editing))
-            if (input.layoutParams.height != height) input.layoutParams = input.layoutParams.apply { this.height = height }
-            val decor = dialog.window?.decorView ?: return@addOnGlobalLayoutListener
-            decor.getLocationOnScreen(position)
-            val baseTop = position[1] - decor.translationY
-            val shift = if (editing) (baseTop - visible.top - dp2px(8)).coerceIn(0f, dp2px(96).toFloat()) else 0f
-            if (lastShift != shift) {
-                lastShift = shift
-                decor.animate().translationY(-shift).setDuration(180).start()
-            }
-        }
 
         fun <T> runChange(failure: Int, change: suspend () -> T, completed: (T) -> Unit) {
             busy = true

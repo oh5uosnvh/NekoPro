@@ -8,6 +8,7 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import android.database.SQLException
+import io.nekohasekai.sagernet.template.BuiltInTemplates
 import java.io.IOException
 import java.util.*
 
@@ -84,6 +85,12 @@ object ProfileManager {
         profile.id = SagerDatabase.proxyDao.addProxy(profile)
         iterator { onAdd(profile) }
         return profile
+    }
+
+    /** For an imported single URI. Manual profile creation keeps its original name. */
+    suspend fun importProfile(groupId: Long, bean: AbstractBean): ProxyEntity {
+        bean.name?.let { bean.name = BuiltInTemplates.formatName(app, it) }
+        return createProfile(groupId, bean)
     }
 
     suspend fun updateProfile(profile: ProxyEntity) {

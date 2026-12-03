@@ -1,0 +1,341 @@
+package io.nekohasekai.sagernet.group
+
+import io.nekohasekai.sagernet.fmt.AbstractBean
+import io.nekohasekai.sagernet.fmt.http.HttpBean
+import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
+import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
+import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
+import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
+import io.nekohasekai.sagernet.fmt.tuic.TuicBean
+import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
+import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import org.yaml.snakeyaml.DumperOptions
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.error.YAMLException
+
+/** Encode the portable subset. Omit entire nodes when their connection settings cannot be retained. */
+internal object GroupYamlExport {
+    class Result(val document: String?, val omitted: Int)
+
+    fun build(beans: List<AbstractBean>, template: String? = null): Result {
+        val names = hashSetOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL", "Proxy")
+        val suffixes = mutableMapOf<String, Int>()
+        val proxies = beans.mapNotNull { original ->
+            val bean = GroupHostMapping.forPublicExport(original)
+            val proxy = proxy(bean) ?: return@mapNotNull null
+            val base = bean.displayName()
+            var name = base
+            var suffix = suffixes[base] ?: 2
+            while (!names.add(name)) name = "$base (${suffix++})"
+            suffixes[base] = suffix
+            proxy["name"] = name
+            proxy
+        }
+        val omitted = beans.size - proxies.size
+        if (proxies.isEmpty()) return Result(null, omitted)
+
+        val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
+        val config = localConfig(template).apply {
+            this["proxies"] = proxies
+            this["proxy-groups"] = listOf(mapOf("name" to "Proxy", "type" to "select", "proxies" to proxies.map { it.getValue("name") }))
+            this["rules"] = listOf("MATCH,Proxy")
+        }
+        val notice = if (omitted == 0) "" else "# Omitted $omitted node(s) with unsupported settings.\n"
+        return Result(notice + Yaml(options).dump(config), omitted)
+    }
+
+    /** Import local defaults only. Template sources, credentials and rules stay in the app. */
+    private fun localConfig(template: String?): MutableMap<String, Any> {
+        val base = linkedMapOf<String, Any>("mixed-port" to 7890, "allow-lan" to false, "mode" to "rule")
+        if (template.isNullOrBlank()) return base
+        val options = LoaderOptions().apply {
+            maxAliasesForCollections = 10
+            nestingDepthLimit = 30
+            isAllowDuplicateKeys = false
+        }
+        val defaults = try {
+            Yaml(SafeConstructor(options)).load<Any>(template) as? Map<*, *>
+        } catch (_: YAMLException) {
+            null
+        } ?: return base
+        (defaults["mixed-port"] as? Int)?.validPort()?.let { base["mixed-port"] = it }
+        (defaults["ipv6"] as? Boolean)?.let { base["ipv6"] = it }
+        val level = defaults["log-level"] as? String
+        if (level in setOf("silent", "error", "warning", "info", "debug")) base["log-level"] = checkNotNull(level)
+        return base
+    }
+
+    private fun proxy(bean: AbstractBean): MutableMap<String, Any>? {
+        if (!bean.customConfigJson.isNullOrBlank() || !bean.customOutboundJson.isNullOrBlank()) return null
+        val address = bean.serverAddress?.takeIf { it.isNotBlank() } ?: return null
+        val out = linkedMapOf<String, Any>("name" to "", "server" to address)
+        if (bean !is HysteriaBean) out["port"] = bean.serverPort?.validPort() ?: return null
+        when (bean) {
+            is ShadowsocksBean -> {
+                out["type"] = "ss"
+                out["cipher"] = bean.method?.takeIf { it.isNotBlank() } ?: return null
+                out["password"] = bean.password.orEmpty()
+                out["udp"] = true
+                if (bean.sUoT == true) {
+                    out["udp-over-tcp"] = true
+                    out["udp-over-tcp-version"] = 2
+                }
+                if (!out.shadowsocksPlugin(bean.plugin)) return null
+            }
+            is ShadowsocksRBean -> {
+                out["type"] = "ssr"
+                out["cipher"] = bean.method?.takeIf { it.isNotBlank() } ?: return null
+                out["password"] = bean.password.orEmpty()
+                out.text("protocol", bean.protocol)
+                out.text("protocol-param", bean.protocolParam)
+                out.text("obfs", bean.obfs)
+                out.text("obfs-param", bean.obfsParam)
+                out["udp"] = bean.network() != "tcp"
+            }
+            is SOCKSBean -> {
+                if (bean.protocol != SOCKSBean.PROTOCOL_SOCKS5 || bean.sUoT == true) return null
+                out["type"] = "socks5"
+                out.text("username", bean.username)
+                out.text("password", bean.password)
+                out["udp"] = true
+            }
+            is StandardV2RayBean -> if (!out.standard(bean)) return null
+            is HysteriaBean -> if (!out.hysteria(bean)) return null
+            is AnyTLSBean -> if (!out.anyTls(bean)) return null
+            is TuicBean -> if (!out.tuic(bean)) return null
+            else -> return null
+        }
+        return out
+    }
+
+    private fun MutableMap<String, Any>.shadowsocksPlugin(plugin: String?): Boolean {
+        if (plugin.isNullOrBlank() || plugin == "none") return true
+        val parts = plugin.split(';')
+        if (parts.first() !in setOf("obfs-local", "simple-obfs", "obfs")) return false
+        val options = linkedMapOf<String, String>()
+        for (part in parts.drop(1).filter { it.isNotBlank() }) {
+            val key = when (part.substringBefore('=')) {
+                "obfs" -> "mode"
+                "obfs-host" -> "host"
+                else -> return false
+            }
+            val value = part.substringAfter('=', "").takeIf { it.isNotBlank() } ?: return false
+            if (options.put(key, value) != null) return false
+        }
+        if (options["mode"] !in setOf("http", "tls")) return false
+        this["plugin"] = "obfs"
+        this["plugin-opts"] = options
+        return true
+    }
+
+    private fun MutableMap<String, Any>.standard(bean: StandardV2RayBean): Boolean {
+        if (bean.enableMux == true || bean.isX365) return false
+        val tls = bean.security == "tls"
+        if (!tls && !bean.security.isNullOrEmpty() && bean.security != "none") return false
+        when (bean) {
+            is HttpBean -> {
+                this["type"] = "http"
+                text("username", bean.username)
+                text("password", bean.password)
+                if (bean.type !in setOf(null, "", "tcp") || (tls &&
+                        (!bean.alpn.isNullOrBlank() || !bean.utlsFingerprint.isNullOrBlank() ||
+                            !bean.realityPubKey.isNullOrBlank() || bean.enableECH == true))) return false
+            }
+            is TrojanBean -> {
+                if (!tls || !bean.mpw.isNullOrBlank()) return false
+                this["type"] = "trojan"
+                this["password"] = bean.password.orEmpty()
+                this["udp"] = true
+            }
+            is VMessBean -> {
+                this["uuid"] = bean.uuid?.takeIf { it.isNotBlank() } ?: return false
+                this["udp"] = true
+                if (bean.isVLESS) {
+                    this["type"] = "vless"
+                    text("flow", bean.encryption?.takeUnless { it == "auto" })
+                    text("encryption", bean.vlessEncryption?.takeUnless { it == "none" })
+                } else {
+                    this["type"] = "vmess"
+                    this["cipher"] = bean.encryption?.takeIf { it.isNotBlank() } ?: "auto"
+                    this["alterId"] = bean.alterId?.takeIf { it >= 0 } ?: return false
+                }
+                when (bean.packetEncoding ?: 0) {
+                    0 -> if (bean.isVLESS) return false // Mihomo defaults VLESS to XUDP.
+                    1 -> this["packet-encoding"] = "packetaddr"
+                    2 -> this["packet-encoding"] = "xudp"
+                    else -> return false
+                }
+            }
+            else -> return false
+        }
+
+        if (tls) {
+            // Mihomo's `certificate` is for a client keypair, not a custom trust anchor.
+            if (!bean.certificates.isNullOrBlank() || bean.enableECH == true) return false
+            if (bean !is TrojanBean) this["tls"] = true
+            val serverName = bean.sni?.takeIf { it.isNotBlank() } ?: bean.serverAddress
+            text(if (bean is VMessBean) "servername" else "sni", serverName)
+            if (bean.allowInsecure == true) this["skip-cert-verify"] = true
+            strings("alpn", bean.alpn)
+            text("client-fingerprint", bean.utlsFingerprint)
+            if (!reality(bean.realityPubKey, bean.realityShortId)) return false
+        }
+        return transport(bean)
+    }
+
+    private fun MutableMap<String, Any>.transport(bean: StandardV2RayBean): Boolean {
+        val path = bean.path?.takeIf { it.isNotBlank() } ?: "/"
+        when (bean.type) {
+            null, "", "tcp" -> Unit
+            "ws", "httpupgrade" -> {
+                this["network"] = "ws"
+                val upgrade = bean.type == "httpupgrade"
+                val opts = linkedMapOf<String, Any>("path" to if (upgrade) path else path.substringBefore("?ed="))
+                bean.host?.takeIf { it.isNotBlank() }?.let { opts["headers"] = mapOf("Host" to it) }
+                if (upgrade) {
+                    opts["v2ray-http-upgrade"] = true
+                } else {
+                    val legacyEarlyData = path.contains("?ed=")
+                    val size = bean.wsMaxEarlyData?.takeIf { it > 0 }
+                        ?: if (legacyEarlyData) (path.substringAfter("?ed=").toIntOrNull() ?: 2048) else 0
+                    if (size > 0) {
+                        opts["max-early-data"] = size
+                        opts.text("early-data-header-name", bean.earlyDataHeaderName?.takeIf { it.isNotBlank() }
+                            ?: if (legacyEarlyData) "Sec-WebSocket-Protocol" else null)
+                    }
+                }
+                this["ws-opts"] = opts
+            }
+            "grpc" -> {
+                this["network"] = "grpc"
+                this["grpc-opts"] = mapOf("grpc-service-name" to bean.path.orEmpty())
+            }
+            "xhttp", "splithttp" -> {
+                if (bean !is VMessBean || !bean.isVLESS || !bean.xhttpExtra.isNullOrBlank() ||
+                    !bean.vlessEncryption.isNullOrBlank() && bean.vlessEncryption != "none") return false
+                this["network"] = "xhttp"
+                this["xhttp-opts"] = linkedMapOf<String, Any>("path" to path, "mode" to (bean.xhttpMode?.takeIf { it.isNotBlank() } ?: "auto"))
+                    .apply { text("host", bean.host) }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun MutableMap<String, Any>.hysteria(bean: HysteriaBean): Boolean {
+        if (!bean.caText.isNullOrBlank() || bean.protocol != HysteriaBean.PROTOCOL_UDP) return false
+        val ports = bean.serverPorts?.split(',')?.map { raw ->
+            val range = raw.trim().replace(':', '-').split('-')
+            val first = range.firstOrNull()?.trim()?.toIntOrNull()?.validPort() ?: return false
+            when (range.size) {
+                1 -> first.toString()
+                2 -> {
+                    val last = range.last().trim().toIntOrNull()?.validPort()?.takeIf { it >= first } ?: return false
+                    "$first-$last"
+                }
+                else -> return false
+            }
+        } ?: return false
+        val single = ports.singleOrNull()?.toIntOrNull()
+        if (single != null) this["port"] = single else this["ports"] = ports.joinToString(",")
+        text("sni", bean.sni)
+        if (bean.allowInsecure == true) this["skip-cert-verify"] = true
+        bean.uploadMbps?.takeIf { it > 0 }?.let { this["up"] = "$it Mbps" }
+        bean.downloadMbps?.takeIf { it > 0 }?.let { this["down"] = "$it Mbps" }
+        val interval = bean.hopInterval?.takeIf { it > 0 }
+        when (bean.protocolVersion) {
+            1 -> {
+                if ("up" !in this || "down" !in this) return false
+                this["type"] = "hysteria"
+                strings("alpn", bean.alpn)
+                when (bean.authPayloadType) {
+                    HysteriaBean.TYPE_BASE64 -> text("auth", bean.authPayload)
+                    HysteriaBean.TYPE_STRING -> text("auth-str", bean.authPayload)
+                    HysteriaBean.TYPE_NONE -> Unit
+                    else -> return false
+                }
+                text("obfs", bean.obfuscation)
+                bean.streamReceiveWindow?.takeIf { it > 0 }?.let { this["recv-window-conn"] = it }
+                bean.connectionReceiveWindow?.takeIf { it > 0 }?.let { this["recv-window"] = it }
+                if (bean.disableMtuDiscovery == true) this["disable-mtu-discovery"] = true
+                if (interval != null) this["hop-interval"] = interval
+            }
+            2 -> {
+                this["type"] = "hysteria2"
+                this["alpn"] = listOf("h3")
+                text("password", bean.authPayload)
+                bean.obfuscation?.takeIf { it.isNotBlank() }?.let {
+                    this["obfs"] = "salamander"
+                    this["obfs-password"] = it
+                }
+                // Mihomo parses this option as an unsigned range of seconds, without a unit suffix.
+                if (single == null && interval != null) {
+                    if (interval < 5) return false // Mihomo clamps shorter values.
+                    this["hop-interval"] = interval.toString()
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun MutableMap<String, Any>.anyTls(bean: AnyTLSBean): Boolean {
+        if (!bean.certificates.isNullOrBlank() || !bean.certificateSha256.isNullOrBlank() ||
+            !bean.echConfig.isNullOrBlank() || !bean.realityPubKey.isNullOrBlank() ||
+            !bean.realityShortId.isNullOrBlank()) return false
+        this["type"] = "anytls"
+        this["password"] = bean.password.orEmpty()
+        this["udp"] = true
+        text("sni", bean.sni)
+        strings("alpn", bean.alpn)
+        if (bean.allowInsecure == true) this["skip-cert-verify"] = true
+        this["client-fingerprint"] = bean.utlsFingerprint?.trim()?.takeIf { it.isNotBlank() } ?: "chrome"
+        text("client-metadata", bean.clientMetadata)
+        bean.minIdleSession?.takeIf { it > 0 }?.let { this["min-idle-session"] = it }
+        for ((key, value) in mapOf(
+            "idle-session-check-interval" to bean.idleSessionCheckInterval,
+            "idle-session-timeout" to bean.idleSessionTimeout,
+        )) {
+            if (value.isNullOrBlank()) continue
+            this[key] = value.trim().removeSuffix("s").toIntOrNull()?.takeIf { it >= 0 } ?: return false
+        }
+        return true
+    }
+
+    private fun MutableMap<String, Any>.tuic(bean: TuicBean): Boolean {
+        if (bean.protocolVersion != 5 || !bean.caText.isNullOrBlank() || !bean.customJSON.isNullOrBlank()) return false
+        this["type"] = "tuic"
+        this["uuid"] = bean.uuid?.takeIf { it.isNotBlank() } ?: return false
+        this["password"] = bean.token.orEmpty()
+        text("sni", bean.sni)
+        strings("alpn", bean.alpn)
+        if (bean.allowInsecure == true) this["skip-cert-verify"] = true
+        if (bean.disableSNI == true) this["disable-sni"] = true
+        if (bean.reduceRTT == true) this["reduce-rtt"] = true
+        text("congestion-controller", bean.congestionController)
+        text("udp-relay-mode", bean.udpRelayMode)
+        return true
+    }
+
+    private fun MutableMap<String, Any>.reality(publicKey: String?, shortId: String?): Boolean {
+        if (publicKey.isNullOrBlank()) return shortId.isNullOrBlank()
+        this["reality-opts"] = linkedMapOf<String, Any>("public-key" to publicKey).apply { text("short-id", shortId) }
+        if ("client-fingerprint" !in this) this["client-fingerprint"] = "chrome"
+        return true
+    }
+
+    private fun MutableMap<String, Any>.text(key: String, value: String?) {
+        if (!value.isNullOrEmpty()) this[key] = value
+    }
+
+    private fun MutableMap<String, Any>.strings(key: String, value: String?) {
+        val items = value.orEmpty().split(',', '\n', '\r').map(String::trim).filter(String::isNotEmpty)
+        if (items.isNotEmpty()) this[key] = items
+    }
+
+    private fun Int.validPort(): Int? = takeIf { it in 1..65535 }
+}

@@ -20,6 +20,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.isTLS
 import io.nekohasekai.sagernet.fmt.v2ray.setTLS
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.template.BuiltInTemplates
 import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
@@ -315,6 +316,7 @@ object RawUpdater : GroupUpdater() {
     private suspend fun commitImportedSnapshot(
         groupId: Long, source: String, nodes: List<AbstractBean>, expectedSnapshotAtMs: Long?,
     ): Int {
+        BuiltInTemplates.formatImported(app, nodes)
         var previous: StoredSubscriptionConfig? = null
         var storedSource = false
         return try {
@@ -353,14 +355,12 @@ object RawUpdater : GroupUpdater() {
                     bean.displayName(), GroupHostMapping.originalAddress(bean) to bean.serverPort, bean.javaClass,
                 )
                 val matches = ImportedConfigProfiles.matches(existing.map { identity(it.requireBean()) }, nodes.map(::identity))
-                val ownedOrders = existing.map { it.userOrder }.sorted()
                 var nextOrder = SagerDatabase.proxyDao.nextOrder(group.id) ?: 1L
                 val newIds = nodes.mapIndexed { index, bean ->
-                    val order = ownedOrders.getOrNull(index) ?: nextOrder++
                     if (group.rewriteHosts) GroupHostMapping.rewrite(bean, hosts, true)
                     val entity = matches[index]?.let(existing::get)
                     if (entity == null) {
-                        SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = group.id, userOrder = order).apply {
+                        SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = group.id, userOrder = nextOrder++).apply {
                             putBean(bean)
                         })
                     } else {
@@ -370,7 +370,6 @@ object RawUpdater : GroupUpdater() {
                         if (old.serverAddress != bean.serverAddress || old.serverPort != bean.serverPort) {
                             GroupDnsManagement.clearEndpointCache(entity)
                         }
-                        entity.userOrder = order
                         entity.putBean(bean)
                         SagerDatabase.proxyDao.updateProxy(entity)
                         entity.id
@@ -534,8 +533,10 @@ object RawUpdater : GroupUpdater() {
         rawSource: Pair<String, String>? = null,
     ): Int {
         val savedManualDns = proxyGroup.manualNodeDns()
+        val templateRules = BuiltInTemplates.rules(app)
         val proxiesMap = LinkedHashMap<String, AbstractBean>()
         for (proxy in initialProxies) {
+            proxy.name?.let { proxy.name = templateRules.name(it) }
             var index = 0
             var name = proxy.displayName()
             while (proxiesMap.containsKey(name)) {
@@ -599,6 +600,7 @@ object RawUpdater : GroupUpdater() {
 
         val toDelete = ArrayList<ProxyEntity>()
         val toReplace = HashMap<String, ProxyEntity>()
+        val unmatched = ArrayList<Pair<String, ProxyEntity>>()
         for (entity in exists) {
             val bean = entity.requireBean()
             val name = if (bean.name.isNullOrBlank() && bean.mappedOriginalAddress != null) {
@@ -606,6 +608,20 @@ object RawUpdater : GroupUpdater() {
             } else entity.displayName()
             if (nameMap.contains(name) && !toReplace.containsKey(name)) {
                 toReplace[name] = entity
+            } else {
+                unmatched.add(name to entity)
+            }
+        }
+        // Reuse legacy rows when the only name change is the newly added flag.
+        for ((name, entity) in unmatched) {
+            val oldBean = entity.requireBean()
+            val formatted = if (oldBean.name.isNullOrBlank()) name else templateRules.name(name)
+            val newBean = nameMap[formatted]
+            if (formatted != name && newBean != null && newBean.javaClass == oldBean.javaClass && formatted !in toReplace &&
+                GroupHostMapping.originalAddress(newBean) == GroupHostMapping.originalAddress(oldBean) &&
+                newBean.serverPort == oldBean.serverPort
+            ) {
+                toReplace[formatted] = entity
             } else {
                 toDelete.add(entity)
             }
@@ -617,7 +633,7 @@ object RawUpdater : GroupUpdater() {
         val updated = mutableMapOf<String, String>()
         val deleted = toDelete.map { it.displayName() }
 
-        var userOrder = 1L
+        var nextOrder = (exists.maxOfOrNull { it.userOrder } ?: 0L) + 1L
         var changed = toDelete.size
         for ((name, bean) in nameMap.entries) {
             if (toReplace.contains(name)) {
@@ -626,12 +642,11 @@ object RawUpdater : GroupUpdater() {
                 bean.customOutboundJson = existsBean.customOutboundJson
                 bean.customConfigJson = existsBean.customConfigJson
                 when {
-                    existsBean != bean -> {
+                    existsBean != bean || existsBean.name != bean.name -> {
                         changed++
                         val endpointChanged =
                             existsBean.serverAddress?.trim() != bean.serverAddress?.trim() ||
                                 existsBean.serverPort != bean.serverPort
-                        entity.userOrder = userOrder
                         entity.putBean(bean)
                         if (endpointChanged) {
                             entity.entryIp = ""
@@ -643,25 +658,19 @@ object RawUpdater : GroupUpdater() {
                         toUpdate.add(entity)
                         updated[entity.displayName()] = name
                     }
-                    entity.userOrder != userOrder -> {
-                        entity.userOrder = userOrder
-                        entity.putBean(bean)
-                        toUpdate.add(entity)
-                    }
                 }
             } else {
                 changed++
                 toAdd.add(
                     ProxyEntity(
                         groupId = proxyGroup.id,
-                        userOrder = userOrder,
+                        userOrder = nextOrder++,
                     ).apply {
                         putBean(bean)
                     }
                 )
                 added.add(name)
             }
-            userOrder++
         }
 
         val previousSource = if (rawSource != null) SubscriptionConfigStore.read(proxyGroup.id) else null

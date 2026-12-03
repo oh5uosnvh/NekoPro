@@ -66,6 +66,7 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.groupAfterRemoval
+import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
@@ -289,7 +290,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
-        tabLayout.centerGroupLabels = true
+        tabLayout.fillShortGroupRow = true
         groupPillMotion = GroupPillMotion(tabLayout)
         fun updateGroupHeader() {
             val capsuleBottom = if (tabLayout.isGone) 0 else tabLayout.bottom
@@ -394,6 +395,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         getCurrentGroupFragment()?.checkOrderMenu()
         LatencyTestMenuPolicy.apply(menu, DataStore.runningTest || pendingLatencyRequest != null)
         updateDisplayMenuItems()
+    }
+
+    internal fun refreshTemplateOrdering() {
+        if (view == null) return
+        childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.refreshTemplateOrdering() }
     }
 
     private fun scrollFromTitle(bottom: Boolean = false) {
@@ -1008,6 +1014,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id)
             }
 
+            R.id.action_order_custom -> {
+                getCurrentGroupFragment()?.setGroupOrder(GroupOrder.CUSTOM)
+            }
+
             R.id.action_edit_subscription_config -> {
                 openSubscriptionConfigFromMainMenu()
             }
@@ -1118,23 +1128,23 @@ class ConfigurationFragment @JvmOverloads constructor(
             return item
         }
 
-        // 操作 / 导出 / 清理之间的虚线（左右各留 16dp，不顶满）
+        // Draw dashes explicitly so they render consistently on hardware canvases.
         fun dashedDivider(): View {
             val view = object : View(context) {
+                private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0x33888888
+                    strokeWidth = dp(1).toFloat()
+                }
+
                 override fun onDraw(canvas: android.graphics.Canvas) {
                     super.onDraw(canvas)
-                    val paint = android.graphics.Paint().apply {
-                        isAntiAlias = true
-                        color = 0x33888888
-                        strokeWidth = dp(1).toFloat()
-                        pathEffect = android.graphics.DashPathEffect(
-                            floatArrayOf(dp(4).toFloat(), dp(3).toFloat()), 0f
-                        )
-                    }
                     val y = height / 2f
-                    canvas.drawLine(
-                        dp(16).toFloat(), y, (width - dp(16)).toFloat(), y, paint
-                    )
+                    val end = width - dp(16)
+                    val dash = dp(4)
+                    val period = (dash + dp(3)).coerceAtLeast(1)
+                    for (x in dp(16) until end step period) {
+                        canvas.drawLine(x.toFloat(), y, minOf(x + dash, end).toFloat(), y, paint)
+                    }
                 }
             }
             view.layoutParams = android.widget.LinearLayout.LayoutParams(
@@ -1177,12 +1187,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         addRow { dashedDivider() }
         addRow {
             menuItem(getString(R.string.action_export_clipboard)) {
-                groupActions.toClipboard(group.id)
+                groupActions.toClipboard(group.id, group.displayName())
             }
         }
         addRow {
             menuItem(getString(R.string.action_export_file)) {
                 groupActions.toFile(group.id, group.displayName())
+            }
+        }
+        addRow {
+            menuItem(getString(R.string.group_export_yaml)) {
+                groupActions.toYaml(group.id, group.displayName())
             }
         }
         addRow { dashedDivider() }
@@ -1478,7 +1493,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private inner class TestDialog(private val testToken: Int) {
+    private inner class TestDialog(private val testToken: Int, val method: LatencyTestMethod) {
         lateinit var cancel: () -> Unit
         lateinit var minimize: () -> Unit
         val dialogStatus = AtomicInteger(0)
@@ -1541,7 +1556,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun showLatencyResult(test: TestDialog, interrupted: Boolean) {
         val counts = test.counts()
-        latencyOverlay?.completed(counts.success, counts.failed, interrupted)
+        latencyOverlay?.completed(counts.success, counts.failed, interrupted, test.method == LatencyTestMethod.URL)
     }
 
     private suspend fun finishLatencyTest(test: TestDialog, handle: ActiveTestHandle, groupId: Long) {
@@ -1586,7 +1601,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val title = getString(R.string.connection_test)
         val notificationTitle = visibleGroup?.takeIf { it.id == request.groupId }
             ?.let { "[${it.displayName()}] $title" } ?: title
-        val test = TestDialog(token)
+        val test = TestDialog(token, request.method)
         activeLatencyDialog = test
         var mainJob: Job? = null
         val handle = ActiveTestHandle(token = token, dialog = null) {
@@ -1976,6 +1991,22 @@ class ConfigurationFragment @JvmOverloads constructor(
             (list as ConfigurationNodeList).setGroupCapsuleBottom(capsuleBottom)
         }
 
+        internal fun refreshTemplateOrdering() {
+            if (::proxyGroup.isInitialized && proxyGroup.order == GroupOrder.CUSTOM) adapter?.reloadProfiles()
+        }
+
+        internal fun setGroupOrder(order: Int) {
+            if (!::proxyGroup.isInitialized || proxyGroup.order == order) return
+            val id = proxyGroup.id
+            runOnDefaultDispatcher {
+                val group = SagerDatabase.groupDao.getById(id) ?: return@runOnDefaultDispatcher
+                if (group.order != order) {
+                    group.order = order
+                    GroupManager.updateGroup(group)
+                }
+            }
+        }
+
         fun checkOrderMenu() {
             if (select) return
 
@@ -1984,6 +2015,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
+            menu.findItem(R.id.action_order_custom)?.isChecked = proxyGroup.order == GroupOrder.CUSTOM
             when (proxyGroup.order) {
                 GroupOrder.BY_NAME -> {
                     byName?.isChecked = true
@@ -1991,6 +2023,13 @@ class ConfigurationFragment @JvmOverloads constructor(
 
                 GroupOrder.BY_DELAY -> {
                     byDelay?.isChecked = true
+                }
+
+                GroupOrder.CUSTOM -> {
+                    // Exclusive submenu checks must all be cleared by turning off the current item.
+                    menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, false)
+                    listOf(origin, byName, byDelay).forEach { it?.isChecked = false }
+                    menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, true)
                 }
 
                 else -> origin?.isChecked = true
@@ -2004,14 +2043,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 layoutSingle?.isChecked = true
             }
 
-            fun updateTo(order: Int) {
-                if (proxyGroup.order == order) return
-                runOnDefaultDispatcher {
-                    proxyGroup.order = order
-                    GroupManager.updateGroup(proxyGroup)
-                }
-            }
-
             fun updateLayout(mode: Int) {
                 if (DataStore.profileLayoutMode == mode) return
                 DataStore.profileLayoutMode = mode
@@ -2023,17 +2054,17 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             origin?.setOnMenuItemClickListener {
                 it.isChecked = true
-                updateTo(GroupOrder.ORIGIN)
+                setGroupOrder(GroupOrder.ORIGIN)
                 true
             }
             byName?.setOnMenuItemClickListener {
                 it.isChecked = true
-                updateTo(GroupOrder.BY_NAME)
+                setGroupOrder(GroupOrder.BY_NAME)
                 true
             }
             byDelay?.setOnMenuItemClickListener {
                 it.isChecked = true
-                updateTo(GroupOrder.BY_DELAY)
+                setGroupOrder(GroupOrder.BY_DELAY)
                 true
             }
             layoutSingle?.setOnMenuItemClickListener {
@@ -2107,7 +2138,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                     override fun getDragDirs(
                         recyclerView: RecyclerView,
                         viewHolder: RecyclerView.ViewHolder,
-                    ) = if (isEnabled && (parentFragment as? ConfigurationFragment)?.searchQueryText.isNullOrBlank())
+                    ) = if (isEnabled && proxyGroup.order != GroupOrder.CUSTOM &&
+                        (parentFragment as? ConfigurationFragment)?.searchQueryText.isNullOrBlank())
                         super.getDragDirs(recyclerView, viewHolder) else 0
 
                     override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
@@ -2293,6 +2325,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 searchLoading?.cancel()
                 val owner = viewLifecycleOwnerLiveData.value ?: return
                 val order = proxyGroup.order
+                val templateContext = requireContext().applicationContext
                 searchLoading = owner.lifecycleScope.launch(Dispatchers.IO + CoroutineExceptionHandler { _, error -> Logs.w(error) }) {
                     val dao = SagerDatabase.proxyDao
                     val ids = when {
@@ -2310,14 +2343,31 @@ class ConfigurationFragment @JvmOverloads constructor(
                         } else entity.displayName().lowercase().contains(lower) ||
                             entity.displayType().lowercase().contains(lower) ||
                             entity.displayAddress().lowercase().contains(lower)
-                    val ordered = if (lower.isBlank() && order != GroupOrder.BY_NAME) liveIds else {
+                    val customKey = if (order == GroupOrder.CUSTOM) {
+                        try {
+                            BuiltInTemplates.ordering(templateContext)
+                        } catch (e: BuiltInTemplates.TemplateException) {
+                            onMainDispatcher {
+                                if (view?.isShown == true && searchGeneration.accepts(request)) {
+                                    (parentFragment as? ConfigurationFragment)?.snackbar(e.localizedMessage(templateContext))?.show()
+                                }
+                            }
+                            null
+                        }
+                    } else null
+                    val ordered = if (lower.isBlank() && order != GroupOrder.BY_NAME && customKey == null) liveIds else {
                         val labels = ArrayList<Pair<Long, String>>()
+                        val customLabels = ArrayList<Pair<Long, BuiltInTemplates.SortKey>>()
                         for (page in liveIds.chunked(128)) {
                             ensureActive()
                             val rows = dao.getEntities(page).associateBy { it.id }
                             for (id in page) {
                                 val row = rows[id] ?: continue
                                 if (lower.isNotBlank() && !matches(row)) continue
+                                if (customKey != null) {
+                                    customLabels.add(id to customKey(row.displayName(), row.displayType()))
+                                    continue
+                                }
                                 val key = when (order) {
                                     GroupOrder.BY_NAME -> row.displayName()
                                     GroupOrder.BY_DELAY -> if (query.isGlobal) (if (row.status == 1) row.ping else Int.MAX_VALUE)
@@ -2330,7 +2380,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (order == GroupOrder.BY_NAME || (order == GroupOrder.BY_DELAY && query.isGlobal)) {
                             labels.sortBy { it.second }
                         }
-                        labels.map { it.first }
+                        if (customKey == null) labels.map { it.first }
+                        else BuiltInTemplates.orderedIds(customLabels)
                     }
                     var start = 0
                     for (stage in GroupCardLoading.plan(ordered.size, staged)) {
@@ -2428,6 +2479,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val index = configurationIdList.indexOf(profile.id)
                     if (index < 0) return@post
                     val oldProfile = configurationList[profile.id]
+                    if (proxyGroup.order == GroupOrder.CUSTOM &&
+                        (oldProfile == null || oldProfile.displayName() != profile.displayName() ||
+                            oldProfile.displayType() != profile.displayType())) {
+                        reloadProfiles()
+                        return@post
+                    }
                     // WHY: Preserve live rx/tx counters directly on the new entity before binding
                     // instead of scheduling a second TrafficData callback that could re-bind a
                     // recycled or not-yet-swapped holder.entity with stale fields.

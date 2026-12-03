@@ -59,7 +59,8 @@ internal class LatencyTestOverlay(
     }
 
     fun running(done: Int, total: Int, failed: Int) = strip.updateRunning(done, total, failed)
-    fun completed(available: Int, failed: Int, interrupted: Boolean) = strip.showResult(available, failed, interrupted)
+    fun completed(available: Int, failed: Int, interrupted: Boolean, shrinkOnExit: Boolean = false) =
+        strip.showResult(available, failed, interrupted, shrinkOnExit)
     fun empty(message: CharSequence) = strip.showEmpty(message)
 
     fun release() {

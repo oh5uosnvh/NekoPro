@@ -82,7 +82,7 @@ class NativeConfigurationBehaviorTest {
             "action_connection_tcp_ping", "action_connection_url_test",
             "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
             "action_always_show_address", "action_group_private_dns",
-            "action_order",
+            "action_order", "action_order_custom",
         ), children("action_misc"))
         assertEquals("true", items.getValue("action_always_show_address").getAttribute("android:checkable"))
         assertFalse(items.containsKey("action_route_mode"))
@@ -137,10 +137,16 @@ class NativeConfigurationBehaviorTest {
         assertTrue(execute >= 0 && closeMenu.indexOf("popup.dismiss()", execute) > execute)
         assertFalse(closeMenu.contains("dismissAnimated"))
         val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
-            "R.string.action_export_clipboard", "R.string.action_export_file",
+            "addRow { dashedDivider() }", "R.string.action_export_clipboard", "R.string.action_export_file",
+            "R.string.group_export_yaml", "addRow { dashedDivider() }",
             "R.string.configuration_clear_group", "R.string.configuration_delete_group")
         val section = source.substringAfter("private fun showTabGroupMenu").substringBefore("private var pendingLatencyRequest")
-        val positions = actions.map { section.indexOf(it) }
-        assertTrue(positions.all { it >= 0 }); assertEquals(positions.sorted(), positions)
+        var offset = 0
+        for (action in actions) {
+            val position = section.indexOf(action, offset)
+            assertTrue("Missing or out of order: $action", position >= offset)
+            offset = position + action.length
+        }
+        assertEquals(2, Regex("""addRow \{ dashedDivider\(\) }""").findAll(section).count())
     }
 }

@@ -386,7 +386,7 @@ class MainActivity : ThemedActivity(),
     private suspend fun finishImportProfile(profile: AbstractBean) {
         val targetId = DataStore.selectedGroupForImport()
 
-        ProfileManager.createProfile(targetId, profile)
+        ProfileManager.importProfile(targetId, profile)
 
         onMainDispatcher {
             displayFragmentWithId(R.id.nav_configuration)
@@ -495,6 +495,12 @@ class MainActivity : ThemedActivity(),
             ?: supportFragmentManager.findFragmentById(R.id.fragment_holder)) as? ConfigurationFragment
     }
 
+    internal fun refreshTemplateOrdering() {
+        retainedConfigurationFragment()?.refreshTemplateOrdering()
+    }
+
+    internal fun activePageAppBar(): View? = activeToolbarFragment()?.view?.findViewById(R.id.appbar)
+
     internal fun openConfigurationGroup(groupId: Long) {
         navigatingBack = true
         try { openConfigurationAt(groupId) }
@@ -525,6 +531,7 @@ class MainActivity : ThemedActivity(),
             is ToolsFragment -> R.id.nav_tools
             is LogcatFragment -> R.id.nav_logcat
             is AboutFragment -> R.id.nav_about
+            is BuiltInTemplatesFragment -> R.id.nav_builtin_templates
             else -> currentNavigationId
         }
         refreshNavMenu()
@@ -587,6 +594,7 @@ class MainActivity : ThemedActivity(),
             R.id.nav_tools -> displayFragment(ToolsFragment())
             R.id.nav_logcat -> displayFragment(LogcatFragment())
             R.id.nav_about -> displayFragment(AboutFragment())
+            R.id.nav_builtin_templates -> displayFragment(BuiltInTemplatesFragment())
 
             else -> return false
         }

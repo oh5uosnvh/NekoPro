@@ -69,7 +69,8 @@
                 android:contentDescription="@string/jump_to_group"
                 android:focusable="true"
                 android:padding="12dp"
-                app:srcCompat="@drawable/ic_topbar_jump" />
+                app:srcCompat="@drawable/ic_topbar_jump"
+                app:tint="@color/surge_text_primary" />
 
             <!-- 拖动排序：官方机制，长按卡片触发（ItemTouchHelper 默认实现） -->
             <androidx.appcompat.widget.AppCompatImageView
