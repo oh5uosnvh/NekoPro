@@ -197,6 +197,8 @@ object GroupOrder {
     const val BY_NAME = 1
     const val BY_DELAY = 2
     const val CUSTOM = 3
+    // A user drag overrides template order until Custom order is selected again.
+    const val CUSTOM_MANUAL = 4
 }
 
 object Action {

@@ -80,6 +80,16 @@ class BuiltInTemplatesTest {
         assertEquals(listOf(1L, 0L), BuiltInTemplates.orderedIds(keys))
     }
 
+    @Test fun bundledRegionListSetsTheDefaultSortOrder() {
+        val order = TemplateText.parse(Kind.ORDER, asset(Kind.ORDER)) as TemplateOrder
+        assertEquals(listOf("香港", "新加坡", "日本", "台湾", "韩国", "美国"), order.regions.take(6))
+        assertEquals("未知", order.regions.last())
+        val key = rules()::key
+        val labels = listOf("US 1", "剩余流量：100 GB", "JP 1", "SG 1", "HK 1")
+        val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
+        assertEquals(listOf(4L, 1L, 3L, 2L, 0L), BuiltInTemplates.orderedIds(keys))
+    }
+
     @Test fun lightweightKeysSortLargeGroups() {
         val key = rules()::key
         val keys = (10_001L downTo 1L).map { it to key("HK edge $it", "SOCKS5") }.toMutableList()

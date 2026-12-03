@@ -66,7 +66,7 @@
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:maxLines="1"
-            android:text="@string/group_dns_manager_detect"
+            android:text="@string/group_dns_manager_title"
             android:textAllCaps="false"
             android:textColor="?colorPrimary"
             android:textSize="12sp"
@@ -84,13 +84,21 @@
         android:visibility="gone"
         app:indicatorColor="?colorPrimary" />
 
-    <io.github.rosemoe.sora.widget.CodeEditor
-        android:id="@+id/editor"
+    <io.nekohasekai.sagernet.ui.ConfigEditorPane
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:importantForAutofill="no"
-        android:saveEnabled="false" />
+        android:orientation="horizontal">
+
+        <io.github.rosemoe.sora.widget.CodeEditor
+            android:id="@+id/editor"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:importantForAutofill="no"
+            android:saveEnabled="false" />
+
+    </io.nekohasekai.sagernet.ui.ConfigEditorPane>
 
     <View
         android:layout_width="match_parent"
@@ -119,7 +127,7 @@
             android:contentDescription="@string/subscription_config_insert_indent"
             android:padding="9dp"
             android:src="@drawable/baseline_keyboard_tab_24"
-            app:tint="@color/surge_text_primary" />
+            app:tint="@color/large_editor_action_text" />
 
         <moe.matsuri.nb4a.ui.ExtendedKeyboard
             android:id="@+id/extended_keyboard"

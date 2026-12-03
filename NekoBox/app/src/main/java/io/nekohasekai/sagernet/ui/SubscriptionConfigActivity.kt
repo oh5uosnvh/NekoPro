@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.ui
 
-import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -44,9 +43,11 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutSubscriptionConfigBinding
 import io.nekohasekai.sagernet.group.RawUpdater
+import io.nekohasekai.sagernet.group.RecoveredGroupConfig
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
@@ -74,15 +75,8 @@ import moe.matsuri.nb4a.utils.Util
 import java.util.regex.PatternSyntaxException
 
 /**
- * FlClash-inspired viewer and editor for a subscription group's locally persisted raw
- * configuration file (`YAML` / `JSON` / `Surge .conf` / `URI list`).
- *
- * Allows users to:
- * 1. View or edit the downloaded subscription configuration file directly on device.
- * 2. Jump straight to the `dns:` section or preview only the `dns:` snippet.
- * 3. Extract and adopt Private DoH / DNS endpoints into the group's Private DNS setting.
- * 4. Re-fetch the raw configuration with selectable Clash/FlClash User-Agents, or save
- *    edits and re-parse the group's proxy nodes atomically.
+ * Edits a group's saved source or a draft recovered from its locally stored nodes.
+ * Subscription updates are handled outside this editor.
  */
 class SubscriptionConfigActivity : ThemedActivity() {
 
@@ -91,6 +85,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var groupId: Long = 0L
     private var focusDnsOnLoad: Boolean = false
     private var snapshotAtMs = 0L
+    private var recoveredSubscriptionRevision: Long? = null
     private var hasUnsavedEdits = false
     private var documentVersion = 0L
     private var searchJob: Job? = null
@@ -100,7 +95,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var presentedMatch: Int? = null
     private var pendingReplacement = false
     private var isBusy: Boolean = false
-    private var canFetch = false
+    private var canSaveGroup = true
     private var ready = false
     private var basicGroup = false
     private var wordWrap = false
@@ -277,7 +272,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun insert(value: String) {
-        if (isBusy || !ready) return
+        if (isBusy || !ready || !canSaveGroup) return
         binding.editor.commitText(value)
     }
 
@@ -432,6 +427,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val cachedText = cachedSearchText?.takeIf { it.first == version }?.second
         val cachedResults = searchResults
         val isReplacement = action == SearchAction.REPLACE || action == SearchAction.REPLACE_ALL
+        if (isReplacement && !canSaveGroup) return
         val replacement = if (isReplacement) replacementInput.text.toString() else ""
         cancelSearch()
         val request = searchRequest
@@ -540,10 +536,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun updateActions() {
-        binding.editor.setEditable(ready && !isBusy)
+        binding.editor.setEditable(ready && !isBusy && canSaveGroup)
         binding.configLoadingProgress.isVisible = isBusy
         val editable = ready && !isBusy
-        binding.actionTab.isEnabled = editable
+        binding.actionTab.isEnabled = editable && canSaveGroup
         binding.btnExtractDns.isEnabled = editable
         if (!editable) {
             cancelSearch()
@@ -612,46 +608,74 @@ class SubscriptionConfigActivity : ThemedActivity() {
             binding.subscriptionConfigDate.text = Util.timeStamp2Text(stored.updatedAtMs)
             val uaLabel = stored.userAgent.ifBlank { "auto" }
             getString(R.string.subscription_config_cache_line, formattedSize, uaLabel)
-        } else if (canFetch) {
-            getString(R.string.subscription_config_meta_uncached)
         } else getString(R.string.subscription_config_source_missing)
+    }
+
+    private data class LocalGroupDocument(
+        val group: ProxyGroup,
+        val snapshot: StoredSubscriptionConfig?,
+        val recoveredContent: String? = null,
+        val canSave: Boolean = true,
+        val recoveredSubscriptionRevision: Long? = null,
+    )
+
+    private suspend fun readLocalGroupDocument(): LocalGroupDocument? {
+        val (group, stored) = RawUpdater.loadEditableGroupConfig(groupId)
+        if (group == null || (group.type != GroupType.BASIC && group.type != GroupType.SUBSCRIPTION)) return null
+        if (stored != null && !GroupConfigSource.isDnsFragment(stored.content)) return LocalGroupDocument(group, stored)
+        // Keep the existing Basic recovery/ownership contract. Subscription saves replace all rows.
+        val hasSourceFiles = SubscriptionConfigStore.hasSourceFiles(groupId)
+        if (group.type == GroupType.BASIC && !hasSourceFiles) return LocalGroupDocument(group, null, canSave = false)
+        val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
+        val recovered = RecoveredGroupConfig.from(profiles)
+        // Never overwrite an unreadable or fragment-only legacy cache using a fallback draft.
+        val canSave = !hasSourceFiles && group.subscription != null && (profiles.isEmpty() || recovered?.let {
+            it.profileIds.size == profiles.size && profiles.none { profile -> profile.configBean != null }
+        } == true)
+        return LocalGroupDocument(
+            group, null, recovered?.content, canSave,
+            recoveredSubscriptionRevision = if (canSave) RecoveredGroupConfig.revision(group, profiles) else null,
+        )
     }
 
     private fun loadInitialSubscriptionConfig() {
         lifecycleScope.launch {
-            val (group, cached) = withContext(Dispatchers.IO) { RawUpdater.loadEditableGroupConfig(groupId) }
-            if (group == null || group.type !in setOf(GroupType.BASIC, GroupType.SUBSCRIPTION)) {
-                finish()
-                return@launch
-            }
-            basicGroup = group.type == GroupType.BASIC
-            canFetch = !group.subscription?.link.isNullOrBlank()
-            snapshotAtMs = cached?.updatedAtMs ?: 0L
-            updateMetaBanner(cached?.takeIf { it.updatedAtMs >= 0L })
-            if (snapshotAtMs < 0L) binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
-            if (cached != null) {
-                ready = true
-                setOriginalText(cached.content)
-                if (focusDnsOnLoad) {
-                    binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
+            try {
+                val local = withContext(Dispatchers.IO) { readLocalGroupDocument() }
+                if (isFinishing || isDestroyed) return@launch
+                if (local == null) {
+                    finish()
+                    return@launch
                 }
-            } else if (canFetch) {
-                // Automatically download the raw configuration on first open if not yet cached on disk.
-                fetchRemoteSubscriptionConfig(preferredUserAgents = null)
+                basicGroup = local.group.type == GroupType.BASIC
+                canSaveGroup = local.canSave
+                snapshotAtMs = local.snapshot?.updatedAtMs ?: 0L
+                recoveredSubscriptionRevision = local.recoveredSubscriptionRevision
+                updateMetaBanner(local.snapshot?.takeIf { it.updatedAtMs >= 0L })
+                if (snapshotAtMs < 0L || local.recoveredContent != null) {
+                    binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
+                }
+                setOriginalText(local.snapshot?.content ?: local.recoveredContent.orEmpty())
+                if (isFinishing || isDestroyed) return@launch
+                ready = true
+                updateActions()
+                if (focusDnsOnLoad) binding.editor.post { jumpToDnsSection() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (!isFinishing && !isDestroyed) updateMetaBanner(null)
             }
-            updateActions()
         }
     }
 
-    private fun jumpToDnsSection(showToastWhenMissing: Boolean) {
+    private fun jumpToDnsSection() {
+        if (isFinishing || isDestroyed) return
         val document = binding.editor.text
         val version = documentVersion
         lifecycleScope.launch {
             val offset = withContext(Dispatchers.Default) { SubscriptionConfigStore.findDnsSectionOffset(document.toString()) }
-            if (documentVersion != version) return@launch
+            if (isFinishing || isDestroyed || documentVersion != version) return@launch
             if (offset >= 0) selectOffsets(offset.coerceAtMost(document.length))
-            else if (showToastWhenMissing) Toast.makeText(this@SubscriptionConfigActivity,
-                R.string.subscription_config_dns_not_found, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -668,89 +692,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
-    private fun fetchRemoteSubscriptionConfig(preferredUserAgents: List<String>?) {
-        if (isBusy || !canFetch) return
-        isBusy = true
-        updateActions()
-        lifecycleScope.launch {
-            val forceProxy = DataStore.serviceState.connected
-            try {
-                val document = withContext(Dispatchers.IO) {
-                    val subscription = checkNotNull(SagerDatabase.groupDao.getById(groupId)?.subscription)
-                    val body = RawUpdater.fetchSubscriptionConfigText(
-                        link = subscription.link.orEmpty(),
-                        userAgents = preferredUserAgents ?: RawUpdater.DNS_CANDIDATE_USER_AGENTS,
-                        forceProxy = forceProxy,
-                        customUserAgent = subscription.customUserAgent.takeIf { preferredUserAgents == null },
-                    ).first
-                    Content(body, true)
-                }
-                if (!isFinishing && !isDestroyed) {
-                    ready = true
-                    binding.subscriptionConfigMeta.setText(R.string.subscription_config_remote_draft)
-                    binding.subscriptionConfigDate.isVisible = false
-                    replaceDocument(document)
-                    if (focusDnsOnLoad) {
-                        binding.editor.post { jumpToDnsSection(showToastWhenMissing = false) }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this@SubscriptionConfigActivity, R.string.group_dns_candidates_failed, Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                isBusy = false
-                if (!isFinishing && !isDestroyed) {
-                    updateActions()
-                }
-            }
-        }
-    }
-
-    private fun confirmFetchRemoteSubscriptionConfig(preferredUserAgents: List<String>?) {
-        if (isBusy) return
-        lifecycleScope.launch {
-            val hasLocalEdit = hasUnsavedEdits || withContext(Dispatchers.IO) {
-                SubscriptionConfigStore.isLocalEdit(groupId)
-            }
-            if (!hasLocalEdit) {
-                fetchRemoteSubscriptionConfig(preferredUserAgents)
-                return@launch
-            }
-            if (isFinishing || isDestroyed) return@launch
-            MaterialAlertDialogBuilder(this@SubscriptionConfigActivity)
-                .setTitle(R.string.subscription_config_overwrite_title)
-                .setMessage(R.string.subscription_config_overwrite_message)
-                .setPositiveButton(android.R.string.ok) { _, _ ->
-                    fetchRemoteSubscriptionConfig(preferredUserAgents)
-                }
-                .setNegativeButton(android.R.string.cancel, null)
-                .show()
-        }
-    }
-
-    private fun showUserAgentPickerForFetch() {
-        val labels = arrayOf(
-            getString(R.string.group_dns_client_flclash),
-            getString(R.string.group_dns_client_verge),
-            getString(R.string.group_dns_client_meta),
-            getString(R.string.group_dns_client_nekopro),
-        )
-        val agents = RawUpdater.DNS_CANDIDATE_USER_AGENTS
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.group_dns_candidates_pick_client)
-            .setItems(labels) { _, which ->
-                val chosen = listOfNotNull(agents.getOrNull(which))
-                confirmFetchRemoteSubscriptionConfig(preferredUserAgents = chosen)
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .showWithDialogBackdrop()
-    }
-
     fun saveAndApplyEditedConfig() {
-        if (isBusy || !ready || !hasUnsavedEdits) return
+        if (isBusy || !ready || !hasUnsavedEdits || !canSaveGroup) return
         jsonProfileId?.let {
             returnJsonProfileDraft(it)
             return
@@ -768,6 +711,12 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
                         ?: error("Subscription group no longer exists")
+                    check(group.type == if (basicGroup) GroupType.BASIC else GroupType.SUBSCRIPTION)
+                    recoveredSubscriptionRevision?.let { expected ->
+                        check(RecoveredGroupConfig.revision(group, SagerDatabase.proxyDao.getByGroup(groupId)) == expected) {
+                            "The group profiles changed while this draft was open"
+                        }
+                    }
                     RawUpdater.applyEditedSubscriptionConfig(group, editedText, expectedSnapshotAtMs = snapshotAtMs)
                 }
                 hasUnsavedEdits = false
@@ -806,7 +755,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        menu.findItem(R.id.action_fetch_remote_config)?.apply { isVisible = canFetch; isEnabled = !isBusy }
         val foreground = getColour(R.color.surge_text_primary)
         fun tintHistoryIcon(item: MenuItem) {
             val color = if (item.isEnabled) foreground else androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 130)
@@ -821,7 +769,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_apply)?.apply {
-            isEnabled = ready && !isBusy && hasUnsavedEdits
+            isEnabled = ready && !isBusy && hasUnsavedEdits && canSaveGroup
             if (jsonProfileId != null) setTitle(R.string.apply)
             else if (basicGroup) setTitle(R.string.save)
         }
@@ -857,10 +805,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 binding.editor.setWordwrap(wordWrap)
                 return true
             }
-            R.id.action_fetch_remote_config -> {
-                showUserAgentPickerForFetch()
-                return true
-            }
             R.id.action_editor_undo -> {
                 replay(undo = true)
                 return true
@@ -889,7 +833,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (!::binding.isInitialized) return super.onBackPressed()
-        if (isBusy) return
+        if (isBusy) {
+            finish()
+            return
+        }
         if (binding.searchPanel.isVisible) {
             showSearchPanel(false)
         } else if (hasUnsavedEdits) {

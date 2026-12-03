@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="large_editor_clear_draft">Clear draft</string>
-    <string name="built_in_templates_reset">Reset to defaults</string>
+    <string name="built_in_templates_actions">Template actions</string>
+    <string name="built_in_templates_reset">Reset</string>
     <item name="large_editor_input" type="id" />
     <item name="large_editor_candidate_list" type="id" />
     <color name="large_editor_action_text">#FF000000</color>

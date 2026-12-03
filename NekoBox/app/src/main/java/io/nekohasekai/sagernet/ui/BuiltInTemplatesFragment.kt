@@ -4,7 +4,6 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -18,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -55,22 +55,20 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                     id = R.id.toolbar
                     visibility = View.GONE
                 })
-                addView(LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL
+                addView(FrameLayout(context).apply {
                     setPaddingRelative(inset, context.editorDp(12), inset, context.editorDp(12))
+                    val titleInset = context.editorDp(48) + inset
+                    addView(context.editorTitle(R.string.built_in_templates_title),
+                        FrameLayout.LayoutParams(-1, context.editorDp(48), Gravity.CENTER).apply {
+                            marginStart = titleInset
+                            marginEnd = titleInset
+                        })
                     addView(context.editorIcon(R.drawable.ic_topbar_drawer, R.string.topbar_drawer_desc, capsule = true).apply {
                         id = R.id.compact_navigation_anchor
                         setOnClickListener { anchor ->
                             (activity as? MainActivity)?.showNavigationPopup(anchor)
                         }
-                    }, LinearLayout.LayoutParams(context.editorDp(48), context.editorDp(48)))
-                    addView(AppCompatTextView(context).apply {
-                        setText(R.string.built_in_templates_title)
-                        setTextColor(context.editorColor(R.color.surge_text_primary))
-                        textSize = 22f
-                        setTypeface(typeface, Typeface.BOLD)
-                        ViewCompat.setAccessibilityHeading(this, true)
-                    }, LinearLayout.LayoutParams(-1, -2).apply { marginStart = inset })
+                    }, FrameLayout.LayoutParams(context.editorDp(48), context.editorDp(48), Gravity.START))
                 }, AppBarLayout.LayoutParams(-1, -2))
             }, LinearLayout.LayoutParams(-1, -2))
             addView(NestedScrollView(context).apply {
@@ -114,7 +112,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(AppCompatImageView(context).apply {
                     setImageResource(R.drawable.ic_built_in_template_chevron)
-                    setColorFilter(context.editorColor(R.color.surge_text_secondary))
+                    setColorFilter(context.editorColor(R.color.large_editor_action_text))
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }, LinearLayout.LayoutParams(context.editorDp(24), context.editorDp(24)).apply { marginStart = inset })
                 setOnClickListener {
@@ -158,27 +156,25 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 requireActivity() as AppCompatActivity,
                 kind.titleRes,
                 requireParentFragment().view?.findViewById(R.id.appbar),
-                R.drawable.ic_built_in_template_upload,
-                R.string.built_in_templates_upload,
-                withReset = true,
+                R.drawable.ic_action_settings,
+                R.string.built_in_templates_actions,
             ).apply {
                 draft.text?.let { replaceDraft(it, draft.cursor) }
                 input.doAfterTextChanged { draft.text = it.toString() }
                 trash.setOnClickListener { this@EditorDialog.replaceDraft("") }
-                reset?.setOnClickListener {
-                    val app = context.applicationContext
-                    endEditing()
-                    edit(R.string.built_in_templates_read_failed, {
-                        app.assets.open("built-in-templates/${kind.fileName}").use(::readTemplateText)
-                    }, onSuccess = this@EditorDialog::replaceDraft)
-                }
-                secondary?.setOnClickListener {
-                    endEditing()
-                    try {
-                        // Config and script MIME types vary across document providers.
-                        openDocument.launch(arrayOf("*/*"))
-                    } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(context, R.string.built_in_templates_upload_failed, Toast.LENGTH_SHORT).show()
+                secondary?.setOnClickListener { gear ->
+                    PopupMenu(gear.context, gear, Gravity.END).apply {
+                        menu.add(0, R.string.built_in_templates_reset, 0, R.string.built_in_templates_reset)
+                        menu.add(0, R.string.built_in_templates_upload, 1, R.string.built_in_templates_upload)
+                        setOnMenuItemClickListener { item ->
+                            when (item.itemId) {
+                                R.string.built_in_templates_reset -> resetDraft()
+                                R.string.built_in_templates_upload -> chooseDocument()
+                                else -> return@setOnMenuItemClickListener false
+                            }
+                            true
+                        }
+                        show()
                     }
                 }
                 save.setOnClickListener {
@@ -190,6 +186,24 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                     }
                 }
                 renderBusy(draft.text == null)
+            }
+        }
+
+        private fun resetDraft() {
+            val app = requireContext().applicationContext
+            sheet?.endEditing()
+            edit(R.string.built_in_templates_read_failed, {
+                app.assets.open("built-in-templates/${kind.fileName}").use(::readTemplateText)
+            }, onSuccess = ::replaceDraft)
+        }
+
+        private fun chooseDocument() {
+            sheet?.endEditing()
+            try {
+                // Config and script MIME types vary across document providers.
+                openDocument.launch(arrayOf("*/*"))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(requireContext(), R.string.built_in_templates_upload_failed, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -254,7 +268,6 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
             setDismissEnabled(!busy)
             input.isEnabled = !busy
             trash.isEnabled = !busy
-            reset?.isEnabled = !busy
             secondary?.isEnabled = !busy
             save.isEnabled = !busy
         }

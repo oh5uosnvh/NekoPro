@@ -5,10 +5,11 @@
     <string name="group_custom_direct_dns">自定义直连 DNS</string>
     <string name="group_direct_dns_invalid">请输入有效的直连 DNS 地址</string>
     <string name="group_settings_updating">请等待订阅更新完成</string>
-    <string name="group_dns_manager_title">DoH 与 Hosts 管理</string>
+    <string name="group_dns_manager_title">DoH 与 Hosts</string>
     <string name="group_dns_manager_current">当前分组·%1$s</string>
     <string name="group_dns_manager_pick">选择分组</string>
-    <string name="group_dns_manager_no_groups">没有包含 DoH 或 Hosts 的分组。</string>
+    <string name="group_dns_manager_searching_groups">正在检查本地 YAML 配置…</string>
+    <string name="group_dns_manager_no_groups">本地没有包含匹配的 DoH 或 Hosts 设置的 YAML 分组。</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">启用分组 DoH</string>

@@ -183,6 +183,12 @@ data class ProxyGroup(
         @Query("SELECT MAX(userOrder) + 1 FROM proxy_groups")
         fun nextOrder(): Long?
 
+        @Query("UPDATE proxy_groups SET `order` = :order WHERE id = :id")
+        fun updateOrder(id: Long, order: Int)
+
+        @Query("SELECT `order` FROM proxy_groups WHERE id = :id")
+        fun getOrder(id: Long): Int?
+
         @Query("SELECT * FROM proxy_groups WHERE id = :groupId")
         fun getById(groupId: Long): ProxyGroup?
 

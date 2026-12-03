@@ -96,6 +96,25 @@ open_overflow() {
   tap_view content-desc 'More options'
 }
 
+tap_card_view() {
+  local position x y
+  position=$(ui_dump | python3 .github/scripts/locate-card-action.py "$1" "$2") || return 1
+  read -r x y <<< "$position"
+  "${adb_cmd[@]}" shell input tap "$x" "$y"
+}
+
+assert_node_share_menu() {
+  wait_for_view text 'Export QR code' >/dev/null
+  wait_for_view text 'Export to Clipboard' >/dev/null
+  wait_for_view text 'Export to file' >/dev/null
+  ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+texts = {n.get("text", "") for n in ET.parse(sys.stdin).iter("node")}
+assert {"Export QR code", "Export to Clipboard", "Export to file"} <= texts
+assert not {"SN Link", "Standard", "Configuration"} & texts
+'
+}
+
 wait_for_view resource-id "$pkg:id/title_bar_title" >/dev/null
 read -r x y <<< "$(wait_for_view content-desc 'Navigation menu')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
@@ -118,6 +137,11 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
 wait_for_view text '42ms' >/dev/null
 ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_status single >/dev/null
 printf 'Single-column cards retain the cached latency and traffic without topology controls.\n'
+
+tap_card_view "$marker" share
+assert_node_share_menu
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
 
 wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
 read -r x y <<< "$(ui_dump | python3 .github/scripts/locate-card-action.py Legacy-XHTTP-Smoke edit)"
@@ -149,7 +173,7 @@ for parent in 'TCPing' 'URL Test'; do
   wait_for_view text "$marker" >/dev/null
 done
 open_overflow
-wait_for_view text 'DoH and hosts' >/dev/null
+wait_for_view text 'DoH and Hosts' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 texts = {n.get("text", "") for n in ET.fromstring(sys.stdin.read()).iter("node")}
@@ -202,13 +226,26 @@ ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_status
 ui_dump | python3 .github/scripts/locate-card-action.py 'Legacy-XHTTP-Smoke' profile_type >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/dual-column.png"
 printf 'Dual-column cards retain protocol and cached latency labels without topology controls.\n'
+tap_card_view "$marker" double_column_menu
+tap_view text 'Share'
+assert_node_share_menu
+tap_view content-desc 'Share'
+wait_for_view text 'Edit' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text "$marker" >/dev/null
+printf 'Both card layouts present the same three direct node-link export actions.\n'
 "${adb_cmd[@]}" logcat -c
 open_overflow
-position=$(wait_for_view text 'DoH and hosts')
+position=$(wait_for_view text 'DoH and Hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Choose a group' >/dev/null
-wait_for_view text 'No groups have DoH or Hosts settings.' >/dev/null
+wait_for_view text 'No local YAML groups have matching DoH or Hosts settings.' >/dev/null
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+nodes = list(ET.parse(sys.stdin).iter("node"))
+assert not any(n.get("class") == "android.widget.EditText" for n in nodes), "The group picker must not contain an editor"
+'
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-empty.png"
 "${adb_cmd[@]}" shell input keyevent 4
 wait_for_view text "$marker" >/dev/null
@@ -216,10 +253,10 @@ python3 .github/scripts/seed-dns-smoke.py
 "${adb_cmd[@]}" shell am start -W -n "$activity"
 wait_for_view text "$marker" >/dev/null
 open_overflow
-position=$(wait_for_view text 'DoH and hosts')
+position=$(wait_for_view text 'DoH and Hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
-wait_for_view text 'DoH and Hosts Manager' >/dev/null
+wait_for_view text 'DoH and Hosts' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 fields = [n.get("text", "") for n in ET.parse(sys.stdin).iter("node") if n.get("class") == "android.widget.EditText"]
@@ -239,12 +276,16 @@ read -r x y <<< "$position"
 wait_for_view text 'Hosts candidates' >/dev/null
 wait_for_view text 'Use selection' >/dev/null
 ui_dump | python3 -c '
-import sys, xml.etree.ElementTree as ET
+import re, sys, xml.etree.ElementTree as ET
+nodes = list(ET.parse(sys.stdin).iter("node"))
 assert any("fixture.example" in n.get("text", "") and n.get("checked") == "true"
-           for n in ET.parse(sys.stdin).iter("node")), "Imported Hosts mapping was not preselected"
+           for n in nodes), "Imported Hosts mapping was not preselected"
+assert not any(n.get("class") == "android.widget.EditText" for n in nodes), "Detect should show a choice dialog"
+title = next(n for n in nodes if n.get("text") == "Hosts candidates")
+assert len(re.findall(r"\d+", title.get("bounds", ""))) == 4
 '
-"${adb_cmd[@]}" shell input keyevent 4
-wait_for_view text 'DoH and Hosts Manager' >/dev/null
+tap_view resource-id android:id/button2
+wait_for_view text 'DoH and Hosts' >/dev/null
 "${adb_cmd[@]}" shell dumpsys window windows > "$RUNNER_TEMP/native-ui-evidence/hosts-window.txt"
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-management.png"
 ui_dump > "$RUNNER_TEMP/native-ui-evidence/hosts-management.xml"

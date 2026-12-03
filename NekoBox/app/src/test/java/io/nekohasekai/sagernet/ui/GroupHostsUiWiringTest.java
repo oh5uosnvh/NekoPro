@@ -25,14 +25,17 @@ public class GroupHostsUiWiringTest {
     @Test public void unifiedManagerKeepsBothTabsAndActionsWired() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected)"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.candidates("));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected.target)"));
+        assertTrue(helper.contains("hasMatchingCachedYaml(group)"));
+        assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
+        assertTrue(helper.contains("candidates.chunked(2)"));
+        assertTrue(helper.contains("val dialog = MaterialAlertDialogBuilder(activity)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
         assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
         assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
         assertFalse(helper.contains("reloadService()"));
-        assertTrue(helper.contains("setOnDismissListener { detectionJob?.cancel() }"));
+        assertTrue(helper.contains("detectionJob?.cancel()"));
         assertTrue(helper.contains("draftSource: String? = null"));
         assertTrue(helper.contains("draftSource ?: SubscriptionConfigStore.read(group.id)?.content"));
         assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
@@ -42,7 +45,8 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("detect.setOnClickListener { detectCandidates() }"));
         assertTrue(helper.contains("val save = dialog.save"));
         assertTrue(helper.contains("draft.hasChanges"));
-        assertTrue(source("src/main/res/values/group_dns_manager.xml").contains("DoH and Hosts Manager"));
+        assertTrue(source("src/main/res/values/group_dns_manager.xml").contains(">DoH and Hosts</string>"));
+        assertTrue(source("src/main/res/values-zh-rCN/group_dns_manager.xml").contains(">DoH 与 Hosts</string>"));
     }
 
     @Test public void editorAndCandidateRowsAreMultilineAndNotEllipsized() throws Exception {
@@ -67,7 +71,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(screen.contains("return LargeEditorSheet("));
         assertFalse(screen.contains("input.hint"));
         assertTrue(shell.contains("R.color.vpn_bar_panel"));
-        assertTrue(shell.contains("R.color.vpn_bar_text"));
+        assertTrue(shell.contains("R.color.large_editor_action_text"));
     }
     @Test public void editorUsesUnifiedManagerAndNodeSelectionUsesOnlyOutline() throws Exception {
         String editorLayout = source("src/main/res/layout/layout_subscription_config.xml");
@@ -77,6 +81,9 @@ public class GroupHostsUiWiringTest {
         assertFalse(editorLayout.contains("btn_jump_dns"));
         assertFalse(editorLayout.contains("btn_preview_dns_snippet"));
         assertTrue(editor.contains("PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId"));
+        assertFalse(editor.contains("fetchSubscriptionConfigText"));
+        assertFalse(editor.contains("readImportedHosts"));
+        assertFalse(source("src/main/res/menu/subscription_config_menu.xml").contains("action_fetch_remote_config"));
         assertTrue(editor.contains("MenuItemCompat.setIconTintList"));
         assertFalse(editor.contains("supportActionBar?.subtitle"));
         assertFalse(source("src/main/res/layout/layout_profile.xml").contains("selected_indicator"));

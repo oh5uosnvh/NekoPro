@@ -65,7 +65,8 @@ class GroupSettingsActivity(
     fun ProxyGroup.init() {
         DataStore.groupName = name ?: ""
         DataStore.groupType = type
-        DataStore.groupOrder = order.takeIf { it in GroupOrder.ORIGIN..GroupOrder.CUSTOM } ?: GroupOrder.ORIGIN
+        DataStore.groupOrder = if (order == GroupOrder.CUSTOM_MANUAL) GroupOrder.CUSTOM else
+            order.takeIf { it in GroupOrder.ORIGIN..GroupOrder.CUSTOM } ?: GroupOrder.ORIGIN
         DataStore.groupIsSelector = isSelector
 
         DataStore.frontProxy = frontProxy
@@ -92,7 +93,9 @@ class GroupSettingsActivity(
     fun ProxyGroup.serialize() {
         val wasSubscription = type == GroupType.SUBSCRIPTION
         type = DataStore.groupType
-        order = DataStore.groupOrder
+        if (order != GroupOrder.CUSTOM_MANUAL || DataStore.groupOrder != GroupOrder.CUSTOM) {
+            order = DataStore.groupOrder
+        }
         isSelector = DataStore.groupIsSelector
 
         frontProxy = if (DataStore.frontProxyTmp == 3) DataStore.frontProxy else -1

@@ -46,6 +46,8 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.widget.ConfigurationNodeList
+import io.nekohasekai.sagernet.widget.NodeCardAnimator
+import io.nekohasekai.sagernet.widget.NodeCardDragCallback
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
@@ -251,6 +253,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         super.onCreate(savedInstanceState)
 
         groupActions.restoreState(savedInstanceState)
+        pendingNodeLink = savedInstanceState?.getString("node.link.export")
         savedInstanceState?.getLong(STATE_PENDING_GROUP)?.takeIf { it > 0L }?.let(groupSelection::request)
         requireActivity().lifecycle.addObserver(hostLifecycleObserver)
     }
@@ -258,6 +261,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         groupActions.saveState(outState)
+        pendingNodeLink?.let { outState.putString("node.link.export", it) }
         groupSelection.pendingId?.let { outState.putLong(STATE_PENDING_GROUP, it) }
     }
 
@@ -1413,50 +1417,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun openSubscriptionConfigFromMainMenu() {
-        runOnDefaultDispatcher {
-            val currentGroup = DataStore.currentGroup()
-            if (currentGroup.type == GroupType.SUBSCRIPTION) {
-                onMainDispatcher {
-                    if (!isAdded) return@onMainDispatcher
-                    startActivity(
-                        Intent(requireContext(), SubscriptionConfigActivity::class.java).apply {
-                            putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, currentGroup.id)
-                        }
-                    )
-                }
-                return@runOnDefaultDispatcher
-            }
-            val subscriptionGroups = SagerDatabase.groupDao.allGroups()
-                .filter { it.type == GroupType.SUBSCRIPTION }
-            onMainDispatcher {
-                if (!isAdded) return@onMainDispatcher
-                when {
-                    subscriptionGroups.isEmpty() -> snackbar(R.string.group_not_subscription).show()
-                    subscriptionGroups.size == 1 -> {
-                        startActivity(
-                            Intent(requireContext(), SubscriptionConfigActivity::class.java).apply {
-                                putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, subscriptionGroups.single().id)
-                            }
-                        )
-                    }
-                    else -> {
-                        val names = subscriptionGroups.map { it.displayName() }.toTypedArray()
-                        MaterialAlertDialogBuilder(requireContext())
-                            .setTitle(R.string.subscription_config_view_edit)
-                            .setItems(names) { _, which ->
-                                val chosen = subscriptionGroups.getOrNull(which) ?: return@setItems
-                                startActivity(
-                                    Intent(requireContext(), SubscriptionConfigActivity::class.java).apply {
-                                        putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, chosen.id)
-                                    }
-                                )
-                            }
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .showWithDialogBackdrop()
-                    }
-                }
-            }
-        }
+        val group = adapter.groupList.getOrNull(groupPager.currentItem) ?: return
+        startActivity(SubscriptionConfigActivity.intent(requireContext(), group.id))
     }
 
     private inline fun <T> traceLatency(section: String, block: () -> T): T {
@@ -1947,6 +1909,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         lateinit var layoutManager: LinearLayoutManager
         lateinit var configurationListView: RecyclerView
+        private var cardTouchHelper: ItemTouchHelper? = null
+        private var cardDrag: NodeCardDragCallback? = null
 
         val select by lazy {
             try {
@@ -1977,6 +1941,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         fun applyLayoutMode() {
             if (!::configurationListView.isInitialized) return
+            cancelCardDrag()
             val mode = DataStore.profileLayoutMode
             layoutManager = if (mode == 1) {
                 GridLayoutManager(context, 2)
@@ -2001,15 +1966,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         internal fun toggleCustomOrder() = changeGroupOrder {
-            if (it == GroupOrder.CUSTOM) GroupOrder.ORIGIN else GroupOrder.CUSTOM
+            if (NodeCardOrder.isCustom(it)) GroupOrder.ORIGIN else GroupOrder.CUSTOM
         }
 
         private fun setGroupOrder(order: Int) = changeGroupOrder { order }
 
         private fun changeGroupOrder(request: (Int) -> Int) {
             if (!::proxyGroup.isInitialized) return
+            cancelCardDrag()
             val id = proxyGroup.id
             runOnDefaultDispatcher {
+                NodeCardOrderStore.awaitPending()
                 val group = SagerDatabase.groupDao.getById(id) ?: return@runOnDefaultDispatcher
                 val order = request(group.order)
                 if (group.order != order) {
@@ -2027,7 +1994,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
-            menu.findItem(R.id.action_order_custom)?.isChecked = proxyGroup.order == GroupOrder.CUSTOM
+            menu.findItem(R.id.action_order_custom)?.isChecked = NodeCardOrder.isCustom(proxyGroup.order)
             when (proxyGroup.order) {
                 GroupOrder.BY_NAME -> {
                     byName?.isChecked = true
@@ -2037,7 +2004,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     byDelay?.isChecked = true
                 }
 
-                GroupOrder.CUSTOM -> {
+                GroupOrder.CUSTOM, GroupOrder.CUSTOM_MANUAL -> {
                     // Exclusive submenu checks must all be cleared by turning off the current item.
                     menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, false)
                     listOf(origin, byName, byDelay).forEach { it?.isChecked = false }
@@ -2094,6 +2061,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             if (!::proxyGroup.isInitialized) return
 
+            cancelCardDrag()
+            cardTouchHelper?.attachToRecyclerView(null)
             adapter?.let {
                 ProfileManager.removeListener(it)
                 GroupManager.removeListener(it)
@@ -2125,62 +2094,32 @@ class ConfigurationFragment @JvmOverloads constructor(
                 active?.searchScope?.current == SearchScopeController.Scope.GLOBAL)
 
             if (!select) {
-                ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
-                    // GridLayoutManager reports cross-column targets through LEFT/RIGHT.
-                    // Include all four axes so onMove can apply the same stable-id reorder
-                    // transaction for same-column, cross-column, and cross-row drags.
-                    ItemTouchHelper.UP or ItemTouchHelper.DOWN or
-                        ItemTouchHelper.START or ItemTouchHelper.END, 0
-                ) {
-                    override fun interpolateOutOfBoundsScroll(
-                        recyclerView: RecyclerView,
-                        viewSize: Int,
-                        viewSizeOutOfBounds: Int,
-                        totalSize: Int,
-                        msSinceStartScroll: Long,
-                    ): Int = GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)
-
-                    override fun getSwipeDirs(
-                        recyclerView: RecyclerView,
-                        viewHolder: RecyclerView.ViewHolder,
-                    ): Int {
-                        return 0
-                    }
-
-                    override fun getDragDirs(
-                        recyclerView: RecyclerView,
-                        viewHolder: RecyclerView.ViewHolder,
-                    ) = if (isEnabled && proxyGroup.order != GroupOrder.CUSTOM &&
-                        (parentFragment as? ConfigurationFragment)?.searchQueryText.isNullOrBlank())
-                        super.getDragDirs(recyclerView, viewHolder) else 0
-
-                    override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
-                    }
-
-                    override fun onMove(
-                        recyclerView: RecyclerView,
-                        viewHolder: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder,
-                    ): Boolean {
-                        adapter?.move(
-                            viewHolder.bindingAdapterPosition, target.bindingAdapterPosition
-                        )
-                        return true
-                    }
-
-                    override fun clearView(
-                        recyclerView: RecyclerView,
-                        viewHolder: RecyclerView.ViewHolder,
-                    ) {
-                        super.clearView(recyclerView, viewHolder)
-                        adapter?.commitMove()
-                    }
-                }).attachToRecyclerView(configurationListView)
-
+                val cards = checkNotNull(adapter)
+                val animator = NodeCardAnimator()
+                list.itemAnimator = animator
+                val drag = NodeCardDragCallback(animator,
+                    canStart = { holder -> isEnabled && (holder as? ConfigurationHolder)?.isWaiting == false &&
+                        holder.bindingAdapter === cards && cards.canReorder() && parent?.searchQueryText.isNullOrBlank() },
+                    start = cards::beginMove, move = cards::move, finish = cards::finishMove,
+                    scroll = GroupDragScroll::pixels)
+                cardDrag = drag
+                (list as ConfigurationNodeList).onDragCancelled = drag::cancelGesture
+                cardTouchHelper = ItemTouchHelper(drag).also { it.attachToRecyclerView(list) }
             }
 
         }
 
+        private fun cancelCardDrag() {
+            cardDrag?.cancelGesture()
+            adapter?.finishMove(cancelled = true)
+        }
+
         override fun onDestroyView() {
+            cancelCardDrag()
+            cardTouchHelper?.attachToRecyclerView(null)
+            cardTouchHelper = null
+            cardDrag = null
+            if (::configurationListView.isInitialized) (configurationListView as ConfigurationNodeList).onDragCancelled = null
             adapter?.cancelSearch()
             adapter?.let {
                 ProfileManager.removeListener(it)
@@ -2316,7 +2255,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 return configurationIdList.size
             }
 
-            private val updated = HashSet<ProxyEntity>()
+            private var beforeMove: List<Long>? = null
+            private var dragId: Long? = null
+            private var moveOrder = GroupOrder.ORIGIN
+            private var deferredFilter: ProfileSearchQuery? = null
+            private var optimisticOrder: Int? = null
 
             private val searchGeneration = ProfileSearchGeneration()
             private var searchLoading: Job? = null
@@ -2331,14 +2274,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             fun filter(name: String, global: Boolean = false) {
                 val query = pageQuery(name, global)
+                if (beforeMove != null) {
+                    deferredFilter = query
+                    return
+                }
                 val request = searchGeneration.begin(query)
                 val staged = coldStart && name.isBlank()
                 appliedSearch = null
                 searchLoading?.cancel()
                 val owner = viewLifecycleOwnerLiveData.value ?: return
-                val order = proxyGroup.order
                 val templateContext = requireContext().applicationContext
+                val previous = NodeCardOrderStore.pendingWrite
                 searchLoading = owner.lifecycleScope.launch(Dispatchers.IO + CoroutineExceptionHandler { _, error -> Logs.w(error) }) {
+                    previous?.join()
+                    val order = SagerDatabase.groupDao.getOrder(query.groupId) ?: return@launch
                     val dao = SagerDatabase.proxyDao
                     val ids = when {
                         query.isGlobal -> dao.getAllIds()
@@ -2408,6 +2357,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress
                             ) return@onMainDispatcher false
                             if (start == 0) {
+                                optimisticOrder = order
                                 pendingLoads.values.toList().forEach { it.cancel() }
                                 pendingLoads.clear()
                                 configurationList.clear()
@@ -2436,39 +2386,55 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            fun move(from: Int, to: Int) {
-                if (coldStart || from !in configurationIdList.indices || to !in configurationIdList.indices) return
-                val affected = minOf(from, to)..maxOf(from, to)
-                if (affected.any { configurationIdList[it] !in configurationList }) return
-                val first = configurationList.getValue(configurationIdList[from])
-                var previousOrder = first.userOrder
-                val (step, range) = if (from < to) Pair(1, from until to) else Pair(
-                    -1, to + 1 downTo from
-                )
-                for (i in range) {
-                    val next = configurationList.getValue(configurationIdList[i + step])
-                    val order = next.userOrder
-                    next.userOrder = previousOrder
-                    previousOrder = order
-                    configurationIdList[i] = next.id
-                    updated.add(next)
-                }
-                first.userOrder = previousOrder
-                configurationIdList[to] = first.id
-                updated.add(first)
-                notifyItemMoved(from, to)
+            fun canReorder(): Boolean = !coldStart &&
+                !configurationListView.hasPendingAdapterUpdates() && hasCurrentSearchResult() &&
+                searchGeneration.currentQuery?.text?.isBlank() == true && NodeCardOrder.canDrag(optimisticOrder ?: proxyGroup.order)
+
+            fun beginMove() {
+                beforeMove = configurationIdList.toList()
+                dragId = null
+                moveOrder = optimisticOrder ?: proxyGroup.order
             }
 
-            fun commitMove() = runOnDefaultDispatcher {
-                updated.forEach { SagerDatabase.proxyDao.updateProxy(it) }
-                updated.clear()
+            fun move(from: Int, to: Int): Boolean {
+                if (beforeMove == null) return false
+                val lifted = configurationIdList.getOrNull(from) ?: return false
+                if (dragId != null && dragId != lifted) return false
+                if (!NodeCardOrder.move(configurationIdList, from, to)) return false
+                dragId = lifted
+                notifyItemMoved(from, to)
+                return true
+            }
+
+            fun finishMove(cancelled: Boolean) {
+                val before = beforeMove ?: return
+                val lifted = dragId
+                beforeMove = null
+                dragId = null
+                if (configurationIdList != before) {
+                    if (cancelled) {
+                        // Reverse the lifted ID's move without a full adapter invalidation.
+                        if (lifted != null) {
+                            val from = configurationIdList.indexOf(lifted)
+                            val to = before.indexOf(lifted)
+                            if (NodeCardOrder.move(configurationIdList, from, to)) notifyItemMoved(from, to)
+                        }
+                    } else {
+                        optimisticOrder = NodeCardOrder.afterDrag(moveOrder)
+                        NodeCardOrderStore.save(proxyGroup.id, moveOrder, configurationIdList.toList(), ::reloadProfiles)
+                    }
+                }
+                deferredFilter?.let {
+                    deferredFilter = null
+                    filter(it.text, it.isGlobal)
+                }
             }
 
             override suspend fun onAdd(profile: ProxyEntity) {
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter || profile.id in configurationIdList) return@post
                     if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
-                    if (!hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
+                    if (beforeMove != null || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
                         proxyGroup.order != GroupOrder.ORIGIN) {
                         reloadProfiles()
                         return@post
@@ -2491,7 +2457,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val index = configurationIdList.indexOf(profile.id)
                     if (index < 0) return@post
                     val oldProfile = configurationList[profile.id]
-                    if (proxyGroup.order == GroupOrder.CUSTOM &&
+                    if (optimisticOrder == GroupOrder.CUSTOM &&
                         (oldProfile == null || oldProfile.displayName() != profile.displayName() ||
                             oldProfile.displayType() != profile.displayType())) {
                         reloadProfiles()
@@ -2541,7 +2507,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
                     if (searchGeneration.currentQuery?.isGlobal != true && groupId != proxyGroup.id) return@post
-                    if (!hasCurrentSearchResult() || coldStart) {
+                    if (beforeMove != null || !hasCurrentSearchResult() || coldStart) {
                         reloadProfiles()
                         return@post
                     }
@@ -2617,8 +2583,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val profileAccess = Mutex()
         val reloadAccess = Mutex()
 
-        inner class ConfigurationHolder(val view: View) : RecyclerView.ViewHolder(view),
-            PopupMenu.OnMenuItemClickListener {
+        inner class ConfigurationHolder(val view: View) : RecyclerView.ViewHolder(view) {
 
             lateinit var entity: ProxyEntity
             var isWaiting = true
@@ -2828,15 +2793,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
 
                 removeButton.setOnClickListener { removeProfile(proxyEntity) }
-                val canShare = !select && proxyEntity.type != ProxyEntity.TYPE_CHAIN && proxyEntity.nekoBean == null
+                val canShare = !select && proxyEntity.haveLink() && proxyEntity.haveStandardLink()
                 shareLayout.isVisible = canShare && !isDualColumn
                 editButton.isVisible = !select && !isDualColumn
                 removeButton.isVisible = !select && !isDualColumn
                 dualColumnMenu.isVisible = !select && isDualColumn
                 shareLayout.setOnClickListener(if (canShare && !isDualColumn) View.OnClickListener { anchor ->
                     val popup = PopupMenu(anchor.context, anchor)
-                    populateShareMenu(popup.menu, popup.menuInflater, proxyEntity)
-                    io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { onMenuItemClick(it) }
+                    popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
+                    io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { shareNode(proxyEntity, it.itemId) }
                 } else null)
                 shareLayer.setBackgroundColor(Color.TRANSPARENT)
                 shareButton.setImageResource(R.drawable.ic_social_share)
@@ -2873,17 +2838,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 ) else ""
             }
 
-            private fun populateShareMenu(menu: android.view.Menu, inflater: android.view.MenuInflater, profile: ProxyEntity) {
-                inflater.inflate(R.menu.profile_share_menu, menu)
-                if (!profile.haveLink()) {
-                    menu.removeItem(R.id.action_group_qr)
-                    menu.removeItem(R.id.action_group_clipboard)
-                } else if (!profile.haveStandardLink()) {
-                    menu.findItem(R.id.action_group_qr)?.subMenu?.removeItem(R.id.action_standard_qr)
-                    menu.findItem(R.id.action_group_clipboard)?.subMenu?.removeItem(R.id.action_standard_clipboard)
-                }
-            }
-
             private fun showDualColumnMenu(anchor: View, profile: ProxyEntity, canShare: Boolean, started: Boolean) {
                 val popup = PopupMenu(anchor.context, anchor)
                 popup.menuInflater.inflate(R.menu.double_column_item_menu, popup.menu)
@@ -2893,7 +2847,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 popup.menu.removeItem(R.id.action_share)
                 if (canShare && share != null) {
                     val submenu = popup.menu.addSubMenu(share.groupId, share.itemId, share.order, share.title)
-                    populateShareMenu(submenu, popup.menuInflater, profile)
+                    popup.menuInflater.inflate(R.menu.profile_share_menu, submenu)
                 }
                 io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { item ->
                     when (item.itemId) {
@@ -2905,23 +2859,19 @@ class ConfigurationFragment @JvmOverloads constructor(
                             removeProfile(profile)
                             true
                         }
-                        else -> onMenuItemClick(item)
+                        else -> shareNode(profile, item.itemId)
                     }
                 }
             }
 
             /** Resolve only via the saved group DNS; never reuse card IPs or call an attribution API. */
-            private fun <T> exportWithResolvedIp(
-                render: (ProxyEntity, String?) -> T,
-                publish: (T) -> Unit,
-            ) {
-                val profile = entity
+            private fun exportNodeLink(profile: ProxyEntity, publish: (String) -> Unit) {
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
                         val (result, unresolved) = withContext(Dispatchers.IO) {
                             val groupDns = SagerDatabase.groupDao.getById(profile.groupId)?.effectiveNodeDnsList().orEmpty()
                             val snapshot = io.nekohasekai.sagernet.ipinfo.NodeShareExport(groupDns)
-                            render(profile, snapshot.entryAddress(profile)) to snapshot.unresolvedCount
+                            profile.exportLink(false, snapshot.entryAddress(profile)) to snapshot.unresolvedCount
                         }
                         if (!isAdded) return@launch
                         publish(result)
@@ -2947,54 +2897,26 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )?.show()
             }
 
-            /**
-             * Confirms with the user if an exported sing-box JSON still embeds private
-             * `dns-group-*` server URLs (which may contain subscription tokens/paths).
-             */
-            private fun confirmConfigExportIfPrivateDns(configText: String, onProceed: () -> Unit) {
-                if (!configText.contains("\"dns-group-")) {
-                    onProceed()
-                    return
-                }
-                val ctx = context ?: return
-                MaterialAlertDialogBuilder(ctx)
-                    .setTitle(R.string.action_export_file)
-                    .setMessage(R.string.export_config_private_dns_warning)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> onProceed() }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
-            }
-
-            override fun onMenuItemClick(item: MenuItem): Boolean {
+            private fun shareNode(profile: ProxyEntity, actionId: Int): Boolean {
                 try {
-                    when (item.itemId) {
-                        R.id.action_standard_qr, R.id.action_universal_qr -> {
+                    when (actionId) {
+                        R.id.action_standard_qr -> {
                             val name = AddressRedactor.beanTitle(
-                                entity.requireBean(),
+                                profile.requireBean(),
                                 DataStore.hideNodeAddress,
                             )
-                            val universal = item.itemId == R.id.action_universal_qr
-                            exportWithResolvedIp({ profile, ip -> profile.exportLink(universal, ip) }) {
+                            exportNodeLink(profile) {
                                 showCode(it, name)
                             }
                         }
-                        R.id.action_standard_clipboard, R.id.action_universal_clipboard -> {
-                            val universal = item.itemId == R.id.action_universal_clipboard
-                            exportWithResolvedIp({ profile, ip -> profile.exportLink(universal, ip) }, ::export)
-                        }
-                        R.id.action_config_export_clipboard -> exportWithResolvedIp(ProxyEntity::exportConfig) { config ->
-                            confirmConfigExportIfPrivateDns(config.first) {
-                                export(config.first)
+                        R.id.action_standard_clipboard -> exportNodeLink(profile, ::export)
+                        R.id.action_node_link_file -> {
+                            val name = AddressRedactor.beanTitle(profile.requireBean(), DataStore.hideNodeAddress)
+                            exportNodeLink(profile) {
+                                (parentFragment as? ConfigurationFragment)?.saveNodeLink(name, it)
                             }
                         }
-                        R.id.action_config_export_file -> exportWithResolvedIp(ProxyEntity::exportConfig) { config ->
-                            confirmConfigExportIfPrivateDns(config.first) {
-                                DataStore.serverConfig = config.first
-                                (parentFragment as? ConfigurationFragment)?.let { parent ->
-                                    startFilesForResult(parent.exportConfig, config.second)
-                                }
-                            }
-                        }
+                        else -> return false
                     }
                 } catch (e: Exception) {
                     Logs.w(e)
@@ -3007,8 +2929,25 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     }
 
-    private val exportConfig =
-        registerForActivityResult(ActivityResultContracts.CreateDocument()) { data ->
+    private var pendingNodeLink: String? = null
+
+    private fun saveNodeLink(name: String, link: String) {
+        if (pendingNodeLink != null) return
+        pendingNodeLink = link
+        val filename = name.replace('/', '_').replace('\\', '_').take(100).ifBlank { "node" }
+        try {
+            exportNodeLink.launch("$filename.txt")
+        } catch (e: RuntimeException) {
+            pendingNodeLink = null
+            Logs.w(e)
+            snackbar(getString(R.string.action_export_err)).show()
+        }
+    }
+
+    private val exportNodeLink =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { data ->
+            val link = pendingNodeLink ?: return@registerForActivityResult
+            pendingNodeLink = null
             if (data != null) {
                 val resolver = context?.contentResolver ?: return@registerForActivityResult
                 runOnDefaultDispatcher {
@@ -3016,7 +2955,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val stream = resolver.openOutputStream(data)
                             ?: throw java.io.IOException("Failed to open output stream")
                         stream.bufferedWriter().use {
-                            it.write(DataStore.serverConfig)
+                            it.write(link)
                         }
                         onMainDispatcher {
                             if (!isAdded) return@onMainDispatcher

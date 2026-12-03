@@ -290,7 +290,11 @@ jobs:
           disable-linux-hw-accel: false
           disable-animations: false
           script: |
-            bash .github/scripts/check-editor-perf.sh io.nekohasekai.sagernet.database.LargeProfileGroupInstrumentedTest,io.nekohasekai.sagernet.ui.VpnControlBarInstrumentedTest,io.nekohasekai.sagernet.group.GroupDnsSaveInstrumentedTest,io.nekohasekai.sagernet.widget.ChoiceMenuInstrumentedTest,io.nekohasekai.sagernet.widget.DialogBackdropInstrumentedTest,io.nekohasekai.sagernet.ui.CardLatencyBindingInstrumentedTest,io.nekohasekai.sagernet.ui.JsonProfileEditorInstrumentedTest,io.nekohasekai.sagernet.ui.CardLayoutInstrumentedTest,io.nekohasekai.sagernet.ui.ConfigurationGroupMotionInstrumentedTest,io.nekohasekai.sagernet.ui.ConfigurationChromeInstrumentedTest,io.nekohasekai.sagernet.group.TemplateImportInstrumentedTest
+            classes=io.nekohasekai.sagernet.database.LargeProfileGroupInstrumentedTest,io.nekohasekai.sagernet.ui.VpnControlBarInstrumentedTest,io.nekohasekai.sagernet.group.GroupDnsSaveInstrumentedTest,io.nekohasekai.sagernet.widget.ChoiceMenuInstrumentedTest,io.nekohasekai.sagernet.widget.DialogBackdropInstrumentedTest,io.nekohasekai.sagernet.ui.CardLatencyBindingInstrumentedTest,io.nekohasekai.sagernet.ui.JsonProfileEditorInstrumentedTest,io.nekohasekai.sagernet.ui.CardLayoutInstrumentedTest,io.nekohasekai.sagernet.ui.ConfigurationGroupMotionInstrumentedTest,io.nekohasekai.sagernet.ui.ConfigurationChromeInstrumentedTest,io.nekohasekai.sagernet.group.TemplateImportInstrumentedTest
+            classes="$classes,io.nekohasekai.sagernet.ui.NodeCardOrderInstrumentedTest,io.nekohasekai.sagernet.widget.FlMenuPagingInstrumentedTest"
+            classes="$classes,io.nekohasekai.sagernet.widget.NodeCardDragInstrumentedTest"
+            classes="$classes,io.nekohasekai.sagernet.ui.EditorScrollThumbInstrumentedTest"
+            bash .github/scripts/check-editor-perf.sh "$classes"
             case "$GITHUB_REF" in refs/heads/feat/*|refs/heads/main|refs/tags/v*) bash .github/scripts/check-android-upgrade.sh "$RUNNER_TEMP/previous-mg/NekoBox-Neko-Pro-1.5.0-mg-unified.4-x86_64.apk" ;; esac
       - name: Upload Android test and lint reports
         if: always()

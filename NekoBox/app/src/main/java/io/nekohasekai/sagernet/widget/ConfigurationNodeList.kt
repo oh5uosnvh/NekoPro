@@ -4,6 +4,12 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.util.AttributeSet
+import android.view.MotionEvent
+import android.view.View
+import androidx.recyclerview.widget.DefaultItemAnimator
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.RecyclerView
 import com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
 
 /** The top inset still lays out the cards. This only clips their drawing. */
@@ -15,6 +21,13 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private var firstRowInset: Int? = null
     private var clipTop = 0
     internal val initialCardTop: Int get() = clipTop
+    internal var onDragCancelled: (() -> Unit)? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // ItemTouchHelper reports IDLE for both UP and CANCEL. Mark the gesture first.
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) onDragCancelled?.invoke()
+        return super.dispatchTouchEvent(event)
+    }
 
     internal fun setGroupCapsuleBottom(bottom: Int) {
         groupCapsuleBottom = bottom
@@ -56,4 +69,101 @@ class ConfigurationNodeList @JvmOverloads constructor(
         super.dispatchDraw(canvas)
         canvas.restoreToCount(save)
     }
+}
+
+/** RecyclerView moves the neighbours. ItemTouchHelper alone translates the lifted card. */
+internal class NodeCardAnimator : DefaultItemAnimator() {
+    private val touchOwned = mutableSetOf<RecyclerView.ViewHolder>()
+
+    fun takeForDrag(holder: RecyclerView.ViewHolder) {
+        endAnimation(holder)
+        touchOwned.add(holder)
+    }
+
+    fun releaseFromDrag(holder: RecyclerView.ViewHolder) { touchOwned.remove(holder) }
+
+    init { supportsChangeAnimations = false }
+
+    override fun animateMove(holder: RecyclerView.ViewHolder, fromX: Int, fromY: Int,
+        toX: Int, toY: Int): Boolean {
+        if (holder !in touchOwned) return super.animateMove(holder, fromX, fromY, toX, toY)
+        dispatchMoveFinished(holder)
+        return false
+    }
+}
+
+internal class NodeCardDragCallback(
+    private val animator: NodeCardAnimator,
+    private val canStart: (RecyclerView.ViewHolder) -> Boolean,
+    private val start: () -> Unit,
+    private val move: (from: Int, to: Int) -> Boolean,
+    private val finish: (cancelled: Boolean) -> Unit,
+    private val scroll: (RecyclerView, Int) -> Int,
+) : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN or
+    ItemTouchHelper.START or ItemTouchHelper.END, 0) {
+    private var selected: RecyclerView.ViewHolder? = null
+    private var cancelled = false
+
+    fun cancelGesture() { cancelled = true }
+
+    override fun getDragDirs(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
+        if (!canStart(viewHolder)) return 0
+        val horizontal = if ((recyclerView.layoutManager as? GridLayoutManager)
+                ?.spanCount == 2) ItemTouchHelper.START or ItemTouchHelper.END else 0
+        return ItemTouchHelper.UP or ItemTouchHelper.DOWN or horizontal
+    }
+
+    override fun isItemViewSwipeEnabled() = false
+
+    override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+        if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
+            selected = viewHolder
+            animator.takeForDrag(viewHolder)
+            cancelled = false
+            start()
+        } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE && selected != null) {
+            selected = null
+            // clearView can belong to a prior recovery and can run after another drag starts.
+            finish(cancelled)
+        }
+        super.onSelectedChanged(viewHolder, actionState)
+    }
+
+    override fun onMove(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder,
+        target: RecyclerView.ViewHolder): Boolean = selected === viewHolder && !cancelled &&
+        move(viewHolder.bindingAdapterPosition, target.bindingAdapterPosition)
+
+    override fun onMoved(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder, fromPos: Int,
+        target: RecyclerView.ViewHolder, toPos: Int, x: Int, y: Int) {
+        // The default ViewDropHandler reanchors the list with scrollToPositionWithOffset
+        // after every move, even for an in-viewport swap. ItemTouchHelper already performs
+        // continuous edge scrolling and the adapter move is enough to lay out the cells.
+    }
+
+    override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+        super.clearView(recyclerView, viewHolder)
+        animator.releaseFromDrag(viewHolder)
+    }
+
+    override fun chooseDropTarget(selected: RecyclerView.ViewHolder, dropTargets: List<RecyclerView.ViewHolder>,
+        curX: Int, curY: Int): RecyclerView.ViewHolder? {
+        // Compare layout centres, independent of temporary neighbour translations. The grid
+        // must be able to pick the cell diagonally across a row without visiting an extra cell.
+        val source = selected.itemView
+        val x = curX + source.width / 2f
+        val y = curY + source.height / 2f
+        fun distance(view: View): Float {
+            val dx = x - view.left - view.width / 2f
+            val dy = y - view.top - view.height / 2f
+            return dx * dx + dy * dy
+        }
+        return dropTargets.minByOrNull { distance(it.itemView) }
+            ?.takeIf { distance(it.itemView) < distance(source) }
+    }
+
+    override fun interpolateOutOfBoundsScroll(recyclerView: RecyclerView, viewSize: Int,
+        viewSizeOutOfBounds: Int, totalSize: Int, msSinceStartScroll: Long): Int =
+        scroll(recyclerView, viewSizeOutOfBounds)
+
+    override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) = Unit
 }

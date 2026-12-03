@@ -26,8 +26,11 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.database.SubscriptionBean
+import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
@@ -49,6 +52,54 @@ class SubscriptionConfigPerformanceTest {
     @Test fun yaml() = benchmark(Format.YAML)
     @Test fun json() = benchmark(Format.JSON)
     @Test fun plain() = benchmark(Format.PLAIN)
+
+    @Test fun uncachedSubscriptionWithUrlUsesOnlyStoredNodesAndBackCloses() {
+        val group = ProxyGroup(name = "Offline editor", type = GroupType.SUBSCRIPTION, subscription = SubscriptionBean().apply {
+            link = "http://192.0.2.1:8080/subscription"
+        })
+        val id = SagerDatabase.groupDao.createGroup(group)
+        try {
+            fun assertLocalEditor(expected: String, editable: Boolean) {
+                ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
+                    lateinit var editor: CodeEditor
+                    lateinit var toolbar: Toolbar
+                    frame(scenario, "local editor loaded", {
+                        editor.text.toString().contains(expected) && editor.isEditable == editable &&
+                            toolbar.findViewById<View>(R.id.action_apply) != null
+                    }) { activity ->
+                        editor = activity.findViewById(R.id.editor)
+                        toolbar = activity.findViewById(R.id.toolbar)
+                    }
+                    scenario.onActivity { activity ->
+                        if (expected.isEmpty()) assertEquals("", editor.text.toString())
+                        assertFalse(editor.text.toString().contains("dns-query"))
+                        assertFalse(editor.text.toString().contains("192.0.2.53"))
+                        val retryTitle = app.getString(R.string.subscription_config_fetch_remote)
+                        assertFalse((0 until toolbar.menu.size()).any { toolbar.menu.getItem(it).title == retryTitle })
+                        activity.onSupportNavigateUp()
+                        assertTrue(activity.isFinishing)
+                    }
+                }
+            }
+            SubscriptionConfigStore.saveImportedHosts(id, "hosts: {node.example: 192.0.2.53}")
+            assertLocalEditor("", editable = true)
+            SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = id).apply {
+                putBean(SOCKSBean().apply {
+                    name = "Stored Node"
+                    serverAddress = "node.example"
+                    serverPort = 1080
+                    initializeDefaultValues()
+                })
+            })
+            assertLocalEditor("socks5://node.example:1080", editable = true)
+            SubscriptionConfigStore.save(id, "dns: {nameserver: [https://example.test/dns-query]}", "legacy")
+            assertLocalEditor("socks5://node.example:1080", editable = false)
+        } finally {
+            SubscriptionConfigStore.delete(id)
+            SagerDatabase.proxyDao.deleteByGroup(id)
+            SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+        }
+    }
 
     @Test
     fun selectingCachedTextKeepsSaveDisabledAndEditingEnablesRealSave() {

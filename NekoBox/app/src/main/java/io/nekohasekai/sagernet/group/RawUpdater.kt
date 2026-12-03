@@ -633,7 +633,6 @@ object RawUpdater : GroupUpdater() {
         val updated = mutableMapOf<String, String>()
         val deleted = toDelete.map { it.displayName() }
 
-        var nextOrder = (exists.maxOfOrNull { it.userOrder } ?: 0L) + 1L
         var changed = toDelete.size
         for ((name, bean) in nameMap.entries) {
             if (toReplace.contains(name)) {
@@ -664,7 +663,6 @@ object RawUpdater : GroupUpdater() {
                 toAdd.add(
                     ProxyEntity(
                         groupId = proxyGroup.id,
-                        userOrder = nextOrder++,
                     ).apply {
                         putBean(bean)
                     }
@@ -679,8 +677,18 @@ object RawUpdater : GroupUpdater() {
             SagerDatabase.instance.withTransaction {
                 val currentGroup = checkNotNull(SagerDatabase.groupDao.getById(proxyGroup.id))
                 check(currentGroup.type == proxyGroup.type && currentGroup.subscription?.link == subscription.link)
-                if (toAdd.isNotEmpty()) SagerDatabase.proxyDao.insert(toAdd)
-                SagerDatabase.proxyDao.updateProxy(toUpdate)
+                val dao = SagerDatabase.proxyDao
+                if (toAdd.isNotEmpty()) {
+                    var rank = dao.nextOrder(proxyGroup.id) ?: 1L
+                    toAdd.forEach { it.userOrder = rank++ }
+                    dao.insert(toAdd)
+                }
+                // Ranks may have changed since we read the profiles before parsing.
+                if (toUpdate.isNotEmpty()) {
+                    val ranks = dao.getUserOrders(proxyGroup.id).associate { it.id to it.userOrder }
+                    toUpdate.forEach { profile -> ranks[profile.id]?.let { profile.userOrder = it } }
+                    dao.updateProxy(toUpdate)
+                }
                 SagerDatabase.proxyDao.deleteProxy(toDelete)
 
                 subscription.adoptedNodeDns = adoptedNodeDnsCandidate.joinToString("\n")

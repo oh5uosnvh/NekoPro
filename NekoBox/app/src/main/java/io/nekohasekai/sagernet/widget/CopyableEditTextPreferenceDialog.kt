@@ -10,6 +10,7 @@ import android.text.method.PasswordTransformationMethod
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -64,6 +65,9 @@ import io.nekohasekai.sagernet.SagerNet
 class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat() {
 
     private var editText: EditText? = null
+
+    // TextView still opens the keyboard on a tap. Suppress AndroidX's eager IME request.
+    override fun needInputMethod() = false
 
     override fun onBindDialogView(view: View) {
         // 先让基类跑完：它会填文本、定位光标，并执行项目注册的
@@ -138,6 +142,10 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val dialog = super.onCreateDialog(savedInstanceState) as AlertDialog
+        dialog.window?.let { window ->
+            val adjustment = window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+            window.setSoftInputMode(adjustment or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        }
 
         // 此刻按钮还不存在（见类注释第 2 点），必须等真正显示之后再重排。
         dialog.setOnShowListener { mountButtons(dialog) }

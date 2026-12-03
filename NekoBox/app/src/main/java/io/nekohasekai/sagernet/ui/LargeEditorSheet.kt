@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -12,10 +11,11 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -38,6 +38,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
+import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
@@ -49,7 +50,6 @@ internal class LargeEditorSheet(
     private val anchor: View?,
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
-    withReset: Boolean = false,
 ) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
     private val surface = activity.editorColor(R.color.pre26_card_surface)
     private val ink = activity.editorColor(R.color.surge_text_primary)
@@ -69,7 +69,6 @@ internal class LargeEditorSheet(
     val close = activity.editorIcon(R.drawable.ic_topbar_close, R.string.large_editor_close)
     val trash = activity.editorIcon(R.drawable.ic_action_delete, R.string.large_editor_clear_draft,
         tint = activity.editorColor(R.color.large_editor_trash))
-    val reset = if (withReset) activity.editorIcon(R.drawable.ic_large_editor_reset, R.string.built_in_templates_reset) else null
     val secondary = secondaryIcon?.let { activity.editorIcon(it, secondaryLabel) }
     val save = activity.editorIcon(R.drawable.ic_action_done, R.string.save)
     val input = SheetEditText(activity).apply {
@@ -94,7 +93,8 @@ internal class LargeEditorSheet(
             })
         }
         supportBackgroundTintList = null
-        setPaddingRelative(activity.editorDp(10), activity.editorDp(12), activity.editorDp(18), activity.editorDp(12))
+        // The progress rail is always on the physical right, including in RTL.
+        setPadding(activity.editorDp(10), activity.editorDp(12), progressGutter, activity.editorDp(12))
     }
     private var allowDismiss = true
 
@@ -126,33 +126,22 @@ internal class LargeEditorSheet(
             topMargin = activity.editorDp(6)
             bottomMargin = activity.editorDp(2)
         })
-        panel.addView(LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPaddingRelative(activity.editorDp(8), 0, activity.editorDp(8), 0)
+        panel.addView(FrameLayout(activity).apply {
+            val sidePadding = activity.editorDp(8)
+            setPaddingRelative(sidePadding, 0, sidePadding, 0)
+            val titleInset = 2 * buttonSize + activity.editorDp(4)
+            addView(activity.editorTitle(title), FrameLayout.LayoutParams(-1, -1, Gravity.CENTER).apply {
+                marginStart = titleInset
+                marginEnd = titleInset
+            })
             addView(LinearLayout(activity).apply {
                 addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
                 addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            })
-            addView(AppCompatTextView(activity).apply {
-                setText(title)
-                setTextColor(ink)
-                setTypeface(typeface, Typeface.BOLD)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER
-                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                    this, 12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
-                )
-                ViewCompat.setAccessibilityHeading(this, true)
-            }, LinearLayout.LayoutParams(0, -1, 1f).apply {
-                marginStart = activity.editorDp(4)
-                marginEnd = activity.editorDp(4)
-            })
+            }, FrameLayout.LayoutParams(-2, -1, Gravity.START))
             addView(LinearLayout(activity).apply {
-                reset?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
                 secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
                 addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            })
+            }, FrameLayout.LayoutParams(-2, -1, Gravity.END))
         }, LinearLayout.LayoutParams(-1, buttonSize))
         panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             val textInset = activity.editorDp(8)
@@ -240,118 +229,131 @@ internal class LargeEditorSheet(
     }
 }
 
-/** Use the EditText for typing and selection; document scrolling never needs to take focus. */
+/** Keep Android in charge of all text gestures. Only the thumb claims its own touch stream. */
 internal class SheetEditText(context: Context) : AppCompatEditText(context) {
-    val accent = MaterialColors.getColor(this, R.attr.colorPrimary)
-    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
-    private val thumbWidth = context.editorDp(4).toFloat()
-    private val thumbInset = context.editorDp(5)
-    private val thumbTouchWidth = context.editorDp(24)
-    private val minThumbHeight = context.editorDp(32)
-    private val scroller = OverScroller(context)
-    private var scrolling = false
-    private var thumbPointer = MotionEvent.INVALID_POINTER_ID
-    private var thumbGrabOffset = 0f
-    private var dragScrollY = 0f
+    private var logicalLines: EditorLogicalLines? = null
     private val viewport get() = (height - compoundPaddingTop - compoundPaddingBottom).coerceAtLeast(0)
     private val maxScroll get() = ((layout?.height ?: 0) - viewport).coerceAtLeast(0)
-    private val trackTop get() = paddingTop.toFloat()
-    private val trackHeight get() = height - paddingTop - paddingBottom
-    private val thumbHeight get() = minOf(trackHeight.toFloat(), maxOf(minThumbHeight.toFloat(),
-        trackHeight * viewport.toFloat() / (viewport + maxScroll)))
-    private val thumbTravel get() = trackHeight - thumbHeight
-    private val thumbTop get() = trackTop + thumbTravel * scrollY.coerceIn(0, maxScroll) / maxScroll
-
-    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(event: MotionEvent) = true
-
-        override fun onScroll(first: MotionEvent?, event: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (!scrolling) {
-                if (maxScroll == 0 || hasSelection() || first == null ||
-                    kotlin.math.abs(event.y - first.y) <= kotlin.math.abs(event.x - first.x)) return false
-                scrolling = true
-                dragScrollY = scrollY.toFloat()
-                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                sendToEditor(cancel)
-                cancel.recycle()
-            }
-            dragScrollY = (dragScrollY + dy).coerceIn(0f, maxScroll.toFloat())
-            scrollTo(0, dragScrollY.roundToInt())
-            return true
-        }
-
-        override fun onFling(first: MotionEvent?, event: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (!scrolling || maxScroll == 0) return false
-            scroller.fling(0, scrollY.coerceIn(0, maxScroll), 0, (-vy).roundToInt(), 0, 0, 0, maxScroll)
-            postInvalidateOnAnimation()
-            return true
-        }
-    }).apply { setIsLongpressEnabled(false) }
+    private val thumb = EditorScrollThumb(
+        host = this,
+        trackTop = { compoundPaddingTop },
+        viewport = { viewport },
+        maxScroll = { maxScroll },
+        scrollOffset = { scrollY },
+        scrollTo = { scrollTo(0, it) },
+        lineLabel = ::lineLabel,
+    )
+    val accent get() = thumb.accent
+    val progressGutter get() = thumb.gutter
+    private val scroller = OverScroller(context)
+    private val touchConfig = ViewConfiguration.get(context)
+    private var velocity: VelocityTracker? = null
+    private var nativeScroll = false
+    private var flingActive = false
 
     init {
-        isCursorVisible = false
+        doAfterTextChanged { logicalLines = null }
     }
 
-    override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
-        super.onFocusChanged(focused, direction, previouslyFocusedRect)
-        isCursorVisible = focused
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (flingActive) stopFling()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (maxScroll == 0 || trackHeight <= 0) return
-        val left = (if (layoutDirection == View.LAYOUT_DIRECTION_RTL) thumbInset.toFloat()
-            else width - thumbInset - thumbWidth) + scrollX
-        val top = thumbTop + scrollY
-        canvas.drawRoundRect(left, top, left + thumbWidth, top + thumbHeight,
-            thumbWidth / 2, thumbWidth / 2, thumbPaint)
+        thumb.draw(canvas, scrollX, scrollY)
+    }
+
+    private fun lineLabel(fraction: Float): String {
+        val textLayout = layout ?: return ""
+        val lines = logicalLines ?: EditorLogicalLines(text ?: "").also { logicalLines = it }
+        // Map the whole thumb travel onto the full document, including the last logical line.
+        val documentY = (fraction * textLayout.height).roundToInt()
+        val offset = textLayout.getLineStart(textLayout.getLineForVertical(documentY))
+        return "${lines.lineAt(offset)}/${lines.count}"
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return super.onTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            scroller.forceFinished(true)
-            parent?.requestDisallowInterceptTouchEvent(true)
-            scrolling = false
-            val nearEdge = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) event.x <= thumbTouchWidth
-                else event.x >= width - thumbTouchWidth
-            if (maxScroll > 0 && trackHeight > 0 && thumbTravel > 0 && nearEdge &&
-                event.y in (thumbTop - thumbInset)..(thumbTop + thumbHeight + thumbInset)) {
-                thumbPointer = event.getPointerId(0)
-                thumbGrabOffset = event.y - thumbTop
-                return true
-            }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            stopFling()
+            resetVelocity()
         }
-        if (thumbPointer != MotionEvent.INVALID_POINTER_ID) {
-            val index = event.findPointerIndex(thumbPointer)
-            when (event.actionMasked) {
-                MotionEvent.ACTION_MOVE -> if (index >= 0 && maxScroll > 0 && thumbTravel > 0) {
-                    val position = (event.getY(index) - thumbGrabOffset - trackTop) / thumbTravel
-                    scrollTo(0, (position.coerceIn(0f, 1f) * maxScroll).roundToInt())
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> thumbPointer = MotionEvent.INVALID_POINTER_ID
-                MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) {
-                    thumbPointer = MotionEvent.INVALID_POINTER_ID
-                    scrolling = true // Consume the remainder of this gesture.
-                }
-            }
-            return true
+        if (thumb.onTouchEvent(event)) return true
+        if (action == MotionEvent.ACTION_DOWN && isEnabled && maxScroll > 0) {
+            velocity = VelocityTracker.obtain()
         }
-        gestures.onTouchEvent(event)
-        return scrolling || sendToEditor(event)
+
+        // Observe native document movement to add inertia at release. Passing the entire stream to
+        // TextView lets insertion, long press, and selection take priority over document scrolling.
+        if (action == MotionEvent.ACTION_POINTER_DOWN) resetVelocity()
+        velocity?.addMovement(event)
+        val beforeY = scrollY
+        val start = selectionStart
+        val end = selectionEnd
+        val softInputOnFocus = showSoftInputOnFocus
+        val suppressIme = action == MotionEvent.ACTION_UP && nativeScroll && softInputOnFocus
+        if (suppressIme) showSoftInputOnFocus = false
+        val handled = try {
+            super.onTouchEvent(event)
+        } finally {
+            if (suppressIme) showSoftInputOnFocus = true
+        }
+        when (action) {
+            MotionEvent.ACTION_MOVE -> if (velocity != null) {
+                if (start != selectionStart || end != selectionEnd || hasSelection()) resetVelocity()
+                else if (beforeY != scrollY) nativeScroll = true
+            }
+            MotionEvent.ACTION_UP -> {
+                velocity?.takeIf { nativeScroll }?.let {
+                    it.computeCurrentVelocity(1000, touchConfig.scaledMaximumFlingVelocity.toFloat())
+                    val speed = -it.yVelocity
+                    if (kotlin.math.abs(speed) >= touchConfig.scaledMinimumFlingVelocity) {
+                        scroller.fling(0, scrollY, 0, speed.roundToInt(), 0, 0, 0, maxScroll)
+                        flingActive = true
+                        postInvalidateOnAnimation()
+                    }
+                }
+                resetVelocity()
+            }
+            MotionEvent.ACTION_CANCEL -> resetVelocity()
+        }
+        return handled
     }
 
-    private fun sendToEditor(event: MotionEvent) = super.onTouchEvent(event)
 
     override fun computeScroll() {
         super.computeScroll()
-        if (!scroller.computeScrollOffset()) return
+        if (!flingActive) return
+        if (!scroller.computeScrollOffset()) {
+            flingActive = false
+            return
+        }
         scrollTo(0, scroller.currY.coerceIn(0, maxScroll))
         postInvalidateOnAnimation()
     }
 
-    fun resetScroll() {
+    override fun onDetachedFromWindow() {
+        resetVelocity()
+        stopFling()
+        thumb.reset()
+        super.onDetachedFromWindow()
+    }
+
+    private fun resetVelocity() {
+        velocity?.recycle()
+        velocity = null
+        nativeScroll = false
+    }
+
+    private fun stopFling() {
         scroller.forceFinished(true)
+        flingActive = false
+    }
+
+    fun resetScroll() {
+        stopFling()
         scrollTo(0, 0)
     }
 }
@@ -367,18 +369,33 @@ internal fun editorShape(color: Int, radius: Float) = GradientDrawable().apply {
 
 internal fun Context.editorCapsule() = editorShape(editorColor(R.color.vpn_bar_panel), editorDp(30).toFloat())
 
+internal fun Context.editorTitle(@StringRes title: Int) = AppCompatTextView(this).apply {
+    setText(title)
+    setTextColor(context.editorColor(R.color.surge_text_primary))
+    setTypeface(typeface, Typeface.BOLD)
+    maxLines = 2
+    ellipsize = TextUtils.TruncateAt.END
+    gravity = Gravity.CENTER
+    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+        this, 12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
+    )
+    ViewCompat.setAccessibilityHeading(this, true)
+}
+
+internal fun Context.editorActionTint(ink: Int = editorColor(R.color.large_editor_action_text)) = ColorStateList(
+    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+    intArrayOf(ColorUtils.setAlphaComponent(ink, 97), ink),
+)
+
 internal fun Context.editorIcon(
     @DrawableRes icon: Int,
     @StringRes label: Int,
     capsule: Boolean = false,
-    tint: Int = editorColor(R.color.vpn_bar_text),
+    tint: Int = editorColor(R.color.large_editor_action_text),
 ) = AppCompatImageButton(this).apply {
     val ink = tint
     setImageResource(icon)
-    supportImageTintList = ColorStateList(
-        arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-        intArrayOf(ColorUtils.setAlphaComponent(ink, 97), ink),
-    )
+    supportImageTintList = context.editorActionTint(ink)
     contentDescription = getString(label)
     TooltipCompat.setTooltipText(this, getText(label))
     setPadding(editorDp(12), editorDp(12), editorDp(12), editorDp(12))

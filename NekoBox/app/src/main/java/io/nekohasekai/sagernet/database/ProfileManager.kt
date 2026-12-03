@@ -94,12 +94,18 @@ object ProfileManager {
     }
 
     suspend fun updateProfile(profile: ProxyEntity) {
-        SagerDatabase.proxyDao.updateProxy(profile)
-        iterator { onUpdated(profile, false) }
+        updateProfile(listOf(profile))
     }
 
     suspend fun updateProfile(profiles: List<ProxyEntity>) {
-        SagerDatabase.proxyDao.updateProxy(profiles)
+        SagerDatabase.instance.runInTransaction {
+            val dao = SagerDatabase.proxyDao
+            // An editor can hold a detached profile across a manual reorder.
+            profiles.forEach { profile ->
+                dao.getUserOrder(profile.groupId, profile.id)?.let { profile.userOrder = it }
+            }
+            dao.updateProxy(profiles)
+        }
         profiles.forEach {
             iterator { onUpdated(it, false) }
         }

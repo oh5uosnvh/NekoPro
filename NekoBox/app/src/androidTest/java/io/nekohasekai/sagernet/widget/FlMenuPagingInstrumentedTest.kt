@@ -1,0 +1,136 @@
+package io.nekohasekai.sagernet.widget
+
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.PopupMenu
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.nekohasekai.sagernet.ui.StunActivity
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class FlMenuPagingInstrumentedTest {
+    @Test fun repeatedPushAndPopHaveBoundedLayoutAndPreserveAnchor() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            for ((gravity, direction) in listOf(Gravity.TOP to View.LAYOUT_DIRECTION_LTR,
+                Gravity.BOTTOM to View.LAYOUT_DIRECTION_RTL)) {
+                lateinit var anchor: View
+                scenario.onActivity { host ->
+                    anchor = View(host).apply { layoutDirection = direction }
+                    host.setContentView(FrameLayout(host).apply {
+                        setPadding(32, 96, 32, 96)
+                        addView(anchor, FrameLayout.LayoutParams(56, 56, gravity or Gravity.CENTER_HORIZONTAL))
+                    })
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                lateinit var popup: FlMenuPopup
+                lateinit var rootBounds: Rect
+                var layouts = 0
+                var selected = 0
+                val submenuItem = 1001
+                val leaf = 1002
+                scenario.onActivity {
+                    val menu = PopupMenu(it, anchor).menu
+                    val sub = menu.addSubMenu(0, submenuItem, 0, "More")
+                    sub.add(0, leaf, 0, "A substantially wider menu item with a title").isCheckable = true
+                    repeat(10) { n -> sub.add("Synthetic option ${n + 1}") }
+                    popup = FlMenu.showNavigation(anchor, menu) { selected = it.itemId; true }
+                    popup.contentView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
+                }
+                try {
+                    await(scenario) { popup.contentView.alpha == 1f && popup.contentView.scaleX == 1f }
+                    scenario.onActivity { rootBounds = bounds(popup.contentView) }
+                    repeat(4) {
+                        scenario.onActivity {
+                            layouts = 0
+                            assertTrue(popup.contentView.findViewById<View>(submenuItem).performClick())
+                        }
+                        await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(submenuItem) == null }
+                        scenario.onActivity {
+                            val expanded = bounds(popup.contentView)
+                            assertTrue(expanded.height() > rootBounds.height())
+                            assertTrue(layouts <= 2)
+                            if (gravity == Gravity.BOTTOM) assertEquals(rootBounds.bottom, expanded.bottom)
+                            else assertEquals(rootBounds.top, expanded.top)
+                            layouts = 0
+                            popup.contentView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+                        }
+                        await(scenario) {
+                            !popup.isTransitioning && popup.contentView.findViewById<View>(leaf) == null &&
+                                bounds(popup.contentView) == rootBounds
+                        }
+                        scenario.onActivity {
+                            assertEquals(rootBounds, bounds(popup.contentView))
+                            assertTrue(layouts <= 2)
+                            assertTrue(popup.isShowing)
+                            assertEquals(0, selected)
+                        }
+                    }
+                } finally {
+                    scenario.onActivity { popup.cancelImmediately() }
+                }
+            }
+        }
+    }
+
+    @Test fun nestedBackRebuildsTheImmediateParentFromLiveMenuState() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var popup: FlMenuPopup
+            lateinit var checkable: android.view.MenuItem
+            val parent = 1200
+            val child = 1201
+            val toggle = 1202
+            val leaf = 1203
+            scenario.onActivity { host ->
+                val anchor = host.findViewById<View>(io.nekohasekai.sagernet.R.id.toolbar)
+                val menu = PopupMenu(host, anchor).menu
+                val sub = menu.addSubMenu(0, parent, 0, "Parent")
+                checkable = sub.add(0, toggle, 0, "Current setting").apply { isCheckable = true }
+                sub.addSubMenu(0, child, 0, "Nested").add(0, leaf, 0, "Current action")
+                popup = FlMenu.showNavigation(anchor, menu) { false }
+            }
+            try {
+                await(scenario) { popup.contentView.isLaidOut }
+                scenario.onActivity { popup.contentView.findViewById<View>(parent).performClick() }
+                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(child) != null }
+                scenario.onActivity { popup.contentView.findViewById<View>(child).performClick() }
+                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(leaf) != null }
+                scenario.onActivity {
+                    checkable.isChecked = true
+                    popup.contentView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+                }
+                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(toggle) != null }
+                scenario.onActivity {
+                    assertTrue(popup.contentView.findViewById<View>(toggle).isSelected)
+                    assertNull(popup.contentView.findViewById<View>(parent))
+                }
+            } finally {
+                scenario.onActivity { popup.cancelImmediately() }
+            }
+        }
+    }
+
+    private fun bounds(view: View): Rect {
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+    }
+
+    private fun await(scenario: ActivityScenario<StunActivity>, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5000
+        do {
+            var ready = false
+            scenario.onActivity { ready = predicate() }
+            if (ready) return
+            SystemClock.sleep(16)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Popup did not reach its expected page")
+    }
+}

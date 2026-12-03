@@ -34,7 +34,10 @@ class ProfileCardAppearanceTest {
         assertEquals("?attr/colorPrimary", profile.getAttributeNS(app, "strokeColor"))
         assertEquals("@color/pre26_card_surface", profile.getAttributeNS(app, "cardBackgroundColor"))
         val title = profile.getElementsByTagName("io.nekohasekai.sagernet.widget.ProfileNameTextView").item(0) as Element
-        assertEquals("bold", title.getAttributeNS(android, "textStyle"))
+        val about = resource("layout/layout_about.xml").getElementsByTagName("TextView")
+        val reference = (0 until about.length).map { about.item(it) as Element }
+            .single { it.getAttributeNS(android, "text") == "@string/about_project_name" }
+        assertEquals(reference.getAttributeNS(android, "fontFamily"), title.getAttributeNS(android, "fontFamily"))
         assertEquals("18sp", title.getAttributeNS(android, "textSize"))
         assertEquals("@color/surge_text_primary", title.getAttributeNS(android, "textColor"))
         val fragment = File(main, "java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
@@ -43,5 +46,13 @@ class ProfileCardAppearanceTest {
         assertEquals("card.strokeWidth = if (selected) selectedStrokeWidth else 0", rendering)
         assertTrue(fragment.contains(".inflate(R.layout.layout_profile, parent, false)"))
         assertEquals("2dp", dimension("dimens_configuration_native", "card_stroke_width_selected"))
+    }
+
+    @Test fun shareMenuHasOnlyThreeDirectNodeLinkActions() {
+        val menu = resource("menu/profile_share_menu.xml")
+        assertEquals(0, menu.getElementsByTagName("menu").length)
+        val items = menu.getElementsByTagName("item")
+        assertEquals(listOf("action_standard_qr", "action_standard_clipboard", "action_node_link_file"),
+            (0 until items.length).map { (items.item(it) as Element).getAttributeNS(android, "id").substringAfter('/') })
     }
 }

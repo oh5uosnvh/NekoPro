@@ -27,13 +27,20 @@ tap_view text 'Hosts'
 assert_editor_draft '192.0.2.53' absent
 tap_view content-desc 'Close editor'
 open_overflow
-tap_view text 'DoH and hosts'
+tap_view text 'DoH and Hosts'
 tap_view text 'Hosts'
 assert_editor_draft '192.0.2.53' present
 
 tap_view content-desc 'Subscription Config File'
+wait_for_view resource-id "$pkg:id/btn_extract_dns" enabled >/dev/null
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+field, = [n for n in ET.parse(sys.stdin).iter("node") if n.get("resource-id", "").endswith(":id/editor")]
+text = field.get("text", "")
+assert all(part in text for part in ("proxies:", "fixture.example", "port: 1080", "dns:", "hosts:")), "Config must contain the entire local group source"
+'
 tap_view resource-id "$pkg:id/btn_extract_dns"
-wait_for_view text 'DoH and Hosts Manager' >/dev/null
+wait_for_view text 'DoH and Hosts' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 nodes = list(ET.parse(sys.stdin).iter("node"))
@@ -58,7 +65,7 @@ tap_view content-desc 'Navigation menu'
 wait_for_view text 'Smart routing' >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
 tap_view text 'Conversion Script'
-wait_for_view content-desc 'Reset to defaults' >/dev/null
+wait_for_view content-desc 'Template actions' enabled >/dev/null
 tap_view content-desc 'Clear draft'
 tap_view resource-id "$pkg:id/large_editor_input"
 "${adb_cmd[@]}" shell input text 'TemplateSmokeFixture'
@@ -68,13 +75,16 @@ wait_for_view text 'Built-in Templates' >/dev/null
 
 tap_view text 'Conversion Script'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
-tap_view content-desc 'Reset to defaults'
-wait_for_view content-desc 'Upload file' >/dev/null
+tap_view content-desc 'Template actions'
+wait_for_view text 'Upload' >/dev/null
+tap_view text 'Reset'
+wait_for_view content-desc 'Template actions' enabled >/dev/null
 wait_for_editor_default
 tap_view content-desc 'Close editor'
 tap_view text 'Conversion Script'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
-tap_view content-desc 'Reset to defaults'
+tap_view content-desc 'Template actions'
+tap_view text 'Reset'
 wait_for_editor_default
 tap_view content-desc 'Save'
 wait_for_view text 'Built-in Templates' >/dev/null
@@ -85,6 +95,6 @@ tap_view content-desc 'Navigation menu'
 tap_view text 'Configuration'
 wait_for_view text "$marker" >/dev/null
 open_overflow
-tap_view text 'DoH and hosts'
-wait_for_view text 'DoH and Hosts Manager' >/dev/null
+tap_view text 'DoH and Hosts'
+wait_for_view text 'DoH and Hosts' >/dev/null
 printf 'DoH/Hosts drafts survive tab changes and discard on close. Template reset persists only on Save.\n'

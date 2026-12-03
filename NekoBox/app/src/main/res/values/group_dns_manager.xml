@@ -5,10 +5,11 @@
     <string name="group_custom_direct_dns">Custom direct DNS</string>
     <string name="group_direct_dns_invalid">Enter a valid direct DNS address.</string>
     <string name="group_settings_updating">Wait for the subscription update to finish.</string>
-    <string name="group_dns_manager_title">DoH and Hosts Manager</string>
+    <string name="group_dns_manager_title">DoH and Hosts</string>
     <string name="group_dns_manager_current">Current group · %1$s</string>
     <string name="group_dns_manager_pick">Choose a group</string>
-    <string name="group_dns_manager_no_groups">No groups have DoH or Hosts settings.</string>
+    <string name="group_dns_manager_searching_groups">Checking local YAML configurations…</string>
+    <string name="group_dns_manager_no_groups">No local YAML groups have matching DoH or Hosts settings.</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">Enable group DoH</string>

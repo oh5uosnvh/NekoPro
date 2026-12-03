@@ -659,6 +659,13 @@ data class ProxyEntity(
 
     @androidx.room.Dao
     interface Dao {
+        data class UserOrder(val id: Long, val userOrder: Long)
+
+        @Query("SELECT id, userOrder FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder, id")
+        fun getUserOrders(groupId: Long): List<UserOrder>
+
+        @Query("SELECT userOrder FROM proxy_entities WHERE id = :id AND groupId = :groupId")
+        fun getUserOrder(groupId: Long, id: Long): Long?
 
         @Query("select * from proxy_entities")
         fun getAll(): List<ProxyEntity>
@@ -683,6 +690,9 @@ data class ProxyEntity(
 
         @Query("SELECT  MAX(userOrder) + 1 FROM proxy_entities WHERE groupId = :groupId")
         fun nextOrder(groupId: Long): Long?
+
+        @Query("UPDATE proxy_entities SET userOrder = :rank WHERE id = :id AND groupId = :groupId AND userOrder != :rank")
+        fun updateUserOrder(groupId: Long, id: Long, rank: Long): Int
 
         @Query(
             """UPDATE proxy_entities SET

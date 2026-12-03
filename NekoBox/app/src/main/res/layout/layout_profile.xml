@@ -57,7 +57,7 @@
                         android:textAppearance="?android:attr/textAppearanceSmall"
                         android:textColor="@color/surge_text_primary"
                         android:textSize="18sp"
-                        android:textStyle="bold"
+                        android:fontFamily="sans-serif-medium"
                         tools:text="@string/profile_name" />
                 </LinearLayout>
 

@@ -242,6 +242,7 @@
     <string name="action_from_link">From subscription</string>
     <string name="action_scan_china_apps">Scan China apps</string>
     <string name="action_export_file">Export to file</string>
+    <string name="action_export_qr">Export QR code</string>
     <string name="action_export_clipboard">Export to Clipboard</string>
     <string name="action_export">Export</string>
     <string name="action_import">Import from Clipboard</string>
