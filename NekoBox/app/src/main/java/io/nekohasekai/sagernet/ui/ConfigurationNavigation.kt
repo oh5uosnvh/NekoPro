@@ -4,8 +4,12 @@ internal object ConfigurationNavigation {
     fun groupDestination(currentIndex: Int, selectedIndex: Int): Int =
         if (selectedIndex < 0 || currentIndex == selectedIndex) 0 else selectedIndex
 
-    fun cardDestination(ids: List<Long>, selectedId: Long, bottom: Boolean): Long? =
-        if (bottom) ids.lastOrNull() else selectedId.takeIf(ids::contains) ?: ids.firstOrNull()
+    fun cardDestination(ids: List<Long>, selectedId: Long, selectedVisible: Boolean, bottom: Boolean): Long? =
+        when {
+            bottom -> ids.lastOrNull()
+            selectedVisible -> ids.firstOrNull()
+            else -> selectedId.takeIf(ids::contains) ?: ids.firstOrNull()
+        }
 }
 
 /** Keeps an explicit selection authoritative until both pager and tab strip are aligned. */

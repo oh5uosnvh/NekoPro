@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -28,13 +29,18 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationChromeInstrumentedTest {
-    @Test fun bothColumnsClipAtTheSameFixedMidpointAndRecoverOnScrollBack() = onMain { context ->
+    @Test fun singleAndDualColumnsClipAtTheInitialCardTopAndRecoverOnScrollBack() = onMain { context ->
+        assertFixedCardTop(context, 1)
+        assertFixedCardTop(context, 2)
+    }
+
+    private fun assertFixedCardTop(context: Context, columns: Int) {
         val list = ConfigurationNodeList(context).apply {
             setBackgroundColor(Color.WHITE)
             clipToPadding = false
             setPadding(0, 64, 0, 0)
             setGroupCapsuleBottom(40)
-            layoutManager = GridLayoutManager(context, 2)
+            layoutManager = if (columns == 2) GridLayoutManager(context, 2) else LinearLayoutManager(context)
             adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 override fun getItemCount() = 20
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -50,20 +56,27 @@ class ConfigurationChromeInstrumentedTest {
             }
         }
         layout(list, 240, 240)
-        assertEquals(72, list.findViewHolderForAdapterPosition(0)?.itemView?.top)
+        val baseline = 72
+        for (position in 0 until columns) {
+            assertEquals(baseline, list.findViewHolderForAdapterPosition(position)?.itemView?.top)
+        }
         fun assertRowPixels(y: Int, color: Int) {
             val frame = draw(list)
-            for (x in listOf(30, 150)) assertEquals(color, frame.getPixel(x, y))
+            for (column in 0 until columns) {
+                assertEquals(color, frame.getPixel(column * (list.width / columns) + 30, y))
+            }
             frame.recycle()
         }
-        assertRowPixels(71, Color.WHITE)
-        assertRowPixels(73, Color.BLUE)
+        assertRowPixels(baseline - 1, Color.WHITE)
+        assertRowPixels(baseline, Color.BLUE)
         list.scrollBy(0, 24)
-        assertRowPixels(55, Color.WHITE)
-        assertRowPixels(57, Color.BLUE)
-        list.scrollBy(0, -24)
-        assertRowPixels(71, Color.WHITE)
-        assertRowPixels(73, Color.BLUE)
+        assertRowPixels(baseline - 1, Color.WHITE)
+        assertRowPixels(baseline, Color.BLUE)
+        list.scrollBy(0, 31)
+        assertRowPixels(baseline, Color.WHITE)
+        list.scrollBy(0, -55)
+        assertRowPixels(baseline - 1, Color.WHITE)
+        assertRowPixels(baseline, Color.BLUE)
     }
 
     @Test fun sharedTrackAndSingleIndicatorInterpolateBetweenDifferentLabelWidths() = onMain { context ->
@@ -106,15 +119,52 @@ class ConfigurationChromeInstrumentedTest {
         frame.recycle()
     }
 
+    @Test fun configurationNavigationCentersEdgeTabsAndStretchesEvenBetweenEqualWidths() = onMain { context ->
+        val strip = GroupPillTabLayout(context).apply {
+            tabMode = TabLayout.MODE_SCROLLABLE
+            centerGroupLabels = true
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        repeat(3) {
+            strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "AAA") }, false)
+        }
+        layout(strip, 960, 160)
+        for (index in listOf(0, 2)) {
+            val view = strip.getTabAt(index)!!.view
+            val center = view.left + view.width / 2f - strip.selectionScrollX(index)
+            assertTrue(kotlin.math.abs(center - strip.width / 2f) <= 1f)
+        }
+        val attr = context.obtainStyledAttributes(intArrayOf(R.attr.colorMaterial300))
+        val accent = try { attr.getColor(0, Color.TRANSPARENT) } finally { attr.recycle() }
+        fun accentWidth(): Int {
+            val frame = draw(strip)
+            val label = strip.getTabAt(0)!!.customView!!
+            // Above the glyphs and below the top edge of the capsule.
+            val y = strip.getTabAt(0)!!.view.top + label.top + 5
+            return (0 until frame.width).count { frame.getPixel(it, y) == accent }.also { frame.recycle() }
+        }
+        strip.settleSelection(0)
+        val start = accentWidth()
+        strip.beginPageSelection(0, 1)
+        strip.renderPageSelection(.5f)
+        val middle = accentWidth()
+        strip.renderPageSelection(1f)
+        val end = accentWidth()
+        assertTrue("on $start/$end, middle was $middle", start > 0 && middle > start && middle > end)
+    }
+
     @Test fun overflowingTabsKeepBothRoundedEndsInTheViewport() = onMain { context ->
         val strip = GroupPillTabLayout(context).apply {
             tabMode = TabLayout.MODE_SCROLLABLE
+            centerGroupLabels = true
             setBackgroundColor(Color.TRANSPARENT)
         }
         repeat(20) { index ->
-            strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group $index") }, false)
+            val name = if (index == 19) "Last group with a longer name" else "Group $index"
+            strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, name) }, false)
         }
-        layout(strip, 240, 160)
+        val density = context.resources.displayMetrics.density
+        layout(strip, (240 * density).toInt(), (80 * density).toInt())
         val row = strip.getChildAt(0)
         assertTrue(row.width > strip.width)
         val color = ContextCompat.getColor(context, R.color.pre26_card_surface)
@@ -127,8 +177,25 @@ class ConfigurationChromeInstrumentedTest {
             assertEquals(Color.TRANSPARENT, frame.getPixel(0, row.top))
             assertEquals(Color.TRANSPARENT, frame.getPixel(frame.width - 1, row.top))
             assertEquals(color, frame.getPixel(frame.width / 2, row.top + 3))
+            val middleY = row.top + row.height / 2
+            assertTrue(Color.alpha(frame.getPixel(1, middleY)) > 200)
+            assertTrue(Color.alpha(frame.getPixel(frame.width - 2, middleY)) > 200)
             frame.recycle()
         }
+        val lastPosition = strip.tabCount - 1
+        val last = strip.getTabAt(lastPosition)!!.view
+        strip.scrollTo(strip.selectionScrollX(lastPosition), 0)
+        assertEquals(strip.width / 2f, row.left + last.left + last.width / 2f - strip.scrollX, 1f)
+        // A departing label must be clipped even when its animation crosses an end.
+        strip.drawLeavingPills = { it.drawColor(Color.GREEN) }
+        val frame = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
+        canvas.translate(-strip.scrollX.toFloat(), 0f)
+        strip.draw(canvas)
+        assertEquals(Color.TRANSPARENT, frame.getPixel(0, row.top))
+        assertEquals(Color.TRANSPARENT, frame.getPixel(frame.width - 1, row.top))
+        assertEquals(Color.GREEN, frame.getPixel(frame.width / 2, row.top + row.height / 2))
+        frame.recycle()
     }
 
     @Test fun emptySearchShowsThemeSpecificStroke() = onMain { context ->

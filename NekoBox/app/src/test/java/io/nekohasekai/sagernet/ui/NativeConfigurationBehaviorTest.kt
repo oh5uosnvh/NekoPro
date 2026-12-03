@@ -42,12 +42,13 @@ class NativeConfigurationBehaviorTest {
         assertEquals(0, ConfigurationNavigation.groupDestination(2, -1))
         assertEquals(0, ConfigurationNavigation.groupDestination(0, 0))
     }
-    @Test fun titleTargetsOnlyCardsInTheVisibleGroup() {
+    @Test fun titleLocatesOffscreenSelectionOrReturnsToTopAndLongPressGoesToBottom() {
         val ids = listOf(3L, 5L, 9L)
-        repeat(2) { assertEquals(5L, ConfigurationNavigation.cardDestination(ids, 5L, false)) }
-        assertEquals(3L, ConfigurationNavigation.cardDestination(ids, 7L, false))
-        assertEquals(9L, ConfigurationNavigation.cardDestination(ids, 5L, true))
-        assertNull(ConfigurationNavigation.cardDestination(emptyList(), 5L, true))
+        assertEquals(5L, ConfigurationNavigation.cardDestination(ids, 5L, selectedVisible = false, bottom = false))
+        assertEquals(3L, ConfigurationNavigation.cardDestination(ids, 5L, selectedVisible = true, bottom = false))
+        assertEquals(3L, ConfigurationNavigation.cardDestination(ids, 7L, selectedVisible = false, bottom = false))
+        assertEquals(9L, ConfigurationNavigation.cardDestination(ids, 5L, selectedVisible = true, bottom = true))
+        assertNull(ConfigurationNavigation.cardDestination(emptyList(), 5L, selectedVisible = false, bottom = false))
     }
     private data class Node(val id: Int, val group: Long, val name: String)
     @Test fun globalAndGroupSearchAreIndependentOfLatencyScope() {

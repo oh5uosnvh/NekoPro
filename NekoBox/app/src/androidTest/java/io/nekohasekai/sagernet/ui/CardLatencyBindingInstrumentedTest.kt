@@ -14,12 +14,16 @@ import android.view.View
 import android.view.Window
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.snackbar.Snackbar
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.LatencySpinnerView
 import io.nekohasekai.sagernet.widget.LatencyTestStrip
+import io.nekohasekai.sagernet.widget.useCardSurface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +34,73 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
+    @Test fun latencyOverlayUsesSnackbarDimensionsAndLeavesCardsInPlace() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var overlay: LatencyTestOverlay
+            lateinit var cards: FrameLayout
+            lateinit var anchor: View
+            lateinit var reference: Snackbar
+            lateinit var windowContent: FrameLayout
+            lateinit var cardBounds: Rect
+            scenario.onActivity { activity ->
+                windowContent = activity.findViewById(android.R.id.content)
+                cards = FrameLayout(activity)
+                anchor = View(activity)
+                cards.addView(anchor, FrameLayout.LayoutParams(1, 1).apply { topMargin = 160 })
+                windowContent.addView(cards, FrameLayout.LayoutParams(-1, -1))
+                reference = Snackbar.make(cards, "0/0", Snackbar.LENGTH_INDEFINITE).useCardSurface()
+                reference.show()
+            }
+            afterFrames(scenario)
+            scenario.onActivity {
+                cardBounds = windowRect(cards)
+                overlay = LatencyTestOverlay(windowContent, anchor) { error("No cancel expected") }
+                overlay.running(0, 42, 0)
+            }
+            afterFrames(scenario)
+            lateinit var strip: LatencyTestStrip
+            lateinit var stripBounds: Rect
+            scenario.onActivity {
+                // Find the overlay added after the stand-in cards, independently of MainActivity's strip.
+                strip = windowContent.getChildAt(windowContent.childCount - 1).findViewById(R.id.latency_test_strip)
+                stripBounds = windowRect(strip)
+                assertEquals(windowRect(anchor).top, stripBounds.top)
+                assertEquals(reference.view.width, strip.width)
+                assertEquals(reference.view.height, strip.height)
+                assertEquals(cardBounds, windowRect(cards))
+                val expectedFill = ContextCompat.getColor(strip.context, R.color.vpn_bar_panel)
+                fun backgroundPixel(view: View): Int {
+                    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                    return try {
+                        view.background.draw(android.graphics.Canvas(bitmap))
+                        bitmap.getPixel(view.width / 2, view.height / 2)
+                    } finally { bitmap.recycle() }
+                }
+                assertEquals(expectedFill, backgroundPixel(strip))
+                assertEquals(expectedFill, backgroundPixel(reference.view))
+                overlay.completed(41, 1, false)
+                assertFalse(strip.performClick())
+                assertEquals(stripBounds, windowRect(strip))
+            }
+            afterFrames(scenario, 430L)
+            scenario.onActivity {
+                assertEquals(stripBounds, windowRect(strip))
+                assertEquals(cardBounds, windowRect(cards))
+                assertEquals(LatencyTestStrip.State.RESULT, strip.state)
+                assertEquals(41, strip.displayedAvailable)
+                assertEquals(1, strip.displayedFailed)
+                anchor.visibility = View.GONE
+            }
+            afterFrames(scenario)
+            scenario.onActivity {
+                assertFalse(strip.isShown)
+                overlay.release()
+                reference.dismiss()
+                windowContent.removeView(cards)
+            }
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 26)
     @Test fun stripAndPendingCardKeepAnimatingWhileMainIsBusy() = withAnimationsEnabled {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -118,6 +189,9 @@ class CardLatencyBindingInstrumentedTest {
                 assertTrue(stripSpinner.hasAnimationStarted)
                 assertTrue(secondSpinner.hasAnimationStarted)
                 strip.showResult(1, 0, interrupted = true)
+            }
+            afterFrames(scenario, 430L)
+            scenario.onActivity {
                 assertEquals(View.INVISIBLE, stripSpinner.visibility)
                 assertFalse(stripSpinner.hasAnimationStarted)
                 (host.parent as FrameLayout).removeView(host)
@@ -167,15 +241,15 @@ class CardLatencyBindingInstrumentedTest {
         }
     }
 
-    private fun afterFrames(scenario: ActivityScenario<MainActivity>) {
+    private fun afterFrames(scenario: ActivityScenario<MainActivity>, waitMillis: Long = 250L) {
         val latch = CountDownLatch(1)
         scenario.onActivity {
-            // Let the 220 ms strip entrance finish and both spinner nodes reach RenderThread.
+            // Let the requested animation phase finish and the view nodes reach RenderThread.
             Handler(it.mainLooper).postDelayed({
                 Choreographer.getInstance().postFrameCallback {
                     Choreographer.getInstance().postFrameCallback { latch.countDown() }
                 }
-            }, 250L)
+            }, waitMillis)
         }
         assertTrue(latch.await(3, TimeUnit.SECONDS))
     }

@@ -1,22 +1,24 @@
 package io.nekohasekai.sagernet.widget
 
-import android.content.res.Configuration
-import android.graphics.Color
+import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import androidx.core.content.ContextCompat
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 
-internal fun Snackbar.useCardSurface(): Snackbar = apply {
-    val context = view.context
-    val resources = context.resources
-    val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    val ink = if (night) Color.WHITE else Color.BLACK
-    setBackgroundTintList(null)
-    view.background = GradientDrawable().apply {
-        cornerRadius = resources.getDimension(R.dimen.ui_unified_snackbar_radius)
-        setColor(ContextCompat.getColor(context, R.color.pre26_card_surface))
+internal object TransientBarSurface {
+    fun background(context: Context) = GradientDrawable().apply {
+        cornerRadius = context.resources.getDimension(R.dimen.ui_unified_snackbar_radius)
+        setColor(ContextCompat.getColor(context, R.color.vpn_bar_panel))
     }
+
+    fun foreground(context: Context): Int = ContextCompat.getColor(context, R.color.vpn_bar_text)
+}
+
+internal fun Snackbar.useCardSurface(): Snackbar = apply {
+    val ink = TransientBarSurface.foreground(view.context)
+    setBackgroundTintList(null)
+    view.background = TransientBarSurface.background(view.context)
     setTextColor(ink)
     setActionTextColor(ink)
 }

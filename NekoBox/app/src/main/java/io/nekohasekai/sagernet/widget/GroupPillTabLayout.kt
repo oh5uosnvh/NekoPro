@@ -75,10 +75,13 @@ class GroupPillTabLayout @JvmOverloads constructor(
     internal fun selectionScrollX(position: Int): Int {
         val view = getTabAt(position)?.view ?: return scrollX
         val row = getChildAt(0)
-        val max = (row.width - (width - paddingLeft - paddingRight)).coerceAtLeast(0)
-        return (view.left + view.width / 2f - (width - paddingLeft - paddingRight) / 2f)
-            .roundToInt().coerceIn(0, max)
+        val viewport = width - paddingLeft - paddingRight
+        return (row.left - paddingLeft + view.left + (view.width - viewport) / 2f)
+            .roundToInt().coerceIn(0, scrollRange())
     }
+
+    internal fun scrollRange(): Int =
+        (getChildAt(0).width - (width - paddingLeft - paddingRight)).coerceAtLeast(0)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -163,35 +166,34 @@ class GroupPillTabLayout @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         val row = getChildAt(0)
+        if (tabCount == 0 || row.height <= 0 || width <= paddingLeft + paddingRight) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        // The row's end padding centers the first and last names. It must not
+        // change the shell's width or position as that row scrolls behind it.
+        track.set((scrollX + paddingLeft).toFloat(), row.top.toFloat(),
+            (scrollX + width - paddingRight).toFloat(), row.bottom.toFloat())
+        val radius = track.height() / 2f
+        paint.color = surface
+        canvas.drawRoundRect(track, radius, radius, paint)
+
         val stripSave = canvas.save()
-        if (tabCount > 0 && row.width > 0 && row.height > 0) {
-            // Keep the outer capsule stationary when the labels overflow the viewport.
-            val left = maxOf(row.left + row.paddingLeft, scrollX + paddingLeft)
-            val right = minOf(row.right - row.paddingRight, scrollX + width - paddingRight)
-            track.set(left.toFloat(), row.top.toFloat(), right.toFloat(), row.bottom.toFloat())
-            val radius = track.height() / 2f
-            paint.color = surface
-            canvas.drawRoundRect(track, radius, radius, paint)
-            path.rewind()
-            path.addRoundRect(track, radius, radius, Path.Direction.CW)
-            canvas.clipPath(path)
-            if (indicatorBounds()) {
-                paint.color = accent
-                val selectionRadius = indicator.height() / 2f
-                canvas.drawRoundRect(indicator, selectionRadius, selectionRadius, paint)
-            }
+        path.rewind()
+        path.addRoundRect(track, radius, radius, Path.Direction.CW)
+        canvas.clipPath(path)
+        if (indicatorBounds()) {
+            paint.color = accent
+            val selectionRadius = indicator.height() / 2f
+            canvas.drawRoundRect(indicator, selectionRadius, selectionRadius, paint)
         }
         super.dispatchDraw(canvas)
-        canvas.restoreToCount(stripSave)
-        // Children are in strip coordinates. Ghosts use viewport coordinates so
-        // they can still draw past the new strip edge after deleting the last tab.
+        // Departing labels use viewport coordinates but share the shell's clip.
         drawLeavingPills?.let { draw ->
-            val save = canvas.save()
             canvas.translate(scrollX.toFloat(), 0f)
-            canvas.clipRect(0, 0, width, height)
             draw(canvas)
-            canvas.restoreToCount(save)
         }
+        canvas.restoreToCount(stripSave)
     }
 
     override fun onDetachedFromWindow() {

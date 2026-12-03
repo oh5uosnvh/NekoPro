@@ -19,6 +19,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -271,8 +272,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 override fun onOpenDrawer() {
                     (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
                 }
-                override fun onTitleClicked() = scrollToSelectedProfile()
-                override fun onTitleLongClicked() = scrollToSelectedProfile(bottom = true)
+                override fun onTitleClicked() = scrollFromTitle()
+                override fun onTitleLongClicked() = scrollFromTitle(bottom = true)
                 override fun onAddClicked(anchor: View) {
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_add)?.subMenu,
                         anchor, { onMenuItemClick(it) })
@@ -290,10 +291,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         tabLayout = view.findViewById(R.id.group_tab)
         tabLayout.centerGroupLabels = true
         groupPillMotion = GroupPillMotion(tabLayout)
-        var latencyRowHeight = 0
         fun updateGroupHeader() {
             val capsuleBottom = if (tabLayout.isGone) 0 else tabLayout.bottom
-            val height = capsuleBottom + latencyRowHeight
+            val height = capsuleBottom
             if (groupHeaderHeight != height || groupCapsuleBottom != capsuleBottom) {
                 groupHeaderHeight = height
                 groupCapsuleBottom = capsuleBottom
@@ -302,10 +302,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
         }
-        if (!select) latencyOverlay = LatencyTestOverlay(view, { height ->
-            latencyRowHeight = height
-            updateGroupHeader()
-        }) { activeLatencyDialog?.cancel?.invoke() }
+        if (!select) {
+            val windowContent = requireActivity().findViewById<FrameLayout>(android.R.id.content)
+            val anchor = view.findViewById<View>(R.id.group_list_foreground)
+            latencyOverlay = LatencyTestOverlay(windowContent, anchor) { activeLatencyDialog?.cancel?.invoke() }
+        }
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateGroupHeader()
             if (!restoringPager && groupSelection.pendingId == null && !tabLayout.isViewportLocked &&
@@ -395,12 +396,18 @@ class ConfigurationFragment @JvmOverloads constructor(
         updateDisplayMenuItems()
     }
 
-    private fun scrollToSelectedProfile(bottom: Boolean = false) {
+    private fun scrollFromTitle(bottom: Boolean = false) {
         val fragment = getCurrentGroupFragment() ?: return
         val nodes = fragment.adapter ?: return
         val selectedProxy = selectedItem?.id ?: DataStore.selectedProxy
+        val manager = fragment.layoutManager
+        val selectedIndex = nodes.configurationIdList.indexOf(selectedProxy)
+        val selectedVisible = selectedIndex >= 0 && selectedIndex in
+            manager.findFirstCompletelyVisibleItemPosition()..manager.findLastCompletelyVisibleItemPosition()
+        val target = ConfigurationNavigation.cardDestination(
+            nodes.configurationIdList, selectedProxy, selectedVisible, bottom,
+        ) ?: return
         cancelSelectedCardJump()
-        val target = ConfigurationNavigation.cardDestination(nodes.configurationIdList, selectedProxy, bottom) ?: return
         selectedCardScroller = SelectedProfileScroller(fragment.configurationListView).also {
             it.scrollTo(target) { nodes.configurationIdList.toList() }
         }
@@ -2052,7 +2059,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val list = configurationListView
             val overlayClearance = resources.getDimensionPixelSize(R.dimen.vpn_bar_scroll_clearance)
             val baseBottomPadding = if (activity is MainActivity && !select) overlayClearance else 0
-            // Drawing through the padding lets cards scroll under the pill and clear it at the end.
+            // Bottom padding reserves space for the control bar as the last cards scroll into view.
             ViewCompat.setOnApplyWindowInsetsListener(list) { _, insets ->
                 list.updatePadding(bottom = baseBottomPadding + insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
                 insets

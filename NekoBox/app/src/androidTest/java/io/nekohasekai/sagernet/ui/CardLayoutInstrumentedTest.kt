@@ -3,9 +3,13 @@ package io.nekohasekai.sagernet.ui
 import android.content.res.Configuration
 import android.view.View
 import android.view.View.MeasureSpec
+import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -82,6 +86,54 @@ class CardLayoutInstrumentedTest {
                 assertEquals(localHeight, row.height)
                 assertEquals(localFooterTop, (status.parent as View).top)
             }
+        }
+    }
+
+    @Test fun aboutCardsShareOneScrollOffsetWhileToolbarStaysFixed() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.displayFragmentWithId(R.id.nav_about)
+                activity.supportFragmentManager.executePendingTransactions()
+            }
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            var verified = false
+            repeat(100) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    if (verified) return@onActivity
+                    val scroll = activity.findViewById<NestedScrollView>(R.id.about_scroll) ?: return@onActivity
+                    val list = scroll.findViewById<RecyclerView>(R.id.mal_recyclerview) ?: return@onActivity
+                    if (list.childCount != 2 || scroll.height == 0) return@onActivity
+                    val intro = scroll.findViewById<View>(R.id.title_card)
+                    val toolbar = (scroll.parent as View).findViewById<View>(R.id.toolbar)
+                    // Give the test the same scroll range even on a tall emulator viewport.
+                    val content = scroll.getChildAt(0)
+                    val viewport = minOf(scroll.height, content.height - 32)
+                    scroll.layoutParams = (scroll.layoutParams as LinearLayout.LayoutParams).apply {
+                        height = viewport
+                        weight = 0f
+                    }
+                    scroll.measure(MeasureSpec.makeMeasureSpec(scroll.width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(viewport, MeasureSpec.EXACTLY))
+                    scroll.layout(scroll.left, scroll.top, scroll.right, scroll.top + viewport)
+                    val cards = listOf(intro, list.getChildAt(0), list.getChildAt(1))
+                    fun screenTop(view: View): Int = IntArray(2).also(view::getLocationInWindow)[1]
+                    val toolbarTop = screenTop(toolbar)
+                    val baseline = cards.map(::screenTop)
+                    assertTrue(baseline[1] > baseline[0] + cards[0].height)
+                    assertTrue(baseline[2] > baseline[1] + cards[1].height)
+                    for (offset in listOf(4, 12, 32, 0)) {
+                        scroll.scrollTo(0, offset)
+                        assertEquals(offset, scroll.scrollY)
+                        assertEquals(baseline.map { it - offset }, cards.map(::screenTop))
+                        assertEquals(toolbarTop, screenTop(toolbar))
+                    }
+                    verified = true
+                }
+                if (verified) return
+                android.os.SystemClock.sleep(25)
+            }
+            assertTrue("About cards never laid out", verified)
         }
     }
 

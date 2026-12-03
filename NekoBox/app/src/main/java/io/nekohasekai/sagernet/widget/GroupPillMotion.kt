@@ -11,6 +11,7 @@ import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.doOnPreDraw
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import com.google.android.material.tabs.TabLayout
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Animates stable pills between their old and new viewport bounds after one layout. */
@@ -42,6 +43,9 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
         alignSelection: () -> Unit,
     ) {
         val scroll = strip.scrollX
+        // Preserve a manually browsed viewport, or keep the selected name centered
+        // when a mutation changes the first or last slot and its scroll padding.
+        val wasCentered = before[selectedId]?.let { abs(scroll - strip.selectionScrollX(it.position)) <= 1 } == true
         val frames = pendingFrames ?: before.mapNotNull { (id, tab) ->
             frame(tab)?.let { id to it }
         }.toMap()
@@ -72,12 +76,9 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
             alignSelection()
             val selectedTab = bound[selectedId]
             strip.settleSelection(selectedTab?.position ?: -1)
-            val selectedView = selectedTab?.view
-            val maxScroll = (strip.getChildAt(0).width - strip.width).coerceAtLeast(0)
-            val clamped = scroll.coerceIn(0, maxScroll)
-            val endScroll = if (revealSelection && selectedView != null &&
-                (selectedView.left < clamped || selectedView.right > clamped + strip.width)
-            ) ((selectedView.left + selectedView.right - strip.width) / 2).coerceIn(0, maxScroll) else clamped
+            val endScroll = if ((revealSelection || wasCentered) && selectedTab != null) {
+                strip.selectionScrollX(selectedTab.position)
+            } else scroll.coerceIn(0, strip.scrollRange())
 
             strip.updateLockedViewport(endScroll)
             val target = bound.mapNotNull { (id, tab) -> frame(tab)?.let { id to it } }.toMap()

@@ -2,5 +2,4 @@
 <resources>
     <color name="pre26_group_pill_surface">#121315</color>
     <color name="pre26_group_pill_outline">#80FFFFFF</color>
-    <color name="pre26_latency_strip_surface">#252628</color>
 </resources>

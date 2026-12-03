@@ -13,7 +13,7 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private val decoratedBounds = Rect()
     private var groupCapsuleBottom = 0
     private var firstRowInset: Int? = null
-    private var clipTop = 0f
+    private var clipTop = 0
 
     internal fun setGroupCapsuleBottom(bottom: Int) {
         groupCapsuleBottom = bottom
@@ -34,8 +34,9 @@ class ConfigurationNodeList @JvmOverloads constructor(
             getDecoratedBoundsWithMargins(card, decoratedBounds)
             firstRowInset = card.top - decoratedBounds.top
         }
-        val initialCardTop = paddingTop + (firstRowInset ?: 0)
-        val next = if (groupCapsuleBottom > 0) (groupCapsuleBottom + initialCardTop) / 2f else 0f
+        // Use the zero-offset card frame, not its current scrolled position.
+        // Both spans use the same row spacing and therefore the same draw clip.
+        val next = maxOf(groupCapsuleBottom, paddingTop + (firstRowInset ?: 0))
         if (next != clipTop) {
             clipTop = next
             invalidate()
@@ -43,13 +44,13 @@ class ConfigurationNodeList @JvmOverloads constructor(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        if (clipTop == 0f) {
+        if (clipTop == 0) {
             super.dispatchDraw(canvas)
             return
         }
         val save = canvas.save()
         // Clip the whole child pass, including both columns and card actions.
-        canvas.clipRect(0f, clipTop, width.toFloat(), height.toFloat())
+        canvas.clipRect(0, clipTop, width, height)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(save)
     }

@@ -84,6 +84,11 @@ class ConfigurationGroupMotionInstrumentedTest {
                 assertEquals(1, strip.selectedTabPosition)
                 assertTrue(transition.isActive)
                 assertFalse(firstCardPresented)
+                strip.getTabAt(3)?.view?.performClick()
+                assertEquals(3, pager.currentItem)
+                assertEquals(1, strip.selectedTabPosition)
+                strip.getTabAt(5)?.view?.performClick()
+                assertEquals(5, pager.currentItem)
                 ready = true
             }
             waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 5 }
@@ -92,6 +97,8 @@ class ConfigurationGroupMotionInstrumentedTest {
                 assertEquals(6L to true, preparations.last())
                 assertEquals(5, strip.selectedTabPosition)
                 assertEquals(strip.selectionScrollX(5), strip.scrollX)
+                val center = strip.getTabAt(5)!!.view.let { it.left + it.width / 2f } - strip.scrollX
+                assertEquals(strip.width / 2f, center, 1f)
                 assertEquals(0f, pager.getChildAt(0).translationX, 0f)
                 assertTrue(pager.isUserInputEnabled)
                 pager.unregisterOnPageChangeCallback(transition)
