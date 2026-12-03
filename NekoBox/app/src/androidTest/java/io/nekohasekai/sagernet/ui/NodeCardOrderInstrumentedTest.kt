@@ -38,7 +38,8 @@ class NodeCardOrderInstrumentedTest {
             .put("profiles", JSONArray(nodes.map { BackupRepository.encodeParcel(it) }))
         val decoded = BackupRepository.prepare(backup, BackupRepository.Selection(true, false, false))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        Room.inMemoryDatabaseBuilder(context, SagerDatabase::class.java).build().use { db ->
+        val db = Room.inMemoryDatabaseBuilder(context, SagerDatabase::class.java).build()
+        try {
             val dao = db.proxyDao()
             db.groupDao().createGroup(checkNotNull(decoded.groups).single())
             dao.insert(checkNotNull(decoded.profiles))
@@ -54,6 +55,8 @@ class NodeCardOrderInstrumentedTest {
             assertTrue(NodeCardOrder.move(order, 257, 1))
             assertTrue(NodeCardOrderStore.persist(db, group.id, GroupOrder.CUSTOM_MANUAL, order.toList()))
             assertEquals(order, dao.getIdsByGroup(group.id))
+        } finally {
+            db.close()
         }
     }
 }
