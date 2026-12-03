@@ -17,7 +17,7 @@ class CompactNavigationBehaviorTest {
             .newDocumentBuilder().parse(File("src/main/res/menu/main_drawer_menu.xml"))
         val items = xml.getElementsByTagName("item")
         val expected = listOf("configuration", "group", "route", "settings", "mode_rule",
-            "mode_global", "logcat", "traffic", "tools", "about").map { "@+id/nav_$it" }
+            "mode_global", "logcat", "traffic", "tools", "about", "builtin_templates").map { "@+id/nav_$it" }
         assertEquals(expected, (0 until items.length).map {
             (items.item(it) as org.w3c.dom.Element).getAttributeNS(android, "id")
         })
@@ -35,13 +35,13 @@ class CompactNavigationBehaviorTest {
     @Test fun modeChecksSurviveEveryPageChange() {
         val rule = 101
         val global = 102
-        for (mode in listOf(0, 1)) for (page in 1..8) {
+        for (mode in listOf(0, 1)) for (page in 1..9) {
             fun checked(id: Int) = CompactNavigationSelection.isChecked(id, page, mode, rule, global)
             assertTrue(checked(page))
-            assertFalse(checked(if (page == 8) 1 else page + 1))
+            assertFalse(checked(if (page == 9) 1 else page + 1))
             assertEquals(mode != 1, checked(rule))
             assertEquals(mode == 1, checked(global))
-            assertEquals(2, (1..8).count(::checked) + listOf(rule, global).count(::checked))
+            assertEquals(2, (1..9).count(::checked) + listOf(rule, global).count(::checked))
         }
     }
 
