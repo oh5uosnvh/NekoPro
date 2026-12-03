@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -15,6 +16,7 @@ import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class FlMenuPagingInstrumentedTest {
@@ -24,15 +26,19 @@ class FlMenuPagingInstrumentedTest {
                 Gravity.BOTTOM to View.LAYOUT_DIRECTION_RTL)) {
                 lateinit var anchor: View
                 scenario.onActivity { host ->
+                    fun dp(value: Int) = (value * host.resources.displayMetrics.density).roundToInt()
                     anchor = View(host).apply { layoutDirection = direction }
                     host.setContentView(FrameLayout(host).apply {
-                        setPadding(32, 96, 32, 96)
-                        addView(anchor, FrameLayout.LayoutParams(56, 56, gravity or Gravity.CENTER_HORIZONTAL))
+                        // Leave less room on the outside than a root menu needs.
+                        // BOTTOM only places the trigger; FlMenu chooses its own side.
+                        setPadding(dp(32), dp(48), dp(32), dp(48))
+                        addView(anchor, FrameLayout.LayoutParams(dp(56), dp(56), gravity or Gravity.CENTER_HORIZONTAL))
                     })
                 }
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync()
                 lateinit var popup: FlMenuPopup
                 lateinit var rootBounds: Rect
+                lateinit var rootGeometry: String
                 var layouts = 0
                 var selected = 0
                 val submenuItem = 1001
@@ -47,14 +53,24 @@ class FlMenuPagingInstrumentedTest {
                     popup.contentView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
                 }
                 try {
+                    val expectAbove = gravity == Gravity.BOTTOM
+                    val fixture = "gravity=$gravity direction=$direction"
                     await(scenario) {
                         val surface = popup.contentView
                         surface.isLaidOut && surface.alpha == 1f && surface.scaleX == 1f &&
                             surface.scaleY == 1f && surface.translationX == 0f && surface.translationY == 0f
                     }
-                    scenario.onActivity { rootBounds = bounds(popup.contentView) }
+                    scenario.onActivity {
+                        val anchorBounds = bounds(anchor)
+                        rootBounds = bounds(popup.contentView)
+                        rootGeometry = geometry(popup)
+                        val side = if (expectAbove) "above" else "below"
+                        assertTrue("$fixture root must open $side anchor=$anchorBounds $rootGeometry",
+                            if (expectAbove) rootBounds.bottom <= anchorBounds.top
+                            else rootBounds.top >= anchorBounds.bottom)
+                    }
                     repeat(4) { cycle ->
-                        val step = "gravity=$gravity direction=$direction cycle=${cycle + 1}"
+                        val step = "$fixture cycle=${cycle + 1}"
                         scenario.onActivity {
                             layouts = 0
                             assertTrue(popup.contentView.findViewById<View>(submenuItem).performClick())
@@ -68,8 +84,9 @@ class FlMenuPagingInstrumentedTest {
                             assertTrue("$step submenu must scroll", (leafRow.parent.parent as ScrollView).canScrollVertically(1))
                             assertTrue("$step submenu height", expanded.height() > rootBounds.height())
                             assertTrue("$step push layouts=$layouts", layouts <= 2)
-                            if (gravity == Gravity.BOTTOM) assertEquals(step, rootBounds.bottom, expanded.bottom)
-                            else assertEquals(step, rootBounds.top, expanded.top)
+                            val placement = "$step root[$rootGeometry] push[${geometry(popup)}]"
+                            if (expectAbove) assertEquals(placement, rootBounds.bottom, expanded.bottom)
+                            else assertEquals(placement, rootBounds.top, expanded.top)
                             layouts = 0
                             assertTrue(surface.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)))
                         }
@@ -77,7 +94,8 @@ class FlMenuPagingInstrumentedTest {
                         scenario.onActivity {
                             assertNull("$step outgoing leaf", popup.contentView.findViewById<View>(leaf))
                             assertNotNull("$step restored root", popup.contentView.findViewById<View>(submenuItem))
-                            assertEquals(step, rootBounds, bounds(popup.contentView))
+                            assertEquals("$step root[$rootGeometry] pop[${geometry(popup)}]",
+                                rootBounds, bounds(popup.contentView))
                             assertTrue("$step pop layouts=$layouts", layouts <= 2)
                             assertTrue(popup.isShowing)
                             assertEquals(0, selected)
@@ -131,6 +149,14 @@ class FlMenuPagingInstrumentedTest {
         val location = IntArray(2)
         view.getLocationOnScreen(location)
         return Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+    }
+
+    private fun geometry(popup: FlMenuPopup): String {
+        val surface = popup.contentView
+        val decor = surface.rootView
+        val request = decor.layoutParams as WindowManager.LayoutParams
+        return "surface=${bounds(surface)} decor=${bounds(decor)} " +
+            "request=(${request.x},${request.y}) ${request.width}x${request.height} gravity=${request.gravity}"
     }
 
     private fun await(scenario: ActivityScenario<StunActivity>, predicate: () -> Boolean) {

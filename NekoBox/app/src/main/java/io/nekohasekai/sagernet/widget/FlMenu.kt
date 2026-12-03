@@ -109,10 +109,8 @@ internal class FlMenuPopup(
         onCancelled?.invoke()
     }
     private var exitCompleted = false
-    private var lastX = 0
-    private var lastY = 0
     private var aboveAnchor = false
-    private var anchorEdgeY = 0
+    private var anchorEdgeY: Int? = null
     private var pageAnimator: ValueAnimator? = null
     private var pageTransition: PageTransition? = null
     private var removed = false
@@ -192,8 +190,7 @@ internal class FlMenuPopup(
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
 
-        // Measure against the real anchor room. At this point the popup has no
-        // y yet, so using lastY here makes the first page height depend on 0.
+        // Measure against the real anchor room before choosing the popup side.
         page.view.measure(
             View.MeasureSpec.makeMeasureSpec((width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
@@ -218,11 +215,8 @@ internal class FlMenuPopup(
             y = max(location[1] - dp(2) - height, screen.top + dp(8))
             aboveAnchor = true
         }
-        lastX = x
-        lastY = y
-        anchorEdgeY = if (aboveAnchor) y + height else y
-
-        setWindowSize(width, height)
+        this.width = width
+        this.height = height
         val root = anchor.rootView
         val origin = windowOrigin(root)
         anchor.addOnAttachStateChangeListener(anchorAttach)
@@ -292,28 +286,29 @@ internal class FlMenuPopup(
             dp(if (compact) 96 else 144), dp(360), screen.width(), dp(8))
     }
 
-    private fun pageHeight(page: Page, width: Int, screen: Rect): Int {
+    private fun pageHeight(page: Page, width: Int, screen: Rect, edgeY: Int): Int {
         page.view.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val content = max(page.view.measuredHeight, dp(48))
-        val available = if (aboveAnchor) anchorEdgeY - screen.top - dp(8)
-            else screen.bottom - anchorEdgeY - dp(8)
+        val available = if (aboveAnchor) edgeY - screen.top - dp(8)
+            else screen.bottom - edgeY - dp(8)
         return (content + surface.paddingTop + surface.paddingBottom)
             .coerceAtMost(available.coerceAtLeast(1))
     }
 
-    private fun setWindowSize(width: Int, height: Int) {
-        if (isShowing) {
-            val origin = windowOrigin(anchor.rootView)
-            update(lastX - origin[0], lastY - origin[1], width, height)
-        } else {
-            this.width = width
-            this.height = height
-        }
+    private fun moveWindow(bounds: Rect) {
+        val origin = windowOrigin(anchor.rootView)
+        update(bounds.left - origin[0], bounds.top - origin[1], bounds.width(), bounds.height())
     }
 
-    private fun surfaceWidth(): Int = width.takeIf { it > 0 } ?: surface.width
+    private fun popupBounds(): Rect {
+        // The transparent background and surface fill the popup decor. Read
+        // the fitted frame there so the entrance transform cannot affect it.
+        val decor = surface.rootView
+        val location = IntArray(2).also(decor::getLocationOnScreen)
+        return Rect(location[0], location[1], location[0] + decor.width, location[1] + decor.height)
+    }
 
     /** One menu level as a scrollable page of rows. */
     private fun buildPage(level: Menu, title: CharSequence?): Page {
@@ -495,27 +490,26 @@ internal class FlMenuPopup(
         current = next
         val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val direction = if (rtl) -1f else 1f
+        val start = popupBounds()
+        // Capture the first laid-out edge once for the lifetime of this popup.
+        // WindowManager can fit the window differently from the show request.
+        val edgeY = anchorEdgeY ?: (if (aboveAnchor) start.bottom else start.top).also { anchorEdgeY = it }
         val screen = visibleFrame()
         val width = measureWidth(next, screen)
-        val targetHeight = pageHeight(next, (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1), screen)
-        val startWidth = surfaceWidth()
-        val startHeight = height
-        val startX = lastX
+        val innerWidth = (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
+        val targetHeight = pageHeight(next, innerWidth, screen, edgeY)
         val targetX = popupX(width, screen)
-        val startY = lastY
-        val targetY = if (aboveAnchor) anchorEdgeY - targetHeight else anchorEdgeY
-        val start = Rect(startX, startY, startX + startWidth, startY + startHeight)
+        val targetY = if (aboveAnchor) edgeY - targetHeight else edgeY
         val end = Rect(targetX, targetY, targetX + width, targetY + targetHeight)
         val envelope = Rect(start).apply { union(end) }
         val motion = PageTransition(from, next, end)
         pageTransition = motion
 
         // Freeze both scroll viewports for the duration of the slide.
-        val innerWidth = (width - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
         val pad = surface.paddingTop + surface.paddingBottom
-        val outgoingWidth = (startWidth - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
+        val outgoingWidth = (start.width() - surface.paddingLeft - surface.paddingRight).coerceAtLeast(1)
         fun pageParams(w: Int, h: Int) = FrameLayout.LayoutParams(w, (h - pad).coerceAtLeast(1), Gravity.LEFT or Gravity.TOP)
-        from.view.layoutParams = pageParams(outgoingWidth, startHeight)
+        from.view.layoutParams = pageParams(outgoingWidth, start.height())
         from.view.setBackgroundColor(popupFill)
         next.view.setBackgroundColor(popupFill)
         val params = pageParams(innerWidth, targetHeight)
@@ -538,17 +532,16 @@ internal class FlMenuPopup(
         }
         // Relayout the window only at setup/settle. Start after both frozen pages
         // have been laid out in the envelope. The animator only changes draw properties.
-        lastX = envelope.left
-        lastY = envelope.top
-        drawFrame(0f, lastX, lastY)
-        setWindowSize(envelope.width(), envelope.height())
+        drawFrame(0f, start.left, start.top)
+        moveWindow(envelope)
         surface.doOnLayout {
             if (pageTransition !== motion) return@doOnLayout
-            drawFrame(0f, lastX, lastY)
+            val fitted = popupBounds()
+            drawFrame(0f, fitted.left, fitted.top)
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = PAGE_DURATION_MS
                 interpolator = DecelerateInterpolator(1.5f)
-                addUpdateListener { drawFrame(it.animatedFraction, envelope.left, envelope.top) }
+                addUpdateListener { drawFrame(it.animatedFraction, fitted.left, fitted.top) }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
                         pageAnimator = null
@@ -564,10 +557,7 @@ internal class FlMenuPopup(
     private fun settlePage(motion: PageTransition) {
         pager.removeView(motion.from.view)
         motion.next.view.translationX = 0f
-        val end = motion.destination
-        lastX = end.left
-        lastY = end.top
-        setWindowSize(end.width(), end.height())
+        moveWindow(motion.destination)
         surface.doOnLayout {
             if (pageTransition !== motion) return@doOnLayout
             surface.reset()

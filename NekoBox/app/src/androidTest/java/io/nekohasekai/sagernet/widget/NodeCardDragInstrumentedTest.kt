@@ -37,7 +37,6 @@ class NodeCardDragInstrumentedTest {
                 lateinit var original: List<Long>
                 lateinit var lifted: CountDownLatch
                 var started = 0
-                val initialDraw = CountDownLatch(1)
                 scenario.onActivity { host ->
                     list = ConfigurationNodeList(host).apply {
                         val motion = NodeCardAnimator()
@@ -65,13 +64,20 @@ class NodeCardDragInstrumentedTest {
                         ItemTouchHelper(drag).attachToRecyclerView(this)
                     }
                     host.setContentView(list)
-                    list.doOnPreDraw { initialDraw.countDown() }
                 }
-                assertTrue("$columns columns: list never reached its first draw",
-                    initialDraw.await(5, TimeUnit.SECONDS))
                 val target = if (columns == 1) 2 else 1
                 fun drag(cancel: Boolean) {
                     val stage = "$columns columns, ${if (cancel) "CANCEL" else "UP"}"
+                    val positioned = CountDownLatch(1)
+                    scenario.onActivity {
+                        // A move can shift RecyclerView's layout anchor, so show the first row
+                        // again before looking up the cards for the next gesture.
+                        (list.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(0, 0)
+                        list.doOnPreDraw { positioned.countDown() }
+                    }
+                    assertTrue("$stage: list did not draw after positioning at the first row",
+                        positioned.await(5, TimeUnit.SECONDS))
+
                     val pressed = CountDownLatch(1)
                     val movedDraw = CountDownLatch(1)
                     val settled = CountDownLatch(1)
@@ -125,7 +131,7 @@ class NodeCardDragInstrumentedTest {
                         assertEquals("$stage: commits after release", if (cancel) savedBefore else savedBefore + listOf(reordered), saved)
                         assertEquals("$stage: order after release", if (cancel) before else reordered, cards.ids)
                         if (!cancel) {
-                            // Wait for layout and neighbour animations before hitting the next card at position 0.
+                            // Let the UP layout and neighbour animations settle before repositioning.
                             list.doOnPreDraw { list.itemAnimator!!.isRunning { settled.countDown() } }
                         }
                     }
