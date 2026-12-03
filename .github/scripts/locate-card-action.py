@@ -23,9 +23,15 @@ def bounds(node):
 def verify_layout(card, mode):
     views = {view_id(node): node for node in card.iter('node')}
     protocol, status = (views[id_] for id_ in ('profile_type', 'profile_status'))
-    assert parents[protocol] is parents[status], 'Expected a shared status row'
-    assert bounds(protocol)[2] > bounds(protocol)[0], 'Expected space for the protocol label'
-    assert bounds(protocol)[2] <= bounds(status)[0], 'Latency should be right of protocol'
+    row = parents[protocol]
+    slot = parents[status]
+    assert view_id(row) == 'status_row', 'Expected the protocol in the status row'
+    shared_row = slot is row or (view_id(slot) == 'profile_status_slot' and parents.get(slot) is row)
+    assert shared_row, 'Expected a shared status row'
+    p_left, p_top, p_right, p_bottom = bounds(protocol)
+    s_left, s_top, s_right, s_bottom = bounds(status)
+    assert max(p_top, s_top) < min(p_bottom, s_bottom), 'Expected vertical overlap between protocol and latency'
+    assert p_left < p_right <= s_left < s_right, 'Expected separate protocol and latency labels in order'
     assert status.get('text') == '42ms', 'Expected the cached latency fixture'
     assert not views.keys() & {'profile_ip_info', 'profile_ip_probe', 'profile_speed_test', 'profile_speed_result', 'profile_action_row'}
     if mode == 'single':
