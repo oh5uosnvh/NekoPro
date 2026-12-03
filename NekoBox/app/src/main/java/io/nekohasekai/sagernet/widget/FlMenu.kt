@@ -21,6 +21,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -110,6 +112,7 @@ internal class FlMenuPopup(
     private var lastX = 0
     private var lastY = 0
     private var aboveAnchor = false
+    private var anchorEdgeY = 0
     private var pageAnimator: ValueAnimator? = null
     private var pageTransition: PageTransition? = null
     private var removed = false
@@ -217,11 +220,14 @@ internal class FlMenuPopup(
         }
         lastX = x
         lastY = y
+        anchorEdgeY = if (aboveAnchor) y + height else y
 
         setWindowSize(width, height)
+        val root = anchor.rootView
+        val origin = windowOrigin(root)
         anchor.addOnAttachStateChangeListener(anchorAttach)
         try {
-            showAtLocation(anchor.rootView, Gravity.TOP or Gravity.LEFT, x, y)
+            showAtLocation(root, Gravity.TOP or Gravity.LEFT, x - origin[0], y - origin[1])
         } catch (e: RuntimeException) {
             anchor.removeOnAttachStateChangeListener(anchorAttach)
             throw e
@@ -235,6 +241,26 @@ internal class FlMenuPopup(
         anchor.getWindowVisibleDisplayFrame(it)
         if (it.width() <= 0 || it.height() <= 0) it.set(0, 0,
             anchor.resources.displayMetrics.widthPixels, anchor.resources.displayMetrics.heightPixels)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // An edge-to-edge host's visible frame can extend into bars that
+            // WindowManager avoids when fitting this floating popup. Fit both
+            // endpoints here so growing the window cannot move its anchor edge.
+            val metrics = anchor.context.getSystemService(WindowManager::class.java).currentWindowMetrics
+            val insets = metrics.windowInsets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val safe = Rect(metrics.bounds).apply {
+                inset(insets.left, insets.top, insets.right, insets.bottom)
+            }
+            it.intersect(safe)
+        }
+    }
+
+    // showAtLocation/update take offsets in the attached parent window, while
+    // the anchor and visible frame above are measured in screen coordinates.
+    private fun windowOrigin(root: View): IntArray {
+        val screen = IntArray(2).also(root::getLocationOnScreen)
+        val window = IntArray(2).also(root::getLocationInWindow)
+        return intArrayOf(screen[0] - window[0], screen[1] - window[1])
     }
 
     private fun popupX(width: Int, screen: Rect): Int {
@@ -267,14 +293,17 @@ internal class FlMenuPopup(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         val content = max(page.view.measuredHeight, dp(48))
-        val available = if (aboveAnchor) lastY + height - screen.top - dp(8)
-            else screen.bottom - lastY - dp(8)
+        val available = if (aboveAnchor) anchorEdgeY - screen.top - dp(8)
+            else screen.bottom - anchorEdgeY - dp(8)
         return (content + surface.paddingTop + surface.paddingBottom)
             .coerceAtMost(available.coerceAtLeast(1))
     }
 
     private fun setWindowSize(width: Int, height: Int) {
-        if (isShowing) update(lastX, lastY, width, height) else {
+        if (isShowing) {
+            val origin = windowOrigin(anchor.rootView)
+            update(lastX - origin[0], lastY - origin[1], width, height)
+        } else {
             this.width = width
             this.height = height
         }
@@ -470,8 +499,7 @@ internal class FlMenuPopup(
         val startX = lastX
         val targetX = popupX(width, screen)
         val startY = lastY
-        val targetY = if (aboveAnchor) (startY + startHeight - targetHeight)
-            .coerceAtLeast(screen.top + dp(8)) else startY
+        val targetY = if (aboveAnchor) anchorEdgeY - targetHeight else anchorEdgeY
         val start = Rect(startX, startY, startX + startWidth, startY + startHeight)
         val end = Rect(targetX, targetY, targetX + width, targetY + targetHeight)
         val envelope = Rect(start).apply { union(end) }

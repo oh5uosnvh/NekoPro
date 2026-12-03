@@ -1,34 +1,43 @@
 package io.nekohasekai.sagernet.widget
 
+import android.graphics.PointF
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.core.view.doOnPreDraw
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.ui.NodeCardOrder
 import io.nekohasekai.sagernet.ui.StunActivity
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class NodeCardDragInstrumentedTest {
     @Test fun longPressMovesOnceAndCancelDoesNotCommitInEitherLayout() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             for (columns in listOf(1, 2)) {
                 val cards = Cards()
                 val saved = mutableListOf<List<Long>>()
+                val moves = mutableListOf<Pair<Int, Int>>()
+                val finishes = mutableListOf<Boolean>()
                 lateinit var list: ConfigurationNodeList
                 lateinit var original: List<Long>
+                lateinit var lifted: CountDownLatch
                 var started = 0
+                val initialDraw = CountDownLatch(1)
                 scenario.onActivity { host ->
                     list = ConfigurationNodeList(host).apply {
                         val motion = NodeCardAnimator()
@@ -36,8 +45,17 @@ class NodeCardDragInstrumentedTest {
                         layoutManager = if (columns == 1) LinearLayoutManager(host) else GridLayoutManager(host, 2)
                         adapter = cards
                         val drag = NodeCardDragCallback(motion, canStart = { true },
-                            start = { started++; original = cards.ids.toList() }, move = cards::move,
+                            start = {
+                                started++
+                                original = cards.ids.toList()
+                                lifted.countDown()
+                            }, move = { fromPosition, toPosition ->
+                                cards.move(fromPosition, toPosition).also { moved ->
+                                    if (moved) moves += fromPosition to toPosition
+                                }
+                            },
                             finish = { cancelled ->
+                                finishes += cancelled
                                 if (cancelled) {
                                     cards.ids = original.toMutableList()
                                     cards.notifyDataSetChanged()
@@ -47,48 +65,83 @@ class NodeCardDragInstrumentedTest {
                         ItemTouchHelper(drag).attachToRecyclerView(this)
                     }
                     host.setContentView(list)
+                    list.doOnPreDraw { initialDraw.countDown() }
                 }
-                instrumentation.waitForIdleSync()
+                assertTrue("$columns columns: list never reached its first draw",
+                    initialDraw.await(5, TimeUnit.SECONDS))
                 val target = if (columns == 1) 2 else 1
                 fun drag(cancel: Boolean) {
-                    val down = SystemClock.uptimeMillis()
-                    var fromX = 0f
-                    var fromY = 0f
-                    var toX = 0f
-                    var toY = 0f
+                    val stage = "$columns columns, ${if (cancel) "CANCEL" else "UP"}"
+                    val pressed = CountDownLatch(1)
+                    val movedDraw = CountDownLatch(1)
+                    val settled = CountDownLatch(1)
+                    val from = PointF()
+                    val to = PointF()
+                    var down = 0L
+                    lateinit var before: List<Long>
+                    lateinit var savedBefore: List<List<Long>>
+                    val expectedStartCount = if (cancel) 2 else 1
                     scenario.onActivity {
-                        val from = checkNotNull(list.findViewHolderForAdapterPosition(0)).itemView
-                        val to = checkNotNull(list.findViewHolderForAdapterPosition(target)).itemView
-                        fromX = from.left + from.width / 2f
-                        fromY = from.top + from.height / 2f
-                        toX = to.left + to.width / 2f
-                        toY = to.top + to.height / 2f
-                        send(list, down, MotionEvent.ACTION_DOWN, fromX, fromY)
+                        fun cardAt(position: Int): View = checkNotNull(list.findViewHolderForAdapterPosition(position)) {
+                            "$stage: card $position isn't attached (children=${list.childCount}, order=${cards.ids})"
+                        }.itemView
+                        val source = cardAt(0)
+                        val destination = cardAt(target)
+                        from.set(source.left + source.width / 2f, source.top + source.height / 2f)
+                        to.set(destination.left + destination.width / 2f, destination.top + destination.height / 2f)
+                        before = cards.ids.toList()
+                        savedBefore = saved.toList()
+                        moves.clear()
+                        lifted = pressed
+                        down = SystemClock.uptimeMillis()
+                        assertTrue("$stage: DOWN at $from was unhandled",
+                            send(list, down, MotionEvent.ACTION_DOWN, from))
+                        assertEquals("$stage: DOWN must not lift a card immediately", expectedStartCount - 1, started)
                     }
-                    SystemClock.sleep(ViewConfiguration.getLongPressTimeout().toLong() + 100)
-                    scenario.onActivity { send(list, down, MotionEvent.ACTION_MOVE, toX, toY) }
-                    instrumentation.waitForIdleSync()
+                    val didLift = pressed.await(ViewConfiguration.getLongPressTimeout() + 3_000L, TimeUnit.MILLISECONDS)
                     scenario.onActivity {
-                        assertEquals(target, cards.ids.indexOf(original.first()))
-                        send(list, down, if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, toX, toY)
+                        assertTrue("$stage: long press at $from never lifted card ${before.first()} (starts=$started)", didLift)
+                        assertEquals("$stage: long press start count", expectedStartCount, started)
+                        assertEquals("$stage: order before MOVE", before, cards.ids)
+
+                        // The first MOVE hands off the touch from the card to ItemTouchHelper.
+                        // Send that MOVE in place so the following MOVE delivers the displacement.
+                        send(list, down, MotionEvent.ACTION_MOVE, from)
+                        assertTrue("$stage: MOVE from $from to $to was unhandled",
+                            send(list, down, MotionEvent.ACTION_MOVE, to))
+                        list.doOnPreDraw { movedDraw.countDown() }
                     }
-                    instrumentation.waitForIdleSync()
+                    assertTrue("$stage: list did not draw after MOVE", movedDraw.await(5, TimeUnit.SECONDS))
+                    scenario.onActivity {
+                        val reordered = before.drop(1).toMutableList().apply { add(target, before.first()) }
+                        assertEquals("$stage: accepted moves from $from to $to (order=${cards.ids})",
+                            listOf(0 to target), moves)
+                        assertEquals("$stage: order during drag", reordered, cards.ids)
+                        assertEquals("$stage: commits before release", savedBefore, saved)
+
+                        val release = if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+                        assertTrue("$stage: release at $to was unhandled", send(list, down, release, to))
+                        assertEquals("$stage: finish callbacks", if (cancel) listOf(false, true) else listOf(false), finishes)
+                        assertEquals("$stage: commits after release", if (cancel) savedBefore else savedBefore + listOf(reordered), saved)
+                        assertEquals("$stage: order after release", if (cancel) before else reordered, cards.ids)
+                        if (!cancel) {
+                            // Wait for layout and neighbour animations before hitting the next card at position 0.
+                            list.doOnPreDraw { list.itemAnimator!!.isRunning { settled.countDown() } }
+                        }
+                    }
+                    if (!cancel) assertTrue("$stage: list did not settle after release",
+                        settled.await(5, TimeUnit.SECONDS))
                 }
                 drag(cancel = false)
                 drag(cancel = true)
-                scenario.onActivity {
-                    assertEquals(2, started)
-                    assertEquals(1, saved.size)
-                    assertEquals(saved.single(), cards.ids)
-                    assertEquals(target, cards.ids.indexOf(1L))
-                }
             }
         }
     }
 
-    private fun send(list: RecyclerView, down: Long, action: Int, x: Float, y: Float) {
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
-        try { list.dispatchTouchEvent(event) } finally { event.recycle() }
+    private fun send(list: RecyclerView, down: Long, action: Int, point: PointF): Boolean {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        return try { list.dispatchTouchEvent(event) } finally { event.recycle() }
     }
 
     private class Card(val label: TextView) : RecyclerView.ViewHolder(label)
@@ -100,6 +153,8 @@ class NodeCardDragInstrumentedTest {
         override fun getItemCount() = ids.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Card(TextView(parent.context).apply {
             layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 96)
+            // Like the production card, accept DOWN and hold the touch until RecyclerView intercepts it.
+            isClickable = true
         })
         override fun onBindViewHolder(holder: Card, position: Int) { holder.label.text = ids[position].toString() }
         fun move(from: Int, to: Int): Boolean {

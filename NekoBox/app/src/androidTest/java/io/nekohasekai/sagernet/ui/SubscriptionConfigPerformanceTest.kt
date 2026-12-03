@@ -59,30 +59,48 @@ class SubscriptionConfigPerformanceTest {
         })
         val id = SagerDatabase.groupDao.createGroup(group)
         try {
-            fun assertLocalEditor(expected: String, editable: Boolean) {
+            fun assertLocalEditor(label: String, expected: String, editable: Boolean, systemBack: Boolean = false) {
                 ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
                     lateinit var editor: CodeEditor
                     lateinit var toolbar: Toolbar
-                    frame(scenario, "local editor loaded", {
-                        editor.text.toString().contains(expected) && editor.isEditable == editable &&
+                    lateinit var dnsButton: View
+                    frame(scenario, "$label: local document ready (editable=$editable)", {
+                        dnsButton.isEnabled && editor.isEditable == editable &&
                             toolbar.findViewById<View>(R.id.action_apply) != null
                     }) { activity ->
                         editor = activity.findViewById(R.id.editor)
                         toolbar = activity.findViewById(R.id.toolbar)
+                        dnsButton = activity.findViewById(R.id.btn_extract_dns)
                     }
+                    val finished = CountDownLatch(1)
+                    val back = if (systemBack) "system Back dispatcher" else "toolbar close button"
                     scenario.onActivity { activity ->
-                        if (expected.isEmpty()) assertEquals("", editor.text.toString())
-                        assertFalse(editor.text.toString().contains("dns-query"))
-                        assertFalse(editor.text.toString().contains("192.0.2.53"))
+                        val text = editor.text.toString()
+                        if (expected.isEmpty()) assertEquals("$label: no stored nodes", "", text)
+                        else assertTrue("$label: missing stored node $expected (length=${text.length})", text.contains(expected))
+                        assertFalse("$label: loaded legacy DNS fragment", text.contains("dns-query"))
+                        assertFalse("$label: loaded imported hosts as editor content", text.contains("192.0.2.53"))
                         val retryTitle = app.getString(R.string.subscription_config_fetch_remote)
-                        assertFalse((0 until toolbar.menu.size()).any { toolbar.menu.getItem(it).title == retryTitle })
-                        activity.onSupportNavigateUp()
-                        assertTrue(activity.isFinishing)
+                        assertFalse("$label: offered a remote fetch", (0 until toolbar.menu.size()).any {
+                            toolbar.menu.getItem(it).title == retryTitle
+                        })
+                        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_DESTROY && activity.isFinishing) finished.countDown()
+                        })
+                        if (systemBack) {
+                            activity.onBackPressedDispatcher.onBackPressed()
+                        } else {
+                            val close = requireNotNull(toolbar.descendants().filterIsInstance<ImageButton>()
+                                .singleOrNull { it.drawable === toolbar.navigationIcon }) { "$label: missing $back" }
+                            assertTrue("$label: could not click $back", close.isShown && close.isEnabled && close.performClick())
+                        }
                     }
+                    val closed = finished.await(8, TimeUnit.SECONDS)
+                    assertTrue("$label: $back did not finish the activity (state=${scenario.state})", closed)
                 }
             }
             SubscriptionConfigStore.saveImportedHosts(id, "hosts: {node.example: 192.0.2.53}")
-            assertLocalEditor("", editable = true)
+            assertLocalEditor("uncached, no nodes", "", editable = true)
             SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = id).apply {
                 putBean(SOCKSBean().apply {
                     name = "Stored Node"
@@ -91,9 +109,9 @@ class SubscriptionConfigPerformanceTest {
                     initializeDefaultValues()
                 })
             })
-            assertLocalEditor("socks5://node.example:1080", editable = true)
+            assertLocalEditor("uncached, stored node", "socks5://node.example:1080", editable = true, systemBack = true)
             SubscriptionConfigStore.save(id, "dns: {nameserver: [https://example.test/dns-query]}", "legacy")
-            assertLocalEditor("socks5://node.example:1080", editable = false)
+            assertLocalEditor("legacy DNS fragment, stored node", "socks5://node.example:1080", editable = false)
         } finally {
             SubscriptionConfigStore.delete(id)
             SagerDatabase.proxyDao.deleteByGroup(id)

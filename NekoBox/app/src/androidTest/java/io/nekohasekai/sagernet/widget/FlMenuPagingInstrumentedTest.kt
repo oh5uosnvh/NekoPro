@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.PopupMenu
+import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,35 +41,44 @@ class FlMenuPagingInstrumentedTest {
                     val menu = PopupMenu(it, anchor).menu
                     val sub = menu.addSubMenu(0, submenuItem, 0, "More")
                     sub.add(0, leaf, 0, "A substantially wider menu item with a title").isCheckable = true
-                    repeat(10) { n -> sub.add("Synthetic option ${n + 1}") }
+                    // Force the destination to hit the viewport cap in both directions.
+                    repeat(32) { n -> sub.add("Synthetic option ${n + 1}") }
                     popup = FlMenu.showNavigation(anchor, menu) { selected = it.itemId; true }
                     popup.contentView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
                 }
                 try {
-                    await(scenario) { popup.contentView.alpha == 1f && popup.contentView.scaleX == 1f }
+                    await(scenario) {
+                        val surface = popup.contentView
+                        surface.isLaidOut && surface.alpha == 1f && surface.scaleX == 1f &&
+                            surface.scaleY == 1f && surface.translationX == 0f && surface.translationY == 0f
+                    }
                     scenario.onActivity { rootBounds = bounds(popup.contentView) }
-                    repeat(4) {
+                    repeat(4) { cycle ->
+                        val step = "gravity=$gravity direction=$direction cycle=${cycle + 1}"
                         scenario.onActivity {
                             layouts = 0
                             assertTrue(popup.contentView.findViewById<View>(submenuItem).performClick())
                         }
-                        await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(submenuItem) == null }
+                        await(scenario) { !popup.isTransitioning }
                         scenario.onActivity {
-                            val expanded = bounds(popup.contentView)
-                            assertTrue(expanded.height() > rootBounds.height())
-                            assertTrue(layouts <= 2)
-                            if (gravity == Gravity.BOTTOM) assertEquals(rootBounds.bottom, expanded.bottom)
-                            else assertEquals(rootBounds.top, expanded.top)
+                            val surface = popup.contentView
+                            val expanded = bounds(surface)
+                            assertNull("$step outgoing root", surface.findViewById<View>(submenuItem))
+                            val leafRow = requireNotNull(surface.findViewById<View>(leaf)) { "$step missing submenu leaf" }
+                            assertTrue("$step submenu must scroll", (leafRow.parent.parent as ScrollView).canScrollVertically(1))
+                            assertTrue("$step submenu height", expanded.height() > rootBounds.height())
+                            assertTrue("$step push layouts=$layouts", layouts <= 2)
+                            if (gravity == Gravity.BOTTOM) assertEquals(step, rootBounds.bottom, expanded.bottom)
+                            else assertEquals(step, rootBounds.top, expanded.top)
                             layouts = 0
-                            popup.contentView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+                            assertTrue(surface.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)))
                         }
-                        await(scenario) {
-                            !popup.isTransitioning && popup.contentView.findViewById<View>(leaf) == null &&
-                                bounds(popup.contentView) == rootBounds
-                        }
+                        await(scenario) { !popup.isTransitioning }
                         scenario.onActivity {
-                            assertEquals(rootBounds, bounds(popup.contentView))
-                            assertTrue(layouts <= 2)
+                            assertNull("$step outgoing leaf", popup.contentView.findViewById<View>(leaf))
+                            assertNotNull("$step restored root", popup.contentView.findViewById<View>(submenuItem))
+                            assertEquals(step, rootBounds, bounds(popup.contentView))
+                            assertTrue("$step pop layouts=$layouts", layouts <= 2)
                             assertTrue(popup.isShowing)
                             assertEquals(0, selected)
                         }

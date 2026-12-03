@@ -23,6 +23,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.ImageButton
 import android.widget.PopupWindow
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.TooltipCompat
 import androidx.appcompat.widget.Toolbar
@@ -158,6 +159,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
         setupEditorAndKeyboard()
         setupSearchPanel()
+        onBackPressedDispatcher.addCallback(this) { closeEditor() }
         val profileId = jsonProfileId
         binding.subscriptionConfigHeader.isVisible = profileId == null
         if (profileId == null) setupQuickActions()
@@ -830,24 +832,18 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return super.onKeyShortcut(keyCode, event)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (!::binding.isInitialized) return super.onBackPressed()
-        if (isBusy) {
-            finish()
-            return
-        }
-        if (binding.searchPanel.isVisible) {
-            showSearchPanel(false)
-        } else if (hasUnsavedEdits) {
-            UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
-        } else {
-            super.onBackPressed()
+    private fun closeEditor() {
+        when {
+            isBusy -> finish()
+            binding.searchPanel.isVisible -> showSearchPanel(false)
+            hasUnsavedEdits -> UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
+            // The platform Back fallback can background a root task without finishing the editor.
+            else -> finish()
         }
     }
 
     override fun onSupportNavigateUp(): Boolean {
-        onBackPressed()
+        closeEditor()
         return true
     }
 
