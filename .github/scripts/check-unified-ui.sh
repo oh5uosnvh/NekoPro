@@ -5,24 +5,22 @@ capture_unified() {
   ui_dump > "$RUNNER_TEMP/native-ui-evidence/$1.xml"
 }
 tap_text() {
-  read -r x y <<< "$(wait_for_view text "$1")"
-  "${adb_cmd[@]}" shell input tap "$x" "$y"
+  tap_view text "$1"
 }
 nav_to() {
-  read -r x y <<< "$(wait_for_view content-desc 'Navigation menu')"
-  "${adb_cmd[@]}" shell input tap "$x" "$y"
+  tap_view content-desc 'Navigation menu'
   tap_text "$1"
 }
 # Close the hosts editor before exercising new top-level pages.
-"${adb_cmd[@]}" shell input keyevent 4
+tap_view content-desc 'Close editor'
 nav_to 'Route'
-read -r x y <<< "$(wait_for_view resource-id "$pkg:id/action_route_unified")"
-"${adb_cmd[@]}" shell input tap "$x" "$y"
+tap_view resource-id "$pkg:id/action_route_unified"
 wait_for_view text 'Reset' >/dev/null
 wait_for_view text 'Manage Route Assets' >/dev/null
 wait_for_view text 'Update built-in rules' >/dev/null
 capture_unified route-actions
 "${adb_cmd[@]}" shell input keyevent 4
+wait_for_view resource-id "$pkg:id/action_route_unified" >/dev/null
 capture_unified route-cards
 nav_to 'Settings'
 tap_text 'Card drag speed'
@@ -35,10 +33,12 @@ texts={n.get("text", "").lower() for n in E.fromstring(sys.stdin.read()).iter("n
 for label in ("cancel", "clear", "copy", "save"):
     assert label in texts, "Missing editor action: " + label
 ' <<< "$xml"
-"${adb_cmd[@]}" shell input keyevent 4
+tap_view resource-id android:id/button2
+wait_for_view text 'Card drag speed' >/dev/null
 capture_unified settings-alignment
 nav_to 'Tools'
 tap_text 'Backup'
+wait_for_view resource-id "$pkg:id/action_export" >/dev/null
 # WebDAV controls are below local backup controls on short emulator screens.
 for ((attempt=0; attempt<7; attempt++)); do
   xml=$(ui_dump)

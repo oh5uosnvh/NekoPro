@@ -22,7 +22,7 @@ ui_dump() {
 }
 
 wait_for_view() {
-  local attr=$1 value=$2 xml result
+  local attr=$1 value=$2 mode=${3:-visible} xml result
   for ((attempt=0; attempt<12; attempt++)); do
     if xml=$(ui_dump) && result=$(python3 -c '
 import sys, re, xml.etree.ElementTree as ET
@@ -33,13 +33,15 @@ for node in ET.fromstring(sys.stdin.read()).iter("node"):
         # ProfileNameTextView inserts zero-width separators to preserve glyph spacing.
         actual = "".join(ch for ch in actual if ch not in "\u200b\u200c\u200d\ufeff")
         expected = "".join(ch for ch in expected if ch not in "\u200b\u200c\u200d\ufeff")
-    if actual == expected:
-        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    if actual != expected or (sys.argv[3] == "enabled" and node.get("enabled") != "true"):
+        continue
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.attrib["bounds"]))
+    if x2 > x1 and y2 > y1:
         print((x1+x2)//2, (y1+y2)//2)
         break
 else:
     sys.exit(1)
-' "$attr" "$value" <<< "$xml"); then
+' "$attr" "$value" "$mode" <<< "$xml"); then
       printf '%s\n' "$result"
       return 0
     fi
@@ -49,8 +51,15 @@ else:
   "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/failure.png" || true
   ui_dump > "$RUNNER_TEMP/native-ui-evidence/failure.xml" || true
   "${adb_cmd[@]}" logcat -d -b all -t 8000 > "$RUNNER_TEMP/native-ui-evidence/logcat.txt" || true
-  echo "Timed out waiting for $attr=$value" >&2
+  echo "Timed out waiting for $mode $attr=$value" >&2
   return 1
+}
+
+tap_view() {
+  local position x y
+  position=$(wait_for_view "$1" "$2" enabled) || return 1
+  read -r x y <<< "$position"
+  "${adb_cmd[@]}" shell input tap "$x" "$y"
 }
 
 "${adb_cmd[@]}" install -g "$old_apk"
@@ -84,8 +93,7 @@ wait_for_view text "$marker" >/dev/null
 printf 'Signed MG install/reinstall to %s preserved the imported test profile.\n' "$expected_version"
 
 open_overflow() {
-  read -r x y <<< "$(wait_for_view content-desc 'More options')"
-  "${adb_cmd[@]}" shell input tap "$x" "$y"
+  tap_view content-desc 'More options'
 }
 
 wait_for_view resource-id "$pkg:id/title_bar_title" >/dev/null
