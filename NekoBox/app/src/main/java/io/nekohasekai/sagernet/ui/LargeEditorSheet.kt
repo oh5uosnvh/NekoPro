@@ -2,7 +2,9 @@ package io.nekohasekai.sagernet.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -10,13 +12,15 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.OverScroller
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
@@ -32,6 +36,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
+import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
@@ -44,6 +49,7 @@ internal class LargeEditorSheet(
     private val anchor: View?,
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
+    withReset: Boolean = false,
 ) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
     private val surface = activity.editorColor(R.color.pre26_card_surface)
     private val ink = activity.editorColor(R.color.surge_text_primary)
@@ -60,28 +66,35 @@ internal class LargeEditorSheet(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val backdrop = FrameLayout(activity)
-    private val controls = LinearLayout(activity).apply {
-        background = activity.editorCapsule()
-        clipToOutline = true
-    }
-    val close = activity.editorIcon(R.drawable.ic_topbar_close, R.string.large_editor_close, capsule = true)
+    val close = activity.editorIcon(R.drawable.ic_topbar_close, R.string.large_editor_close)
+    val trash = activity.editorIcon(R.drawable.ic_action_delete, R.string.large_editor_clear_draft,
+        tint = activity.editorColor(R.color.large_editor_trash))
+    val reset = if (withReset) activity.editorIcon(R.drawable.ic_large_editor_reset, R.string.built_in_templates_reset) else null
     val secondary = secondaryIcon?.let { activity.editorIcon(it, secondaryLabel) }
     val save = activity.editorIcon(R.drawable.ic_action_done, R.string.save)
-    val input = AppCompatEditText(activity).apply {
+    val input = SheetEditText(activity).apply {
+        id = R.id.large_editor_input
+        isSaveEnabled = false // The caller owns draft content and rehydration.
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         setSingleLine(false)
         setHorizontallyScrolling(false)
-        isVerticalScrollBarEnabled = true
+        isVerticalScrollBarEnabled = false // A draggable theme-colored thumb is drawn by SheetEditText.
         gravity = Gravity.TOP or Gravity.START
         textSize = 18f
         setTextColor(ink)
         val outline = MaterialColors.getColor(this, R.attr.colorOutline, ink)
-        background = editorShape(Color.TRANSPARENT, activity.editorDp(16).toFloat()).apply {
-            setStroke(activity.editorDp(1), outline)
+        val radius = activity.editorDp(16).toFloat()
+        background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), editorShape(Color.TRANSPARENT, radius).apply {
+                setStroke(activity.editorDp(2), accent)
+            })
+            addState(intArrayOf(), editorShape(Color.TRANSPARENT, radius).apply {
+                setStroke(activity.editorDp(1), outline)
+            })
         }
         supportBackgroundTintList = null
-        setPadding(inset, inset, inset, inset)
+        setPaddingRelative(activity.editorDp(10), activity.editorDp(12), activity.editorDp(18), activity.editorDp(12))
     }
     private var allowDismiss = true
 
@@ -113,13 +126,13 @@ internal class LargeEditorSheet(
             topMargin = activity.editorDp(6)
             bottomMargin = activity.editorDp(2)
         })
-        val buttonGroupWidth = buttonSize * if (secondary == null) 1 else 2
-        panel.addView(FrameLayout(activity).apply {
-            setPaddingRelative(inset, 0, inset, 0)
-            addView(close, FrameLayout.LayoutParams(buttonSize, buttonSize, Gravity.START))
-            secondary?.let { controls.addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
-            controls.addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            addView(controls, FrameLayout.LayoutParams(buttonGroupWidth, buttonSize, Gravity.END))
+        panel.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(activity.editorDp(8), 0, activity.editorDp(8), 0)
+            addView(LinearLayout(activity).apply {
+                addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
+                addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
+            })
             addView(AppCompatTextView(activity).apply {
                 setText(title)
                 setTextColor(ink)
@@ -128,17 +141,22 @@ internal class LargeEditorSheet(
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
                 TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                    this, 14, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
+                    this, 12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
                 )
                 ViewCompat.setAccessibilityHeading(this, true)
-            }, FrameLayout.LayoutParams(-1, -1).apply {
-                val titleMargin = buttonGroupWidth + activity.editorDp(4)
-                marginStart = titleMargin
-                marginEnd = titleMargin
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply {
+                marginStart = activity.editorDp(4)
+                marginEnd = activity.editorDp(4)
+            })
+            addView(LinearLayout(activity).apply {
+                reset?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
+                secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
+                addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
             })
         }, LinearLayout.LayoutParams(-1, buttonSize))
         panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply {
-            setMargins(inset, activity.editorDp(18), inset, activity.editorDp(8))
+            val textInset = activity.editorDp(8)
+            setMargins(textInset, activity.editorDp(10), textInset, activity.editorDp(8))
         })
 
         ViewCompat.setOnApplyWindowInsetsListener(backdrop) { _, bars ->
@@ -166,9 +184,21 @@ internal class LargeEditorSheet(
         close.isEnabled = enabled
     }
 
+    fun endEditing() {
+        if (!input.hasFocus()) return
+        ViewCompat.getWindowInsetsController(input)?.hide(WindowInsetsCompat.Type.ime())
+        panel.requestFocus()
+    }
+
+    fun replaceDraft(text: String, cursor: Int = 0) {
+        input.setText(text)
+        input.setSelection(cursor.coerceIn(0, text.length))
+        input.resetScroll()
+    }
+
     /** Allow manager controls to scroll on compact screens while leaving room for the editor. */
     fun setDetails(details: View) {
-        val scroll = ScrollView(context).apply {
+        val scroll = NestedScrollView(context).apply {
             isFillViewport = false
             addView(details)
         }
@@ -210,6 +240,122 @@ internal class LargeEditorSheet(
     }
 }
 
+/** Use the EditText for typing and selection; document scrolling never needs to take focus. */
+internal class SheetEditText(context: Context) : AppCompatEditText(context) {
+    val accent = MaterialColors.getColor(this, R.attr.colorPrimary)
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+    private val thumbWidth = context.editorDp(4).toFloat()
+    private val thumbInset = context.editorDp(5)
+    private val thumbTouchWidth = context.editorDp(24)
+    private val minThumbHeight = context.editorDp(32)
+    private val scroller = OverScroller(context)
+    private var scrolling = false
+    private var thumbPointer = MotionEvent.INVALID_POINTER_ID
+    private var thumbGrabOffset = 0f
+    private var dragScrollY = 0f
+    private val viewport get() = (height - compoundPaddingTop - compoundPaddingBottom).coerceAtLeast(0)
+    private val maxScroll get() = ((layout?.height ?: 0) - viewport).coerceAtLeast(0)
+    private val trackTop get() = paddingTop.toFloat()
+    private val trackHeight get() = height - paddingTop - paddingBottom
+    private val thumbHeight get() = minOf(trackHeight.toFloat(), maxOf(minThumbHeight.toFloat(),
+        trackHeight * viewport.toFloat() / (viewport + maxScroll)))
+    private val thumbTravel get() = trackHeight - thumbHeight
+    private val thumbTop get() = trackTop + thumbTravel * scrollY.coerceIn(0, maxScroll) / maxScroll
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(event: MotionEvent) = true
+
+        override fun onScroll(first: MotionEvent?, event: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (!scrolling) {
+                if (maxScroll == 0 || hasSelection() || first == null ||
+                    kotlin.math.abs(event.y - first.y) <= kotlin.math.abs(event.x - first.x)) return false
+                scrolling = true
+                dragScrollY = scrollY.toFloat()
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                sendToEditor(cancel)
+                cancel.recycle()
+            }
+            dragScrollY = (dragScrollY + dy).coerceIn(0f, maxScroll.toFloat())
+            scrollTo(0, dragScrollY.roundToInt())
+            return true
+        }
+
+        override fun onFling(first: MotionEvent?, event: MotionEvent, vx: Float, vy: Float): Boolean {
+            if (!scrolling || maxScroll == 0) return false
+            scroller.fling(0, scrollY.coerceIn(0, maxScroll), 0, (-vy).roundToInt(), 0, 0, 0, maxScroll)
+            postInvalidateOnAnimation()
+            return true
+        }
+    }).apply { setIsLongpressEnabled(false) }
+
+    init {
+        isCursorVisible = false
+    }
+
+    override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        isCursorVisible = focused
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (maxScroll == 0 || trackHeight <= 0) return
+        val left = (if (layoutDirection == View.LAYOUT_DIRECTION_RTL) thumbInset.toFloat()
+            else width - thumbInset - thumbWidth) + scrollX
+        val top = thumbTop + scrollY
+        canvas.drawRoundRect(left, top, left + thumbWidth, top + thumbHeight,
+            thumbWidth / 2, thumbWidth / 2, thumbPaint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return super.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            scroller.forceFinished(true)
+            parent?.requestDisallowInterceptTouchEvent(true)
+            scrolling = false
+            val nearEdge = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) event.x <= thumbTouchWidth
+                else event.x >= width - thumbTouchWidth
+            if (maxScroll > 0 && trackHeight > 0 && thumbTravel > 0 && nearEdge &&
+                event.y in (thumbTop - thumbInset)..(thumbTop + thumbHeight + thumbInset)) {
+                thumbPointer = event.getPointerId(0)
+                thumbGrabOffset = event.y - thumbTop
+                return true
+            }
+        }
+        if (thumbPointer != MotionEvent.INVALID_POINTER_ID) {
+            val index = event.findPointerIndex(thumbPointer)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (index >= 0 && maxScroll > 0 && thumbTravel > 0) {
+                    val position = (event.getY(index) - thumbGrabOffset - trackTop) / thumbTravel
+                    scrollTo(0, (position.coerceIn(0f, 1f) * maxScroll).roundToInt())
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> thumbPointer = MotionEvent.INVALID_POINTER_ID
+                MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) {
+                    thumbPointer = MotionEvent.INVALID_POINTER_ID
+                    scrolling = true // Consume the remainder of this gesture.
+                }
+            }
+            return true
+        }
+        gestures.onTouchEvent(event)
+        return scrolling || sendToEditor(event)
+    }
+
+    private fun sendToEditor(event: MotionEvent) = super.onTouchEvent(event)
+
+    override fun computeScroll() {
+        super.computeScroll()
+        if (!scroller.computeScrollOffset()) return
+        scrollTo(0, scroller.currY.coerceIn(0, maxScroll))
+        postInvalidateOnAnimation()
+    }
+
+    fun resetScroll() {
+        scroller.forceFinished(true)
+        scrollTo(0, 0)
+    }
+}
+
 internal fun Context.editorDp(dp: Int): Int = (dp * resources.displayMetrics.density).roundToInt()
 
 internal fun Context.editorColor(id: Int): Int = ContextCompat.getColor(this, id)
@@ -225,8 +371,9 @@ internal fun Context.editorIcon(
     @DrawableRes icon: Int,
     @StringRes label: Int,
     capsule: Boolean = false,
+    tint: Int = editorColor(R.color.vpn_bar_text),
 ) = AppCompatImageButton(this).apply {
-    val ink = editorColor(R.color.vpn_bar_text)
+    val ink = tint
     setImageResource(icon)
     supportImageTintList = ColorStateList(
         arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),

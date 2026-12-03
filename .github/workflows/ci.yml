@@ -102,7 +102,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" 'ndk;27.2.12479018'
+          "$SDKMANAGER" 'ndk;27.2.12479018' 'cmake;3.22.1'
       - name: Build libcore
         working-directory: NekoBox/libcore
         env:
@@ -115,7 +115,9 @@ jobs:
         working-directory: NekoBox
         run: |
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon
+          cmake -S app/src/main/cpp/export-conversion -B "$RUNNER_TEMP/export-script-host" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/export-script-host" --parallel 2
+          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon -PexportScriptHostLibraryDir="$RUNNER_TEMP/export-script-host"
 
   android-build:
     name: Android build
@@ -149,7 +151,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" 'ndk;27.2.12479018'
+          "$SDKMANAGER" 'ndk;27.2.12479018' 'cmake;3.22.1'
       - name: Build libcore
         working-directory: NekoBox/libcore
         env:
@@ -175,7 +177,9 @@ jobs:
           ALIAS_PASS: ${{ secrets.RELEASE_KEY_PASS }}
         run: |
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon
+          cmake -S app/src/main/cpp/export-conversion -B "$RUNNER_TEMP/export-script-host" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/export-script-host" --parallel 2
+          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon -PexportScriptHostLibraryDir="$RUNNER_TEMP/export-script-host"
       - name: Decode application-generated private protocol configurations
         working-directory: NekoBox/libcore
         env:
@@ -222,6 +226,10 @@ jobs:
 
           checked_64bit_apks = 0
           for apk_path in sys.argv[1:]:
+              abi = next((abi for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64') if apk_path.endswith(f'-{abi}.apk')), None)
+              with zipfile.ZipFile(apk_path, 'r') as zf:
+                  if abi is None or f'lib/{abi}/libgroup_export_js.so' not in zf.namelist():
+                      raise SystemExit(f'Missing export conversion library in {apk_path}')
               if "-arm64-v8a.apk" not in apk_path and "-x86_64.apk" not in apk_path:
                   continue
               checked_64bit_apks += 1

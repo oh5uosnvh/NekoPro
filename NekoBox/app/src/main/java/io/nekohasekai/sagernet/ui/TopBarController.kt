@@ -115,8 +115,6 @@ internal class TopBarController(
 
     private var groupPopup: AnimatedPopupWindow? = null
     private var groupPickerSession: PickerSession? = null
-    private data class PickerViewport(val groupId: Long, val offset: Int)
-    private var pickerViewport: PickerViewport? = null
 
     private var jumpGeneration = 0L
 
@@ -787,10 +785,9 @@ internal class TopBarController(
             groupPickerSession = this
             GroupManager.addListener(this)
             try {
-                pickerViewport?.let { saved ->
-                    val position = adapter.ids.indexOf(saved.groupId)
-                    if (position >= 0) layout.scrollToPositionWithOffset(position, saved.offset)
-                }
+                // Seed the first layout before attachment so the selected row is visible immediately.
+                val position = adapter.ids.indexOf(selectedItemGroupId())
+                if (position >= 0) layout.scrollToPositionWithOffset(position, 0)
                 popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
                     popup.isAboveAnchor, anchor)
@@ -834,7 +831,7 @@ internal class TopBarController(
             if (adapter.ids == fresh.map { it.id } && displayedNames == names) return
             displayedNames = names
             // A full row refresh must retain the user's exact pixel offset, not just the ID.
-            // Capture only an already-laid-out anchor; otherwise keep show()'s pending first-frame seed.
+            // Before the first layout, resolve the selected ID again against the refreshed order.
             val first = layout.findFirstVisibleItemPosition()
             val anchorId = adapter.ids.getOrNull(first)
             val anchorView = if (first >= 0) layout.findViewByPosition(first) else null
@@ -844,6 +841,9 @@ internal class TopBarController(
                 val moved = fresh.indexOfFirst { it.id == anchorId }
                 val position = if (moved >= 0) moved else first.coerceIn(0, fresh.lastIndex)
                 layout.scrollToPositionWithOffset(position, offset)
+            } else {
+                val position = adapter.ids.indexOf(selectedItemGroupId())
+                if (position >= 0) layout.scrollToPositionWithOffset(position, 0)
             }
         }
 
@@ -948,12 +948,6 @@ internal class TopBarController(
 
         fun close() {
             if (closed) return
-            val first = layout.findFirstVisibleItemPosition()
-            val firstId = adapter.ids.getOrNull(first)
-            val firstView = layout.findViewByPosition(first)
-            if (groupPickerSession === this && firstId != null && firstView != null) {
-                pickerViewport = PickerViewport(firstId, layout.getDecoratedTop(firstView) - list.paddingTop)
-            }
             closed = true
             GroupManager.removeListener(this)
             list.removeCallbacks(settleRefresh)

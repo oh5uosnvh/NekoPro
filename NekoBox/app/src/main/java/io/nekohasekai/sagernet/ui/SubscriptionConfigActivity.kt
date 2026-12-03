@@ -17,13 +17,17 @@ import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageButton
+import android.widget.PopupWindow
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.TooltipCompat
+import androidx.appcompat.widget.Toolbar
+import androidx.appcompat.widget.PopupMenu
 import androidx.core.view.ViewCompat
 import androidx.core.view.MenuItemCompat
 import androidx.core.view.WindowInsetsCompat
@@ -48,6 +52,7 @@ import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
+import io.nekohasekai.sagernet.widget.FlMenu
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -99,6 +104,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var ready = false
     private var basicGroup = false
     private var wordWrap = false
+    private var editorOverflow: PopupWindow? = null
     private val previousDocuments = ArrayDeque<Content>()
     private val nextDocuments = ArrayDeque<Content>()
     private var originalDocument: Content? = null
@@ -819,13 +825,28 @@ class SubscriptionConfigActivity : ThemedActivity() {
             if (jsonProfileId != null) setTitle(R.string.apply)
             else if (basicGroup) setTitle(R.string.save)
         }
-        menu.findItem(R.id.action_config_search)?.isEnabled = ready && !isBusy
-        menu.findItem(R.id.action_config_wrap)?.isChecked = wordWrap
         return super.onPrepareOptionsMenu(menu)
     }
 
+    internal fun buildEditorOverflow(anchor: View): Menu = PopupMenu(this, anchor).apply {
+        inflate(R.menu.subscription_config_overflow)
+        menu.findItem(R.id.action_config_search).isEnabled = ready && !isBusy
+        menu.findItem(R.id.action_config_wrap).apply {
+            isEnabled = ready && !isBusy
+            isChecked = wordWrap
+        }
+    }.menu
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.action_editor_overflow -> {
+                val toolbar = findViewById<Toolbar>(R.id.toolbar)
+                val anchor = toolbar.findViewById<View>(R.id.action_editor_overflow) ?: return false
+                if (editorOverflow?.isShowing != true) {
+                    editorOverflow = FlMenu.showCompact(anchor, buildEditorOverflow(anchor), ::onOptionsItemSelected)
+                }
+                return true
+            }
             R.id.action_config_search -> {
                 showSearchPanel(!binding.searchPanel.isVisible)
                 return true
@@ -884,6 +905,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     override fun onDestroy() {
+        editorOverflow?.dismiss()
         cancelSearch()
         if (::binding.isInitialized) binding.editor.release()
         previousDocuments.clear()

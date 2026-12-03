@@ -10,13 +10,25 @@ plugins {
 setupApp()
 
 // Pass the production-config export directory into the test worker explicitly.
+val exportScriptHostLibraryDir = providers.gradleProperty("exportScriptHostLibraryDir")
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     System.getenv("NEKOPRO_FIXTURE_DIR")?.let {
         systemProperty("NEKOPRO_FIXTURE_DIR", it)
     }
+    exportScriptHostLibraryDir.orNull?.let {
+        systemProperty("group.export.testNativeScript", "true")
+        systemProperty("java.library.path", it)
+    }
 }
 
 android {
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/export-conversion/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

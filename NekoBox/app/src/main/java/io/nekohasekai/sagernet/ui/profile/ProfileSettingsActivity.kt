@@ -93,7 +93,6 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     val proxyEntity by lazy { SagerDatabase.proxyDao.getById(DataStore.editingId)?.normalizeLegacyProtocol() }
     protected var isSubscription by Delegates.notNull<Boolean>()
-    protected open val useUnifiedOverflow: Boolean = false
     private var overflowPopup: PopupWindow? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -180,18 +179,14 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.profile_config_menu, menu)
-        if (useUnifiedOverflow) {
-            menu.removeItem(R.id.action_create_shortcut)
-            menu.removeItem(R.id.action_move)
-            menu.removeItem(R.id.action_custom_outbound_json)
-            menu.removeItem(R.id.action_custom_config_json)
-            menu.findItem(R.id.action_delete).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-            menu.add(Menu.NONE, R.id.action_profile_overflow, Menu.NONE, R.string.more_options)
-                .setIcon(R.drawable.ic_baseline_more_vert_24)
-                .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        } else {
-            updateProfileMenuVisibility(menu)
-        }
+        menu.removeItem(R.id.action_create_shortcut)
+        menu.removeItem(R.id.action_move)
+        menu.removeItem(R.id.action_custom_outbound_json)
+        menu.removeItem(R.id.action_custom_config_json)
+        menu.findItem(R.id.action_delete).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(Menu.NONE, R.id.action_profile_overflow, Menu.NONE, R.string.more_options)
+            .setIcon(R.drawable.ic_baseline_more_vert_24)
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         return true
     }
 

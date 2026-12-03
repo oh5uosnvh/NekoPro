@@ -89,7 +89,7 @@ class CardLatencyBindingInstrumentedTest {
             afterFrames(scenario)
             scenario.onActivity {
                 cardBounds = windowRect(cards)
-                overlay = LatencyTestOverlay(windowContent, anchor) { error("No cancel expected") }
+                overlay = LatencyTestOverlay(windowContent, anchor, fallbackCardInset = 12) { error("No cancel expected") }
                 overlay.running(0, 42, 0)
             }
             afterFrames(scenario)
@@ -99,9 +99,10 @@ class CardLatencyBindingInstrumentedTest {
                 // Find the overlay added after the stand-in cards, independently of MainActivity's strip.
                 strip = windowContent.getChildAt(windowContent.childCount - 1).findViewById(R.id.latency_test_strip)
                 stripBounds = windowRect(strip)
-                assertEquals(windowRect(anchor).top, stripBounds.top)
+                assertEquals(windowRect(anchor).top + 12, stripBounds.top)
                 assertEquals(reference.view.width, strip.width)
-                assertEquals(reference.view.height, strip.height)
+                assertEquals(strip.compactHeight(reference.view.height), strip.height)
+                assertTrue(strip.height < reference.view.height)
                 assertEquals(cardBounds, windowRect(cards))
                 val expectedFill = ContextCompat.getColor(strip.context, R.color.vpn_bar_panel)
                 fun backgroundPixel(view: View): Int {

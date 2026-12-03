@@ -34,7 +34,8 @@ class ProfileCardAppearanceTest {
         assertEquals("?attr/colorPrimary", profile.getAttributeNS(app, "strokeColor"))
         assertEquals("@color/pre26_card_surface", profile.getAttributeNS(app, "cardBackgroundColor"))
         val title = profile.getElementsByTagName("io.nekohasekai.sagernet.widget.ProfileNameTextView").item(0) as Element
-        assertEquals("normal", title.getAttributeNS(android, "textStyle"))
+        assertEquals("bold", title.getAttributeNS(android, "textStyle"))
+        assertEquals("18sp", title.getAttributeNS(android, "textSize"))
         assertEquals("@color/surge_text_primary", title.getAttributeNS(android, "textColor"))
         val fragment = File(main, "java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
         val rendering = fragment.substringAfter("private fun applySelected(selected: Boolean) {")

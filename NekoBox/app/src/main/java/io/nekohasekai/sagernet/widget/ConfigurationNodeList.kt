@@ -14,6 +14,7 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private var groupCapsuleBottom = 0
     private var firstRowInset: Int? = null
     private var clipTop = 0
+    internal val initialCardTop: Int get() = clipTop
 
     internal fun setGroupCapsuleBottom(bottom: Int) {
         groupCapsuleBottom = bottom
@@ -36,7 +37,8 @@ class ConfigurationNodeList @JvmOverloads constructor(
         }
         // Use the zero-offset card frame, not its current scrolled position.
         // Both spans use the same row spacing and therefore the same draw clip.
-        val next = maxOf(groupCapsuleBottom, paddingTop + (firstRowInset ?: 0))
+        val next = maxOf(groupCapsuleBottom, paddingTop + (firstRowInset ?:
+            resources.getDimensionPixelSize(io.nekohasekai.sagernet.R.dimen.rule_card_vertical_margin)))
         if (next != clipTop) {
             clipTop = next
             invalidate()

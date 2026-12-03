@@ -16,7 +16,6 @@ class ConfigSettingActivity :
     OnPreferenceDataStoreChangeListener {
 
     private val isOutboundOnlyKey = "isOutboundOnly"
-    override val useUnifiedOverflow = true
 
     override fun createEntity() = ConfigBean()
 

@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BuiltInTemplatesTest {
@@ -24,9 +25,11 @@ class BuiltInTemplatesTest {
     @Test fun allBundledAssetsPassEditorValidation() {
         Kind.entries.forEach { BuiltInTemplates.validate(it, asset(it)) }
         val config = TemplateText.parse(Kind.CONFIG, asset(Kind.CONFIG)) as Map<*, *>
-        assertEquals(emptyList<Any>(), config["proxies"])
-        assertEquals(false, config["allow-lan"])
-        assertFalse("dns" in config || "rule-providers" in config || "external-controller" in config)
+        assertTrue(config.containsKey("proxies"))
+        assertTrue((config["dns"] as Map<*, *>).isNotEmpty())
+        assertTrue((config["rules"] as List<*>).isNotEmpty())
+        assertTrue((config["rule-providers"] as Map<*, *>).isNotEmpty())
+        assertTrue((config["proxy-groups"] as List<*>).isNotEmpty())
         assertNull(TemplateText.parse(Kind.SCRIPT, "any inert editor text—even invalid JS"))
     }
 
@@ -43,7 +46,7 @@ class BuiltInTemplatesTest {
     @Test fun keysUseRegionPriorityAndNaturalCoreWithStableTies() {
         val entries = listOf("unknown 10", "🇯🇵", "HK edge 10", "HK-Edge-02", "HK Edge 2",
             "SG 2", "HK premium 90", "unknown 2", "HK edge 1", "日本 2", "HK Edge 1-12", "HK Edge 1-2")
-        val key = rules()::key
+        val key = rules("regions: [香港, 新加坡, 日本]\npriority: [premium]")::key
         assertEquals(listOf("HK premium 90", "HK edge 1", "HK Edge 1-2", "HK Edge 1-12", "HK-Edge-02", "HK Edge 2", "HK edge 10",
             "SG 2", "🇯🇵", "日本 2", "unknown 10", "unknown 2"), entries.sortedBy { key(it, "") })
         assertEquals(0, key("HK-Edge-02", "").compareTo(key("🇭🇰 HK Edge 2", "")))
@@ -57,10 +60,18 @@ class BuiltInTemplatesTest {
     }
 
     @Test fun customOrderKeepsFamiliesTogetherWithinEachRegion() {
-        val key = rules()::key
+        val key = rules("regions: [香港, 新加坡]\npriority: [iepl, premium]")::key
         val labels = listOf("HK A | normal", "HK B | normal", "HK A | iepl", "SG A | premium", "unknown")
         val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }.toMutableList()
         assertEquals(listOf(2L, 0L, 1L, 3L, 4L), BuiltInTemplates.orderedIds(keys))
+    }
+
+    @Test fun customOrderPermutesOnlyRegionSlotsAndLeavesStatusRowsInPlace() {
+        val key = rules("- 香港\n- 日本\n- 美国\n")::key
+        val labels = listOf("公告：日本线路维护", "US 1", "剩余流量：10083.65 GB", "JP 1", "edge alpha",
+            "香港 1", "套餐到期：长期有效")
+        val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
+        assertEquals(listOf(0L, 5L, 2L, 3L, 4L, 1L, 6L), BuiltInTemplates.orderedIds(keys))
     }
 
     @Test fun orderTemplateAcceptsPlainRegionList() {

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_search_hint">Search group names…</string>
+    <string name="group_search_classify">Classify</string>
+    <string name="group_search_order_preview">Configuration order preview</string>
+    <string name="group_search_enter_regex">Enter a regular expression</string>
+    <string name="group_search_regex_error">This regular expression could not be evaluated</string>
+    <string name="group_search_load_error">Could not load groups</string>
+    <string name="group_search_save_error">Could not save group order</string>
+</resources>

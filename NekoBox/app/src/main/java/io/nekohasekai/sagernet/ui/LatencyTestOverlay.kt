@@ -9,6 +9,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import com.google.android.material.snackbar.Snackbar
+import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.LatencyTestStrip
 import io.nekohasekai.sagernet.widget.useCardSurface
 
@@ -16,6 +17,8 @@ import io.nekohasekai.sagernet.widget.useCardSurface
 internal class LatencyTestOverlay(
     private val windowContent: FrameLayout,
     private val anchor: View,
+    private val cardList: () -> ConfigurationNodeList? = { null },
+    private val fallbackCardInset: Int = 0,
     onCancel: () -> Unit,
 ) {
     private val host = FrameLayout(windowContent.context).apply { visibility = View.INVISIBLE }
@@ -34,8 +37,10 @@ internal class LatencyTestOverlay(
         if (active) {
             host.getLocationOnScreen(location)
             val stripBaseY = location[1] + strip.top
-            anchor.getLocationOnScreen(location)
-            strip.positionFromScreenTop(stripBaseY, location[1] - stripBaseY)
+            val list = cardList()?.takeIf { it.isShown && it.isLaidOut }
+            (list ?: anchor).getLocationOnScreen(location)
+            val inset = list?.initialCardTop ?: fallbackCardInset
+            strip.positionFromScreenTop(stripBaseY, location[1] + inset - stripBaseY)
         }
         true
     }

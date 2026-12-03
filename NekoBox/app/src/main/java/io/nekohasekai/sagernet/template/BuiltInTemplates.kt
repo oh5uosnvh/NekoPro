@@ -34,6 +34,8 @@ object BuiltInTemplates {
         private val numbers: List<String>,
         internal val family: String = "",
     ) : Comparable<SortKey> {
+        internal val matchesRegion: Boolean get() = region != Int.MAX_VALUE
+
         override fun compareTo(other: SortKey): Int {
             region.compareTo(other.region).let { if (it != 0) return it }
             priority.compareTo(other.priority).let { if (it != 0) return it }
@@ -107,22 +109,24 @@ object BuiltInTemplates {
     /** Load once, then compute one lightweight key per name/protocol pair. */
     fun ordering(context: Context): (name: String, protocol: String) -> SortKey = rules(context)::key
 
-    internal fun orderedIds(keys: MutableList<Pair<Long, SortKey>>): List<Long> {
+    internal fun orderedIds(keys: List<Pair<Long, SortKey>>): List<Long> {
+        val matched = keys.filterTo(ArrayList()) { it.second.matchesRegion }
         val familyPriority = HashMap<String, Int>()
-        for ((_, key) in keys) {
+        for ((_, key) in matched) {
             if (key.family.isEmpty()) continue
             familyPriority[key.family] = minOf(familyPriority[key.family] ?: Int.MAX_VALUE, key.priority)
         }
         if (familyPriority.size < 2) {
-            keys.sortBy { it.second }
+            matched.sortBy { it.second }
         } else {
             // A family takes its best line priority, then stays together inside each region.
-            keys.sortWith(compareBy<Pair<Long, SortKey>> { it.second.region }
+            matched.sortWith(compareBy<Pair<Long, SortKey>> { it.second.region }
                 .thenBy { familyPriority[it.second.family] ?: Int.MAX_VALUE }
                 .thenBy { it.second.family }
                 .thenBy { it.second })
         }
-        return keys.map { it.first }
+        val sorted = matched.iterator()
+        return keys.map { (id, key) -> if (key.matchesRegion) sorted.next().first else id }
     }
 
     internal fun formatImported(context: Context, beans: List<AbstractBean>) {

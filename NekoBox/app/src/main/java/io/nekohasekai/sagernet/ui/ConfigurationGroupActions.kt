@@ -10,6 +10,7 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.group.GroupClipboardExport
 import io.nekohasekai.sagernet.group.GroupYamlExport
+import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
@@ -41,9 +42,9 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         launchExport {
             if (format == ExportFormat.LINKS) {
                 writeDocument(uri) { writer ->
-                    profiles(pending.id).forEachIndexed { index, row ->
+                    nodeLinks(profiles(pending.id)).forEachIndexed { index, link ->
                         if (index > 0) writer.append('\n')
-                        writer.write(row.toStdLink(compact = true))
+                        writer.write(link)
                     }
                 }
             } else {
@@ -95,15 +96,22 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         return SagerDatabase.proxyDao.getByGroup(id)
     }
 
+    private fun nodeLinks(rows: List<ProxyEntity>): Sequence<String> =
+        rows.asSequence().map { it.toStdLink(compact = true) }.filter(String::isNotBlank)
+
     private suspend fun buildYaml(id: Long): GroupYamlExport.Result {
         val ctx = host.requireContext().applicationContext
         return withContext(Dispatchers.IO) {
-            val template = try {
-                BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG)
-            } catch (_: BuiltInTemplates.TemplateException) {
-                null
-            }
-            GroupYamlExport.build(profiles(id).map { it.requireBean() }, template)
+            check(SagerDatabase.groupDao.getById(id) != null)
+            val stored = SubscriptionConfigStore.read(id)
+            check(stored != null || !SubscriptionConfigStore.hasSourceFiles(id))
+            GroupYamlExport.fromSource(
+                stored?.content,
+                readLocalNodes = { profiles(id).map { it.requireBean() } },
+                readTemplate = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG) },
+                readConversion = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.SCRIPT) },
+                parseLink = { parseConfigNodeLinks(it).singleOrNull() },
+            )
         }
     }
 
@@ -113,7 +121,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
                 val rows = profiles(id)
                 // A subscription update can add rows between the COUNT and the load.
                 if (!GroupClipboardExport.canEncode(rows.size.toLong())) null
-                else rows.joinToString("\n") { it.toStdLink(compact = true) }
+                else nodeLinks(rows).joinToString("\n")
             }
         }
         GroupClipboardExport.deliver(text, openFile = { openDocument(id, name, ExportFormat.LINKS) }) { payload ->

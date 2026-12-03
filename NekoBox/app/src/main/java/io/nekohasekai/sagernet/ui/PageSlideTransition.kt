@@ -10,7 +10,12 @@ import io.nekohasekai.sagernet.R
 /** Let FragmentManager start and finish effects; never postpone its Animator lifecycle. */
 internal class PageSlideTransition(private val onSettled: () -> Unit = {}) {
     private val running = linkedMapOf<Animator, View>()
+    private val settled = mutableListOf<() -> Unit>()
     val isRunning: Boolean get() = running.isNotEmpty()
+
+    fun afterSlide(action: () -> Unit) {
+        if (isRunning) settled.add(action) else action()
+    }
 
     @Suppress("UNUSED_PARAMETER")
     fun prepare(host: View, isValid: () -> Boolean, isReady: () -> Boolean,
@@ -38,13 +43,19 @@ internal class PageSlideTransition(private val onSettled: () -> Unit = {}) {
                         page.translationX = 0f
                         page.alpha = 1f
                     }
-                    if (running.isEmpty()) onSettled()
+                    if (running.isEmpty()) {
+                        onSettled()
+                        val callbacks = settled.toList()
+                        settled.clear()
+                        callbacks.forEach { it() }
+                    }
                 }
             })
         }
     }
 
     fun cancel() {
+        settled.clear()
         running.keys.toList().forEach { it.end() }
     }
 

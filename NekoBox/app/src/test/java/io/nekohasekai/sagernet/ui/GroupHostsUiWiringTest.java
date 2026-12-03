@@ -27,8 +27,6 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
         assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected)"));
         assertTrue(helper.contains("GroupDnsTargetPolicy.candidates("));
-        assertTrue(helper.contains("tab(R.string.group_dns_manager_doh)"));
-        assertTrue(helper.contains("tab(R.string.group_dns_manager_hosts)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
         assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
@@ -38,7 +36,6 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("draftSource: String? = null"));
         assertTrue(helper.contains("draftSource ?: SubscriptionConfigStore.read(group.id)?.content"));
         assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
-        assertTrue(helper.contains("addView(clear)"));
         assertTrue(helper.contains("val dialog = LargeEditorSheet("));
         assertTrue(helper.contains("dialog.setDetails(root)"));
         assertTrue(helper.contains("dialog.setDismissEnabled(!busy)"));
@@ -57,7 +54,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("maxLines = Int.MAX_VALUE"));
         assertTrue(helper.contains("ellipsize = null"));
         assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
-        assertTrue(helper.contains("container.addView(CheckBox(context).apply {\n                wrapCandidate()"));
+        assertTrue(helper.contains("container.addView(CheckBox(activity).apply {\n                wrapCandidate()"));
     }
     @Test public void templatesUseSharedShellAndSeparateImportFromSave() throws Exception {
         String screen = source("src/main/java/io/nekohasekai/sagernet/ui/BuiltInTemplatesFragment.kt");

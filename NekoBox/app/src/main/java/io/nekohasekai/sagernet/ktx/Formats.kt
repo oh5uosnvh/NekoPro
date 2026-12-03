@@ -174,7 +174,7 @@ private suspend fun parseProxies(
         if (lower.startsWith("sn://")) {
             Logs.d("Try parse universal link")
             runCatching {
-                entities.add(parseUniversal(this))
+                entities.add(parseUniversal(this, strict = forConfigEditor))
             }.onFailure {
                 logParseFailure(it)
             }

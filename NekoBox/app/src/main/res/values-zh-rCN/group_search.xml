@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_search_hint">搜索分组名称…</string>
+    <string name="group_search_classify">归类</string>
+    <string name="group_search_order_preview">配置排序预览</string>
+    <string name="group_search_enter_regex">请输入正则表达式</string>
+    <string name="group_search_regex_error">无法执行此正则表达式</string>
+    <string name="group_search_load_error">无法加载分组</string>
+    <string name="group_search_save_error">无法保存分组顺序</string>
+</resources>

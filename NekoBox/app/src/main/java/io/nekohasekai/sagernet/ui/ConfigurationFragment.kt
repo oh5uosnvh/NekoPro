@@ -306,7 +306,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (!select) {
             val windowContent = requireActivity().findViewById<FrameLayout>(android.R.id.content)
             val anchor = view.findViewById<View>(R.id.group_list_foreground)
-            latencyOverlay = LatencyTestOverlay(windowContent, anchor) { activeLatencyDialog?.cancel?.invoke() }
+            val cardInset = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding) +
+                resources.getDimensionPixelSize(R.dimen.rule_card_vertical_margin)
+            latencyOverlay = LatencyTestOverlay(windowContent, anchor,
+                cardList = { getCurrentGroupFragment()?.view?.findViewById(R.id.configuration_list) },
+                fallbackCardInset = cardInset,
+            ) { activeLatencyDialog?.cancel?.invoke() }
         }
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateGroupHeader()
@@ -1015,7 +1020,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_order_custom -> {
-                getCurrentGroupFragment()?.setGroupOrder(GroupOrder.CUSTOM)
+                getCurrentGroupFragment()?.toggleCustomOrder()
             }
 
             R.id.action_edit_subscription_config -> {
@@ -1995,11 +2000,18 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (::proxyGroup.isInitialized && proxyGroup.order == GroupOrder.CUSTOM) adapter?.reloadProfiles()
         }
 
-        internal fun setGroupOrder(order: Int) {
-            if (!::proxyGroup.isInitialized || proxyGroup.order == order) return
+        internal fun toggleCustomOrder() = changeGroupOrder {
+            if (it == GroupOrder.CUSTOM) GroupOrder.ORIGIN else GroupOrder.CUSTOM
+        }
+
+        private fun setGroupOrder(order: Int) = changeGroupOrder { order }
+
+        private fun changeGroupOrder(request: (Int) -> Int) {
+            if (!::proxyGroup.isInitialized) return
             val id = proxyGroup.id
             runOnDefaultDispatcher {
                 val group = SagerDatabase.groupDao.getById(id) ?: return@runOnDefaultDispatcher
+                val order = request(group.order)
                 if (group.order != order) {
                     group.order = order
                     GroupManager.updateGroup(group)

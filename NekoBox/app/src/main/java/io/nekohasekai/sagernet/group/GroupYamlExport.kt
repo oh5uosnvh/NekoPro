@@ -10,63 +10,79 @@ import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.tuic.TuicBean
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
-import org.yaml.snakeyaml.DumperOptions
-import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
-import org.yaml.snakeyaml.constructor.SafeConstructor
-import org.yaml.snakeyaml.error.YAMLException
 
 /** Encode the portable subset. Omit entire nodes when their connection settings cannot be retained. */
 internal object GroupYamlExport {
     class Result(val document: String?, val omitted: Int)
 
-    fun build(beans: List<AbstractBean>, template: String? = null): Result {
-        val names = hashSetOf("DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL", "Proxy")
-        val suffixes = mutableMapOf<String, Int>()
-        val proxies = beans.mapNotNull { original ->
-            val bean = GroupHostMapping.forPublicExport(original)
-            val proxy = proxy(bean) ?: return@mapNotNull null
-            val base = bean.displayName()
-            var name = base
-            var suffix = suffixes[base] ?: 2
-            while (!names.add(name)) name = "$base (${suffix++})"
-            suffixes[base] = suffix
-            proxy["name"] = name
-            proxy
+    suspend fun fromSource(
+        source: String?,
+        readLocalNodes: () -> List<AbstractBean>,
+        readTemplate: () -> String,
+        readConversion: (() -> String)? = null,
+        parseLink: suspend (String) -> AbstractBean?,
+    ): Result {
+        source?.let { GroupYamlDocument.originalClashYaml(it) }?.let { return Result(it, 0) }
+        val script = readConversion?.let { GroupYamlScript(it()) }
+        val links = source?.let(GroupYamlDocument::sourceLinks)
+        if (links == null) {
+            // Local rows are already the native parser's data model. Avoid a link round trip,
+            // which can discard settings the converter needs to report as unsupported.
+            return build(readLocalNodes().asSequence(), readTemplate, script)
         }
-        val omitted = beans.size - proxies.size
-        if (proxies.isEmpty()) return Result(null, omitted)
-
-        val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
-        val config = localConfig(template).apply {
-            this["proxies"] = proxies
-            this["proxy-groups"] = listOf(mapOf("name" to "Proxy", "type" to "select", "proxies" to proxies.map { it.getValue("name") }))
-            this["rules"] = listOf("MATCH,Proxy")
+        val convertedLinks = script?.links(links)?.asSequence()
+            ?: links.map { GroupYamlScript.LinkResult.Text(it) }
+        var unparsed = 0
+        val proxies = buildList {
+            for (link in convertedLinks) {
+                currentCoroutineContext().ensureActive()
+                val converted = when (link) {
+                    is GroupYamlScript.LinkResult.Node -> link.fields
+                    is GroupYamlScript.LinkResult.Text -> {
+                        // The native parser identifies the protocol from the returned URI.
+                        val bean = try {
+                            parseLink(link.text)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: IllegalStateException) {
+                            null
+                        }
+                        bean?.let(::convert)
+                    }
+                    null -> null
+                }
+                if (converted == null) unparsed++ else add(converted)
+            }
         }
-        val notice = if (omitted == 0) "" else "# Omitted $omitted node(s) with unsupported settings.\n"
-        return Result(notice + Yaml(options).dump(config), omitted)
+        currentCoroutineContext().ensureActive()
+        return finish(proxies, unparsed, readTemplate, script)
     }
 
-    /** Import local defaults only. Template sources, credentials and rules stay in the app. */
-    private fun localConfig(template: String?): MutableMap<String, Any> {
-        val base = linkedMapOf<String, Any>("mixed-port" to 7890, "allow-lan" to false, "mode" to "rule")
-        if (template.isNullOrBlank()) return base
-        val options = LoaderOptions().apply {
-            maxAliasesForCollections = 10
-            nestingDepthLimit = 30
-            isAllowDuplicateKeys = false
-        }
-        val defaults = try {
-            Yaml(SafeConstructor(options)).load<Any>(template) as? Map<*, *>
-        } catch (_: YAMLException) {
-            null
-        } ?: return base
-        (defaults["mixed-port"] as? Int)?.validPort()?.let { base["mixed-port"] = it }
-        (defaults["ipv6"] as? Boolean)?.let { base["ipv6"] = it }
-        val level = defaults["log-level"] as? String
-        if (level in setOf("silent", "error", "warning", "info", "debug")) base["log-level"] = checkNotNull(level)
-        return base
+    fun build(beans: List<AbstractBean>, template: String? = null): Result = build(beans.asSequence(), { template })
+
+    private fun build(beans: Sequence<AbstractBean>, readTemplate: () -> String?, script: GroupYamlScript? = null): Result {
+        var omitted = 0
+        val proxies = beans.mapNotNull { bean -> convert(bean).also { if (it == null) omitted++ } }.toList()
+        return finish(proxies, omitted, readTemplate, script)
+    }
+
+    private fun convert(original: AbstractBean): MutableMap<String, Any>? {
+        val bean = GroupHostMapping.forPublicExport(original)
+        return proxy(bean)?.apply { this["name"] = bean.displayName() }
+    }
+
+    private fun finish(
+        proxies: List<Map<String, Any?>>, omitted: Int, readTemplate: () -> String?, script: GroupYamlScript?,
+    ): Result {
+        val nodes = script?.nodes(proxies) ?: proxies
+        val lost = omitted + (proxies.size - nodes.size).coerceAtLeast(0)
+        if (nodes.isEmpty()) return Result(null, lost)
+        val notice = if (lost == 0) "" else "# Omitted $lost node(s) that could not be converted faithfully.\n"
+        return Result(notice + GroupYamlDocument.render(readTemplate(), nodes), lost)
     }
 
     private fun proxy(bean: AbstractBean): MutableMap<String, Any>? {

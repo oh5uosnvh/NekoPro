@@ -13,13 +13,24 @@ class GroupAndUndoWiringTest {
 
     private fun source(path: String) = File(app, "src/main/java/io/nekohasekai/sagernet/$path.kt").readText()
 
+    @Test fun pickerOpensAtCurrentGroupBeforeTheFirstFrame() {
+        val controller = source("ui/TopBarController")
+        val show = controller.substringAfter("private inner class PickerSession").substringAfter("fun show()")
+        val selected = show.indexOf("adapter.ids.indexOf(selectedItemGroupId())")
+        val position = show.indexOf("layout.scrollToPositionWithOffset(position, 0)")
+        assertTrue(selected >= 0 && position > selected && position < show.indexOf("popup.showAsDropDown("))
+        assertFalse(controller.contains("pickerViewport"))
+    }
+
     @Test fun groupSnapshotIsPublishedOnlyByTheAttachedAdapter() {
         val fragment = source("ui/GroupFragment")
-        val setup = fragment.substringAfter("override fun onViewCreated(").substringBefore("ItemTouchHelper(object")
+        val setup = fragment.substringAfter("override fun onViewCreated(").substringBefore("touchHelper = ItemTouchHelper(")
         assertTrue(setup.indexOf("groupListView.adapter = groupAdapter") in 0 until setup.indexOf("adapter.reload()"))
         val reload = fragment.substringAfter("suspend fun reload()").substringBefore("override fun onCreateViewHolder")
         assertTrue(reload.contains("groupListView.adapter !== this@GroupAdapter"))
-        assertTrue(reload.indexOf("groupList.addAll(groups)") in 0 until reload.indexOf("notifyDataSetChanged()"))
+        assertTrue(reload.indexOf("snapshot = groups") in 0 until reload.indexOf("updateDisplayedGroups()"))
+        val projection = fragment.substringAfter("fun updateDisplayedGroups()").substringBefore("override fun onCreateViewHolder")
+        assertTrue(projection.indexOf("groupList.addAll(groups)") in 0 until projection.indexOf("notifyDataSetChanged()"))
     }
 
     @Test fun deletionHistoryIsGoneAndLiveUndoStillUsesTheBatchId() {

@@ -280,12 +280,16 @@ class LatencyTestStrip @JvmOverloads constructor(
             sizeReference.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             super.onMeasure(
                 MeasureSpec.makeMeasureSpec(sizeReference.measuredWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(sizeReference.measuredHeight, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(compactHeight(sizeReference.measuredHeight), MeasureSpec.EXACTLY),
             )
         } else {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
+
+    internal fun compactHeight(referenceHeight: Int): Int =
+        (referenceHeight - dp(8)).coerceAtLeast(maxOf(dp(36),
+            kotlin.math.ceil(textPaint.fontMetrics.descent - textPaint.fontMetrics.ascent).toInt() + dp(8)))
 
     override fun dispatchDraw(canvas: Canvas) {
         val cy = height / 2f

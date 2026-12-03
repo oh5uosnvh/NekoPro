@@ -229,6 +229,7 @@ position=$(wait_for_view content-desc 'Detect')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Hosts candidates' >/dev/null
+wait_for_view text 'Use selection' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 assert any("fixture.example" in n.get("text", "") and n.get("checked") == "true"
@@ -240,4 +241,5 @@ wait_for_view text 'DoH and Hosts Manager' >/dev/null
 "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/hosts-management.png"
 ui_dump > "$RUNNER_TEMP/native-ui-evidence/hosts-management.xml"
 printf 'DoH/Hosts manager opened on Android and preselected the matching local Hosts candidate.\n'
+source .github/scripts/check-large-editors.sh
 source .github/scripts/check-unified-ui.sh

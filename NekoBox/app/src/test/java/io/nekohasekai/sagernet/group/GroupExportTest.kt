@@ -8,7 +8,10 @@ import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.tuic.TuicBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.Assert.*
 import org.junit.Test
 import org.yaml.snakeyaml.Yaml
@@ -59,15 +62,80 @@ class GroupExportTest {
         }
         val config = read(GroupYamlExport.build(listOf(ss, socks, SOCKSBean().endpoint("yes"))))
         val proxies = proxies(config)
-        val names = listOf("DIRECT (2)", "DIRECT (3)", "yes")
+        val names = listOf("DIRECT 01", "DIRECT 02", "yes")
         assertEquals(names, proxies.map { it["name"] })
         assertEquals(secret, proxies[0]["password"])
         assertEquals("ss", proxies[0]["type"])
         assertEquals(mapOf("mode" to "http", "host" to "obfs.example.test"), proxies[0]["plugin-opts"])
         assertEquals("00123", proxies[1]["username"])
         assertEquals("false", proxies[1]["password"])
-        assertEquals(names, ((config["proxy-groups"] as List<*>).single() as Map<*, *>)["proxies"])
-        assertEquals(listOf("MATCH,Proxy"), config["rules"])
+    }
+
+    @Test fun yamlAllocatesDuplicateNamesAndSkipsExistingNamesInInputOrder() {
+        fun names(vararg values: String, template: String? = null) = proxies(
+            read(GroupYamlExport.build(values.map { SOCKSBean().endpoint(it) }, template)),
+        ).map { it["name"] }
+
+        assertEquals(listOf("香港 01", "香港 02"), names("香港", "香港"))
+        assertEquals(listOf("1-香港 01", "2-香港 01"), names("香港 01", "香港 01"))
+        assertEquals(listOf("香港 02", "香港 03", "香港 01"), names("香港", "香港", "香港 01"))
+        assertEquals(
+            listOf("香港 02", "香港 04", "2-香港 01", "3-香港 01", "1-香港 01", "PASS-RULE 01", "Select 01"),
+            names("香港", "香港", "香港 01", "香港 01", "1-香港 01", "PASS-RULE", "Select", template = """
+                proxies:
+                  - {name: 香港 03, type: socks5, server: template.example.test, port: 1080}
+                proxy-groups:
+                  - {name: Select, type: select, proxies: [DIRECT]}
+            """.trimIndent()).drop(1),
+        )
+    }
+
+    @Test fun storedClashYamlIsExportedVerbatimWithoutReadingNodesOrTemplate() = runBlocking {
+        val source = "\uFEFF# original comment  \r\n---\r\n'proxies':  \r\n" +
+            "  - {name: 香港, type: socks5, server: fixture.example.test, port: 1080}\r\n" +
+            "  - {name: 香港, type: custom-fixture}\r\n\r\n# no trailing newline  "
+        val result = GroupYamlExport.fromSource(source, { error("nodes") }, { error("template") }) { error("link") }
+        assertArrayEquals(source.toByteArray(Charsets.UTF_8), checkNotNull(result.document).toByteArray(Charsets.UTF_8))
+        assertEquals(0, result.omitted)
+        val providerOnly = "{mode: rule, 'proxy-providers': {fixture: {type: file, path: './fixture.yaml'}}}"
+        assertEquals(providerOnly, GroupYamlDocument.originalClashYaml(providerOnly))
+        val merged = "defaults: &base {proxies: []}\n<<: *base\n"
+        assertEquals(merged, GroupYamlDocument.originalClashYaml(merged))
+        assertNull(GroupYamlDocument.originalClashYaml("outbounds: [{type: socks5}]"))
+        assertNull(GroupYamlDocument.originalClashYaml("payload: |\n  proxies: []"))
+        assertNull(GroupYamlDocument.originalClashYaml("proxies: ["))
+    }
+
+    @Test fun storedPlainAndWrappedLinksUseNativeConversionAndCountOmissions() = runBlocking {
+        val links = listOf(
+            "socks5://u:p@one.example.test:1080#香港 01",
+            "fixture-unsupported://fixture-that-must-not-leak.example.test",
+            "socks5://second.example.test:1080#香港 01",
+        )
+        val text = "# stored feed\n${links[0]} ${links[1]}\r\n${links[2]}\n"
+        for (source in listOf(text, text.encodeUtf8().base64(), text.encodeUtf8().base64Url().trimEnd('='))) {
+            val parsed = mutableListOf<String>()
+            val result = GroupYamlExport.fromSource(source, { error("local nodes") }, { "mode: rule" }) { link ->
+                parsed += link
+                when (link) {
+                    links[0], links[2] -> SOCKSBean().endpoint("香港 01")
+                    else -> error("invalid fixture link")
+                }
+            }
+            assertEquals(links, parsed)
+            assertEquals(1, result.omitted)
+            assertFalse(checkNotNull(result.document).contains("fixture-that-must-not-leak"))
+            assertEquals(listOf("1-香港 01", "2-香港 01"), proxies(read(result)).map { it["name"] })
+        }
+    }
+
+    @Test fun otherSourcesUseLocalBeansAndEmptyConversionsDoNotReadTemplate() = runBlocking {
+        val result = GroupYamlExport.fromSource("outbounds: []", { listOf(SOCKSBean().endpoint("local")) },
+            { "mode: rule" }) { error("not a feed") }
+        assertEquals("local", proxies(read(result)).single()["name"])
+        val empty = GroupYamlExport.fromSource(null, { emptyList() }, { error("template") }) { error("link") }
+        assertEquals(0, empty.omitted)
+        assertNull(empty.document)
     }
 
     @Test fun yamlUsesMihomoTransportAndAuthenticationFields() {
@@ -151,28 +219,63 @@ class GroupExportTest {
         assertNull(result.document)
     }
 
-    @Test fun templateOnlyContributesSafeLocalSettingsAndTheHostMappingDoesNotLeak() {
+    @Test fun fullTemplateIsRetainedAndHostMappingDoesNotRewriteExportedNodes() {
         val http = HttpBean().endpoint("Mapped").apply { security = "tls" }
         assertTrue(GroupHostMapping.rewrite(http, mapOf("node.example.test" to listOf("192.0.2.7")), true))
-        val result = GroupYamlExport.build(listOf(http), """
+        val template = """
             mixed-port: 7891
             ipv6: true
             log-level: warning
             allow-lan: true
-            authentication: [user:fixture-template-secret]
-            proxy-providers: {sample: {url: 'https://example.test/fixture-template-secret'}}
-            rules: [MATCH,DIRECT]
-        """.trimIndent())
+            dns: {enable: true, nameserver: ['https://dns.example.test/dns-query']}
+            rule-providers: {sample: {type: file, behavior: classical, path: './fixture.yaml'}}
+            proxy-providers: {source: {type: file, path: './nodes.yaml'}}
+            rules: ['RULE-SET,sample,Routed', 'MATCH,Main']
+            proxy-groups:
+              - {name: Main, type: select, proxies: null}
+              - {name: Routed, type: select, proxies: [Main]}
+              - {name: Filtered, type: url-test, filter: 'Mapped|香港', exclude-filter: 'expired', proxies: []}
+              - {name: Providers, type: select, use: [source]}
+              - {name: Explicit, type: select, include-all: true, proxies: [DIRECT]}
+              - {name: Direct, type: select, proxies: [DIRECT]}
+            additional-option: {label: fixture}
+        """.trimIndent()
+        val result = GroupYamlExport.build(listOf(http), template)
         val config = read(result)
-        assertEquals(7891, config["mixed-port"])
-        assertEquals(true, config["ipv6"])
-        assertEquals("warning", config["log-level"])
-        assertEquals(false, config["allow-lan"])
-        assertEquals(listOf("MATCH,Proxy"), config["rules"])
-        assertFalse(checkNotNull(result.document).contains("fixture-template-secret"))
+        val original: Map<*, *> = Yaml().load(template)
+        assertEquals(original - "proxy-groups", config - "proxy-groups" - "proxies")
+        val groups = (config["proxy-groups"] as List<*>).map { it as Map<*, *> }
+        val originalGroups = (original["proxy-groups"] as List<*>).map { it as Map<*, *> }
+        assertEquals(originalGroups[0] + ("include-all-proxies" to true), groups[0])
+        assertEquals(originalGroups[1], groups[1])
+        assertEquals(originalGroups[2] + ("include-all-proxies" to true), groups[2])
+        assertEquals(originalGroups.drop(3), groups.drop(3))
         assertEquals("node.example.test", proxies(config).single()["server"])
         assertEquals("192.0.2.7", http.serverAddress)
-        assertEquals(7890, read(GroupYamlExport.build(listOf(http), "broken: ["))["mixed-port"])
+        assertThrows(IllegalStateException::class.java) { GroupYamlExport.build(listOf(http), "broken: [") }
+    }
+
+    @Test fun bundledConfigRetainsRuleTargetsAndExposesGeneratedNodes() {
+        val template = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+            .flatMap { sequenceOf(it, File(it, "app"), File(it, "NekoBox/app")) }
+            .map { File(it, "src/main/assets/built-in-templates/config.yaml") }
+            .first(File::isFile).readText()
+        val result = GroupYamlExport.build(listOf(SOCKSBean().endpoint("香港"), SOCKSBean().endpoint("香港")), template)
+        val config = read(result)
+        val original: Map<*, *> = Yaml().load(template)
+        // Avoid printing the template if a regression changes any of its configurable fields.
+        assertTrue("CONFIG fields changed", original - "proxy-groups" - "proxies" == config - "proxy-groups" - "proxies")
+        assertEquals(listOf("香港 01", "香港 02"), proxies(config).map { it["name"] })
+        val groups = (config["proxy-groups"] as List<*>).map { it as Map<*, *> }.associateBy { it["name"] }
+        val entry = checkNotNull(groups["🚀 节点选择"])
+        assertEquals(true, entry["include-all-proxies"])
+        assertNull(entry["filter"])
+        assertNull(entry["exclude-filter"])
+        assertTrue((groups["📲 Telegram"]?.get("proxies") as List<*>).contains(entry["name"]))
+        assertTrue((groups["🐟 漏网之鱼"]?.get("proxies") as List<*>).contains(entry["name"]))
+        assertEquals(listOf("DIRECT"), groups["🎯 全球直连"]?.get("proxies"))
+        assertEquals(listOf("REJECT", "DIRECT"), groups["🛑 广告拦截"]?.get("proxies"))
+        System.getProperty("group.export.bundled.fixture")?.let { File(it).writeText(checkNotNull(result.document)) }
     }
 
     private fun read(result: GroupYamlExport.Result): Map<*, *> = Yaml().load(checkNotNull(result.document))

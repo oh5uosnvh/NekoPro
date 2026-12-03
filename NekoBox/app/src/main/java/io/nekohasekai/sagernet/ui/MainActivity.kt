@@ -502,8 +502,11 @@ class MainActivity : ThemedActivity(),
     internal fun activePageAppBar(): View? = activeToolbarFragment()?.view?.findViewById(R.id.appbar)
 
     internal fun openConfigurationGroup(groupId: Long) {
+        if (groupId <= 0L || supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return
+        pendingGroupJump?.cancel()
+        val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
         navigatingBack = true
-        try { openConfigurationAt(groupId) }
+        try { displayFragment(configuration) { configuration.selectGroupWhenReady(groupId) } }
         finally { navigatingBack = false }
     }
 
@@ -521,7 +524,7 @@ class MainActivity : ThemedActivity(),
     }
 
     @SuppressLint("CommitTransaction")
-    fun displayFragment(fragment: ToolbarFragment) {
+    fun displayFragment(fragment: ToolbarFragment, afterSlide: (() -> Unit)? = null) {
         currentNavigationId = when (fragment) {
             is ConfigurationFragment -> R.id.nav_configuration
             is GroupFragment -> R.id.nav_group
@@ -542,9 +545,16 @@ class MainActivity : ThemedActivity(),
         val existingConfig = fm.findFragmentByTag(TAG_CONFIGURATION_FRAGMENT) as? ConfigurationFragment
         val existingSecondary = fm.findFragmentByTag(TAG_SECONDARY_FRAGMENT)
         val incoming = if (fragment is ConfigurationFragment) existingConfig ?: fragment else fragment
-        if (outgoing === incoming) return
+        val generation = ++navigationGeneration
+        fun applyWhenCurrent() {
+            if (generation == navigationGeneration && !fm.isStateSaved && !isFinishing &&
+                activeToolbarFragment() === incoming) afterSlide?.invoke()
+        }
+        if (outgoing === incoming) {
+            pageSlideTransition.afterSlide(::applyWhenCurrent)
+            return
+        }
         if (outgoing?.view != null && binding.root.isAttachedToWindow) {
-            val generation = ++navigationGeneration
             pageSlideTransition.prepare(binding.root,
                 { generation == navigationGeneration && !fm.isStateSaved && !isFinishing },
                 { NavigationFrameGate.isPageReady(incoming.view) },
@@ -552,6 +562,9 @@ class MainActivity : ThemedActivity(),
             val animation = if (navigatingBack) R.animator.page_slide_backward else R.animator.page_slide_forward
             tx.setCustomAnimations(animation, animation,
                 R.animator.page_slide_backward, R.animator.page_slide_backward)
+        }
+        if (afterSlide != null) tx.runOnCommit {
+            pageSlideTransition.afterSlide(::applyWhenCurrent)
         }
 
         if (fragment is ConfigurationFragment) {

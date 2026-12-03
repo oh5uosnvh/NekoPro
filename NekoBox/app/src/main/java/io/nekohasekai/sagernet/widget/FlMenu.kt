@@ -51,6 +51,9 @@ object FlMenu {
     fun show(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean): PopupWindow =
         showReserved(anchor, menu, onItem, null, null)
 
+    fun showCompact(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean): PopupWindow =
+        FlMenuPopup(anchor, menu, onItem, null, null, compact = true).also { it.show() }
+
     internal fun showNavigation(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean): FlMenuPopup =
         FlMenuPopup(anchor, menu, onItem, null, null, navigation = true).also { it.show() }
 
@@ -68,6 +71,7 @@ internal class FlMenuPopup(
     private val onBeforeItem: ((MenuItem) -> Boolean)?,
     private val onCancelled: (() -> Unit)?,
     private val navigation: Boolean = false,
+    private val compact: Boolean = false,
 ) : PopupWindow(anchor.context) {
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
@@ -240,7 +244,7 @@ internal class FlMenuPopup(
             natural = max(natural, row.measuredWidth)
         }
         return CompactMenuGeometry.width(natural, surface.paddingLeft + surface.paddingRight,
-            dp(144), dp(360), screen.width(), dp(8))
+            dp(if (compact) 96 else 144), dp(360), screen.width(), dp(8))
     }
 
     private fun pageHeight(page: Page, width: Int, screen: Rect): Int {

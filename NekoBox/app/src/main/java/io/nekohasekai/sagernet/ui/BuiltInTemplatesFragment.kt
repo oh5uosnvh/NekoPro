@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
-import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatImageView
@@ -39,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.InputStream
 
 class BuiltInTemplatesFragment : ToolbarFragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -58,9 +58,10 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 addView(LinearLayout(context).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     setPaddingRelative(inset, context.editorDp(12), inset, context.editorDp(12))
-                    addView(context.editorIcon(R.drawable.baseline_arrow_back_24, R.string.built_in_templates_back, capsule = true).apply {
-                        setOnClickListener {
-                            (activity as? OnBackPressedDispatcherOwner)?.onBackPressedDispatcher?.onBackPressed()
+                    addView(context.editorIcon(R.drawable.ic_topbar_drawer, R.string.topbar_drawer_desc, capsule = true).apply {
+                        id = R.id.compact_navigation_anchor
+                        setOnClickListener { anchor ->
+                            (activity as? MainActivity)?.showNavigationPopup(anchor)
                         }
                     }, LinearLayout.LayoutParams(context.editorDp(48), context.editorDp(48)))
                     addView(AppCompatTextView(context).apply {
@@ -143,23 +144,12 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
             val uri = draft.pendingDocument ?: return
             val app = requireContext().applicationContext
             edit(R.string.built_in_templates_upload_failed, {
-                requireNotNull(app.contentResolver.openInputStream(uri)).use { stream ->
-                    val bytes = ByteArray(TemplateText.MAX_BYTES + 1)
-                    var length = 0
-                    while (length < bytes.size) {
-                        val count = stream.read(bytes, length, bytes.size - length)
-                        if (count < 0) break
-                        length += count
-                    }
-                    if (length > TemplateText.MAX_BYTES) throw IOException()
-                    bytes.decodeToString(endIndex = length, throwOnInvalidSequence = true)
-                }
+                requireNotNull(app.contentResolver.openInputStream(uri)).use(::readTemplateText)
             }, onFailure = {
                 draft.pendingDocument = null
             }) { text ->
                 draft.pendingDocument = null
-                draft.text = text
-                sheet?.showText(text)
+                replaceDraft(text)
             }
         }
 
@@ -170,10 +160,20 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 requireParentFragment().view?.findViewById(R.id.appbar),
                 R.drawable.ic_built_in_template_upload,
                 R.string.built_in_templates_upload,
+                withReset = true,
             ).apply {
-                draft.text?.let { showText(it, draft.cursor) }
+                draft.text?.let { replaceDraft(it, draft.cursor) }
                 input.doAfterTextChanged { draft.text = it.toString() }
+                trash.setOnClickListener { this@EditorDialog.replaceDraft("") }
+                reset?.setOnClickListener {
+                    val app = context.applicationContext
+                    endEditing()
+                    edit(R.string.built_in_templates_read_failed, {
+                        app.assets.open("built-in-templates/${kind.fileName}").use(::readTemplateText)
+                    }, onSuccess = this@EditorDialog::replaceDraft)
+                }
                 secondary?.setOnClickListener {
+                    endEditing()
                     try {
                         // Config and script MIME types vary across document providers.
                         openDocument.launch(arrayOf("*/*"))
@@ -200,8 +200,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 edit(R.string.built_in_templates_read_failed, { BuiltInTemplates.read(app, kind) }, onFailure = {
                     dismissAllowingStateLoss()
                 }) { text ->
-                    draft.text = text
-                    sheet?.showText(text)
+                    replaceDraft(text)
                 }
             } else {
                 importPendingDocument()
@@ -242,14 +241,20 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
             }
         }
 
-        private fun LargeEditorSheet.showText(text: String, cursor: Int = 0) {
-            input.setText(text)
-            input.setSelection(cursor.coerceIn(0, text.length))
+        private fun replaceDraft(text: String) {
+            draft.text = text
+            draft.cursor = 0
+            sheet?.apply {
+                endEditing()
+                replaceDraft(text)
+            }
         }
 
         private fun LargeEditorSheet.renderBusy(busy: Boolean) {
             setDismissEnabled(!busy)
             input.isEnabled = !busy
+            trash.isEnabled = !busy
+            reset?.isEnabled = !busy
             secondary?.isEnabled = !busy
             save.isEnabled = !busy
         }
@@ -266,6 +271,18 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         const val EDITOR_KIND = "kind"
         val templateOrder = listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.SCRIPT)
     }
+}
+
+private fun readTemplateText(stream: InputStream): String {
+    val bytes = ByteArray(TemplateText.MAX_BYTES + 1)
+    var length = 0
+    while (length < bytes.size) {
+        val count = stream.read(bytes, length, bytes.size - length)
+        if (count < 0) break
+        length += count
+    }
+    if (length > TemplateText.MAX_BYTES) throw IOException("Template exceeds the editor size limit")
+    return bytes.decodeToString(endIndex = length, throwOnInvalidSequence = true)
 }
 
 private val Kind.titleRes: Int

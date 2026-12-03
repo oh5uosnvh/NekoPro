@@ -129,7 +129,8 @@ class SubscriptionConfigPerformanceTest {
                     count.text.toString() == app.getString(R.string.config_editor_match_position, current, value)
 
                 frame(scenario, "default case-insensitive count", { total(4) }) { activity ->
-                    val find = activity.findViewById<Toolbar>(R.id.toolbar).menu.findItem(R.id.action_config_search)
+                    val find = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
+                        .findItem(R.id.action_config_search)
                     assertTrue(activity.onOptionsItemSelected(find))
                     query.setText("cat")
                     editor.requestFocus()
@@ -268,7 +269,8 @@ class SubscriptionConfigPerformanceTest {
 
                 result["scroll"] = scroll(scenario, editor)
                 scenario.onActivity { activity ->
-                    val find = activity.findViewById<Toolbar>(R.id.toolbar).menu.findItem(R.id.action_config_search)
+                    val find = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
+                        .findItem(R.id.action_config_search)
                     assertTrue(find.isEnabled && activity.onOptionsItemSelected(find))
                     panel = activity.findViewById(R.id.search_panel)
                     findInput = panel.findViewById(R.id.config_find_input)

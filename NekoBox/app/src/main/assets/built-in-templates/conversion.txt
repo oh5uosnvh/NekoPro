@@ -1,4 +1,3 @@
-// Reference conversion template for editing. NekoPro imports use Kotlin and never execute this text.
 // FlClash RS local import script. Edit main or the helpers to customize imports.
 // links: return one result per input, in order. {text, scheme} asks the host
 // to parse the link, {node: {...}} provides a Clash node, and null skips it.

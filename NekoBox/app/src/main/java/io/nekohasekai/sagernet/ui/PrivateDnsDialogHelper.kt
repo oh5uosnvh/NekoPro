@@ -1,27 +1,30 @@
 package io.nekohasekai.sagernet.ui
 
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
-import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatButton
+import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
+import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.color.MaterialColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
@@ -35,6 +38,7 @@ import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
+import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -65,15 +69,27 @@ object PrivateDnsDialogHelper {
                     .filter(GroupDnsTargetPolicy::eligible).map(::loadTarget))
             }
             if (!canShow()) return@launch
-            MaterialAlertDialogBuilder(activity)
-                .setTitle(R.string.group_dns_manager_pick)
-                .setNegativeButton(android.R.string.cancel, null)
-                .apply {
-                    if (candidates.isEmpty()) setMessage(R.string.group_dns_manager_no_groups)
-                    else setItems(candidates.map { it.group.displayName() }.toTypedArray()) { _, index ->
-                        if (canShow()) showGroupEditor(activity, candidates[index].group.id, hosts, false, onSaved)
-                    }
-                }.showWithDialogBackdrop()
+            val rows = candidateRows(activity)
+            val picker = CandidateSheet(activity, R.string.group_dns_manager_pick, rows)
+            if (candidates.isEmpty()) {
+                rows.addView(AppCompatTextView(activity).apply {
+                    setText(R.string.group_dns_manager_no_groups)
+                    setPadding(0, dp2px(8), 0, dp2px(8))
+                })
+            } else {
+                candidates.forEach { target ->
+                    rows.addView(MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+                        isAllCaps = false
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                        text = target.group.displayName()
+                        setOnClickListener {
+                            picker.dialog.dismiss()
+                            if (canShow()) showGroupEditor(activity, target.group.id, hosts, false, onSaved)
+                        }
+                    }, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+            picker.dialog.show()
         }
     }
 
@@ -132,10 +148,72 @@ object PrivateDnsDialogHelper {
             if (values.size == 1) values.single() else values
         }).trimEnd()
 
-    private fun candidateScroll(context: Context, container: LinearLayout) = ScrollView(context).apply {
-        isVerticalScrollBarEnabled = false
-        isHorizontalScrollBarEnabled = false
-        addView(container, FrameLayout.LayoutParams(-1, -2))
+    private fun candidateRows(context: Context) = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val padding = context.editorDp(DIALOG_PADDING_DP)
+        setPaddingRelative(padding, context.editorDp(4), padding, context.editorDp(4))
+    }
+
+    private class CandidateSheet(
+        activity: AppCompatActivity,
+        title: Int,
+        rows: LinearLayout,
+        onConfirm: (() -> Unit)? = null,
+    ) {
+        val dialog = BottomSheetDialog(activity)
+        val confirm = onConfirm?.let { action ->
+            MaterialButton(activity).apply {
+                setText(R.string.group_dns_candidates_use)
+                isAllCaps = false
+                setOnClickListener {
+                    action()
+                    dialog.dismiss()
+                }
+            }
+        }
+
+        init {
+            val inset = activity.editorDp(DIALOG_PADDING_DP)
+            dialog.setContentView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(AppCompatTextView(activity).apply {
+                    setText(title)
+                    setTextColor(activity.editorColor(R.color.surge_text_primary))
+                    setTypeface(typeface, Typeface.BOLD)
+                    textSize = 20f
+                    setPaddingRelative(inset, activity.editorDp(16), inset, activity.editorDp(8))
+                    ViewCompat.setAccessibilityHeading(this, true)
+                }, LinearLayout.LayoutParams(-1, -2))
+                addView(NestedScrollView(activity).apply {
+                    id = R.id.large_editor_candidate_list
+                    isSmoothScrollingEnabled = true
+                    isVerticalScrollBarEnabled = true
+                    addView(rows, FrameLayout.LayoutParams(-1, -2))
+                }, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(LinearLayout(activity).apply {
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    setPaddingRelative(inset, activity.editorDp(4), inset, activity.editorDp(8))
+                    addView(MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+                        setText(android.R.string.cancel)
+                        isAllCaps = false
+                        setOnClickListener { dialog.dismiss() }
+                    })
+                    confirm?.let {
+                        addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = activity.editorDp(8) })
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+            })
+            dialog.behavior.apply {
+                val height = activity.window.decorView.height.takeIf { it > 0 }
+                    ?: activity.resources.displayMetrics.heightPixels
+                maxHeight = (height * 0.84f).toInt()
+                skipCollapsed = true
+                // Give list drags to the nested scroller, including when it is at its top edge.
+                isDraggable = false
+                state = BottomSheetBehavior.STATE_EXPANDED
+            }
+            dialog.withDialogBackdrop()
+        }
     }
 
     private fun TextView.wrapCandidate() {
@@ -148,24 +226,22 @@ object PrivateDnsDialogHelper {
     /**
      * Opens the ordered multi-select DNS candidate picker dialog for a parsed [ClashDnsCandidates.Profile].
      *
-     * @param context UI context for dialog construction.
+     * @param activity UI host for the candidate sheet.
      * @param profile Parsed DNS candidate profile.
      * @param initialEndpoints Previously configured DNS endpoints (newline-separated).
      * @param onSelected Callback receiving the chosen ordered DNS endpoints (newline-separated).
      */
     internal fun showCandidatePickerDialog(
-        context: Context,
+        activity: AppCompatActivity,
         profile: ClashDnsCandidates.Profile,
         initialEndpoints: String,
         manager: Boolean = false,
         suggestDefaults: Boolean = false,
         onSelected: (String) -> Unit,
-    ): AlertDialog {
+    ): BottomSheetDialog {
+        val context = activity
         val pad = dp2px(DIALOG_PADDING_DP)
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
+        val container = candidateRows(context)
 
         fun addParagraph(text: CharSequence, isBold: Boolean = false): TextView =
             TextView(context).apply {
@@ -187,12 +263,9 @@ object PrivateDnsDialogHelper {
         val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.group_dns_candidates_title)
-            .setView(candidateScroll(context, container))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.group_dns_candidates_use, null)
-            .create().withDialogBackdrop()
+        val picker = CandidateSheet(activity, R.string.group_dns_candidates_title, container) {
+            if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
+        }
 
         fun refreshOrderLabels() {
             val orderByEndpoint = selection.chosen.withIndex().associate { it.value to (it.index + 1) }
@@ -205,7 +278,7 @@ object PrivateDnsDialogHelper {
                     context.getString(R.string.group_dns_candidates_order, orderIndex, endpoint)
                 }
             }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selection.canConfirm(allowEmpty = manager)
+            picker.confirm?.isEnabled = selection.canConfirm(allowEmpty = manager)
         }
 
         var previousCategory: ClashDnsCandidates.Category? = null
@@ -244,15 +317,8 @@ object PrivateDnsDialogHelper {
             }
         }
 
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-            if (selection.canConfirm(allowEmpty = manager)) {
-                onSelected(selection.chosen.joinToString("\n"))
-            }
-            dialog.dismiss()
-        }
         refreshOrderLabels()
-        return dialog
+        return picker.dialog.apply { show() }
     }
 
 
@@ -298,42 +364,65 @@ object PrivateDnsDialogHelper {
             addView(swap)
         })
 
-        fun tab(label: Int) = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
+        val actionHeight = activity.editorDp(48)
+        fun textAction(label: Int, capsule: Boolean) = AppCompatButton(activity).apply {
             setText(label)
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
-            insetTop = 0
-            insetBottom = 0
-            setPadding(dp2px(12), 0, dp2px(12), 0)
-            val selectedColor = MaterialColors.getColor(this, R.attr.colorOnPrimary, 0xFFFFFFFF.toInt())
-            val normalColor = MaterialColors.getColor(this, R.attr.colorOnSurface, 0xFF777777.toInt())
-            fun colors(active: Int, idle: Int) = android.content.res.ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()), intArrayOf(active, idle),
+            setPaddingRelative(dp2px(8), 0, dp2px(8), 0)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            textSize = 14f
+            letterSpacing = 0f
+            val ink = activity.editorColor(R.color.large_editor_action_text)
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                intArrayOf(ColorUtils.setAlphaComponent(ink, 97), ink),
+            ))
+            supportBackgroundTintList = null
+            background = RippleDrawable(
+                ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 30)),
+                if (capsule) activity.editorCapsule() else null,
+                editorShape(Color.WHITE, dp2px(30).toFloat()),
             )
-            setTextColor(colors(selectedColor, normalColor))
-            background = null
-            backgroundTintList = null
         }
-        val doh = tab(R.string.group_dns_manager_doh)
-        val hosts = tab(R.string.group_dns_manager_hosts)
+        val doh = textAction(R.string.group_dns_manager_doh, capsule = false)
+        val hosts = textAction(R.string.group_dns_manager_hosts, capsule = false)
+        val normalTypeface = doh.typeface
         val tabStrip = FrameLayout(activity).apply {
-            minimumHeight = dp2px(44)
-            clipChildren = false
+            background = activity.editorCapsule()
+            clipToOutline = true
+            setPadding(dp2px(4), 0, dp2px(4), 0)
         }
         val selectedPill = View(activity).apply {
-            background = androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.private_dns_selected_pill)
+            background = editorShape(activity.editorColor(R.color.large_editor_segment_selected), dp2px(30).toFloat())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        tabStrip.addView(selectedPill, FrameLayout.LayoutParams(0, dp2px(36)).apply {
+        tabStrip.addView(selectedPill, FrameLayout.LayoutParams(0, dp2px(40)).apply {
             gravity = Gravity.CENTER_VERTICAL
         })
-        tabStrip.addView(LinearLayout(activity).apply {
+        val tabs = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            addView(doh, LinearLayout.LayoutParams(-2, dp2px(44)))
-            addView(hosts, LinearLayout.LayoutParams(-2, dp2px(44)))
-        }, FrameLayout.LayoutParams(-1, -1))
-        root.addView(tabStrip)
+            addView(doh, LinearLayout.LayoutParams(0, actionHeight, 1f))
+            addView(hosts, LinearLayout.LayoutParams(0, actionHeight, 1f))
+        }
+        tabStrip.addView(tabs, FrameLayout.LayoutParams(-1, -1))
+        val detect = textAction(R.string.group_dns_manager_detect, capsule = true).apply {
+            contentDescription = activity.getText(R.string.group_dns_manager_detect)
+        }
+        val config = textAction(R.string.subscription_config_card_btn, capsule = true).apply {
+            visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
+            contentDescription = activity.getText(R.string.subscription_config_view_edit)
+        }
+        root.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(tabStrip, LinearLayout.LayoutParams(dp2px(128), actionHeight))
+            addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+            for (action in listOf(detect, config)) {
+                addView(action, LinearLayout.LayoutParams(-2, actionHeight).apply { marginStart = dp2px(6) })
+            }
+        })
 
         val manualDnsNotice = group.manualNodeDns()?.let {
             TextView(activity).apply {
@@ -354,40 +443,12 @@ object PrivateDnsDialogHelper {
             activity,
             R.string.group_dns_manager_title,
             if (activity is MainActivity) activity.activePageAppBar() else activity.findViewById(R.id.appbar),
-            R.drawable.ic_topbar_search,
-            R.string.group_dns_manager_detect,
         )
         val input = dialog.input.apply {
             typeface = Typeface.MONOSPACE
             textSize = 14f
         }
-        val detect = requireNotNull(dialog.secondary)
         val save = dialog.save
-        val clear = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
-            setText(R.string.group_dns_manager_clear)
-            isAllCaps = false
-            minimumWidth = 0
-            minWidth = 0
-            setPaddingRelative(dp2px(8), 0, dp2px(8), 0)
-        }
-        val config = MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
-            setText(R.string.subscription_config_card_btn)
-            background = androidx.core.content.ContextCompat.getDrawable(activity, R.drawable.private_dns_selected_pill)
-            setTextColor(MaterialColors.getColor(this, R.attr.colorOnPrimary, 0xFFFFFFFF.toInt()))
-            isAllCaps = false
-            textSize = 14f
-            minWidth = 0
-            minimumWidth = 0
-            setSingleLine(true)
-            setPaddingRelative(dp2px(8), 0, dp2px(8), 0)
-            visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
-            contentDescription = activity.getText(R.string.subscription_config_view_edit)
-        }
-        root.addView(LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(clear)
-            addView(config, LinearLayout.LayoutParams(-2, dp2px(48)).apply { marginStart = dp2px(8) })
-        })
         dialog.setDetails(root)
 
         var hostsTab = showHosts
@@ -400,7 +461,7 @@ object PrivateDnsDialogHelper {
         config.setOnClickListener { activity.startActivity(SubscriptionConfigActivity.intent(activity, group.id, focusDns = true)) }
 
         fun renderActions() {
-            clear.isEnabled = !busy
+            dialog.trash.isEnabled = !busy
             save.isEnabled = !busy && draft.hasChanges
             previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
             detect.isEnabled = !busy && canDetect && detectionJob == null
@@ -417,36 +478,39 @@ object PrivateDnsDialogHelper {
             dialog.setDismissEnabled(!busy)
         }
 
-        fun animateSelectedPill(isHosts: Boolean) {
+        fun positionSelectedPill(isHosts: Boolean, animated: Boolean) {
             val target = if (isHosts) hosts else doh
-            val targetWidth = target.width.coerceAtLeast(dp2px(1))
-            val targetX = target.left.toFloat()
-            val params = selectedPill.layoutParams as FrameLayout.LayoutParams
-            if (selectedPill.width == 0) {
-                params.width = targetWidth
-                selectedPill.layoutParams = params
-                selectedPill.x = targetX
-            } else {
-                selectedPill.animate().x(targetX).setDuration(180).start()
-                params.width = targetWidth
-                selectedPill.layoutParams = params
+            if (target.width == 0) return
+            val targetX = (tabs.left + target.left).toFloat()
+            selectedPill.animate().cancel()
+            if (selectedPill.layoutParams.width != target.width) {
+                selectedPill.layoutParams = selectedPill.layoutParams.apply { width = target.width }
             }
+            if (animated && selectedPill.width > 0) {
+                selectedPill.animate().x(targetX).setDuration(180).start()
+            } else {
+                selectedPill.x = targetX
+            }
+        }
+        tabs.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) positionSelectedPill(hostsTab, false)
         }
 
         fun showTab(isHosts: Boolean) {
+            val changedTab = hostsTab != isHosts
             hostsTab = isHosts
             doh.isSelected = !isHosts
             hosts.isSelected = isHosts
-            tabStrip.post { animateSelectedPill(hostsTab) }
+            doh.setTypeface(normalTypeface, if (isHosts) Typeface.NORMAL else Typeface.BOLD)
+            hosts.setTypeface(normalTypeface, if (isHosts) Typeface.BOLD else Typeface.NORMAL)
+            positionSelectedPill(isHosts, changedTab)
             if (!isHosts) draft.doh.autofill(target.detectedDoh)
             rendering = true
             toggle.visibility = if (isHosts) View.GONE else View.VISIBLE
             swap.visibility = if (isHosts) View.VISIBLE else View.GONE
             manualDnsNotice?.visibility = if (isHosts) View.GONE else View.VISIBLE
             input.hint = activity.getText(if (isHosts) R.string.group_dns_manager_hosts_hint else R.string.group_dns_manager_doh_hint)
-            input.setText(if (isHosts) draft.hosts.text else draft.doh.text)
-            input.setSelection(0)
-            input.scrollTo(0, 0)
+            dialog.replaceDraft(if (isHosts) draft.hosts.text else draft.doh.text)
             input.error = null
             rendering = false
             renderActions()
@@ -455,6 +519,7 @@ object PrivateDnsDialogHelper {
             button.setOnClickListener {
                 if (hostsTab == isHosts) return@setOnClickListener
                 detectionJob?.cancel()
+                dialog.endEditing()
                 showTab(isHosts)
             }
         }
@@ -470,7 +535,8 @@ object PrivateDnsDialogHelper {
             renderActions()
         }
         groupLabel.setOnClickListener { if (!hostsTab && !busy) toggle.performClick() }
-        clear.setOnClickListener {
+        dialog.trash.setOnClickListener {
+            dialog.endEditing()
             (if (hostsTab) draft.hosts else draft.doh).clear()
             showTab(hostsTab)
         }
@@ -536,8 +602,7 @@ object PrivateDnsDialogHelper {
             if (detectionJob != null) return
             val forHosts = hostsTab
             if (!automatic) {
-                val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                keyboard?.hideSoftInputFromWindow(input.windowToken, 0)
+                dialog.endEditing()
                 Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
             }
             val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
@@ -609,31 +674,23 @@ object PrivateDnsDialogHelper {
     }
 
     private fun showHostsCandidatePicker(
-        context: Context,
+        activity: AppCompatActivity,
         candidates: Map<String, List<String>>,
         previouslySelected: Set<String>?,
         onSelected: (Set<String>) -> Unit,
     ) {
-        val pad = dp2px(DIALOG_PADDING_DP)
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad / 2, pad, pad / 2)
-        }
+        val container = candidateRows(activity)
         val chosen = (previouslySelected?.intersect(candidates.keys) ?: candidates.keys).toMutableSet()
         for ((name, values) in candidates) {
-            container.addView(CheckBox(context).apply {
+            container.addView(CheckBox(activity).apply {
                 wrapCandidate()
                 text = hostsText(mapOf(name to values))
                 isChecked = name in chosen
                 setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(name) else chosen.remove(name) }
             }, LinearLayout.LayoutParams(-1, -2))
         }
-        MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.group_dns_manager_hosts_candidates)
-            .setView(candidateScroll(context, container))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.group_dns_candidates_use) { _, _ ->
-                onSelected(chosen.toSet())
-            }.showWithDialogBackdrop()
+        CandidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container) {
+            onSelected(chosen.toSet())
+        }.dialog.show()
     }
 }
