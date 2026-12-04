@@ -81,7 +81,13 @@ class RemoteRouteConfigTest {
             val json = root.toString()
             assertFalse(json.contains("Google.yaml")); assertFalse(json.contains("\"type\":\"block\""))
             val proxy = root.getAsJsonArray("outbounds").map { it.asJsonObject }.single { it["tag"]?.asString == "proxy" }
-            assertEquals("192.0.2.8", proxy["server"].asString) // Existing group-host policy survives.
+            assertEquals("node.example", proxy["server"].asString)
+            val resolverTag = proxy["domain_resolver"].asString
+            assertEquals("dns-group-31", resolverTag)
+            val resolver = root.getAsJsonObject("dns").getAsJsonArray("servers").map { it.asJsonObject }
+                .single { it["tag"]?.asString == resolverTag }
+            assertEquals("neko-policy", resolver["type"].asString)
+            assertEquals(listOf("192.0.2.8"), resolver.getAsJsonObject("hosts").getAsJsonArray("node.example").map { it.asString })
             if (outbound == -2L) {
                 val dns = root.getAsJsonObject("dns").getAsJsonArray("rules").map { it.asJsonObject }
                     .single { it.toString().contains("fixture.example") }
