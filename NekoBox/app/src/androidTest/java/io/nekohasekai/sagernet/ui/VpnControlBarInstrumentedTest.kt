@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ui
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,6 +18,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.widget.VpnControlBar
 import java.util.Locale
 import kotlin.math.abs
@@ -76,25 +79,32 @@ class VpnControlBarInstrumentedTest {
         }
     }
 
-    @Test fun toggleDrawsTheSameNightColorsInBothModes() {
+    @Test fun idleToggleDrawsTheSelectedThemeInBothModes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
             val context = instrumentation.targetContext
-            for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
-                val config = Configuration(context.resources.configuration).apply {
-                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+            val oldSelection = DataStore.appTheme
+            try {
+                DataStore.appTheme = Theme.BLUE
+                val blue = context.resources.getIntArray(R.array.material_colors)[Theme.BLUE - 1]
+                for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                    val config = Configuration(context.resources.configuration).apply {
+                        uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                    }
+                    val bar = VpnControlBar(context.createConfigurationContext(config))
+                    layout(bar, 360)
+                    val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
+                    val bitmap = Bitmap.createBitmap(toggle.width, toggle.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        toggle.draw(Canvas(bitmap))
+                        assertEquals(blue, bitmap.getPixel(toggle.width / 4, toggle.height / 2))
+                        assertEquals(Color.BLACK, bitmap.getPixel(toggle.width / 2, toggle.height / 2))
+                    } finally {
+                        bitmap.recycle()
+                    }
                 }
-                val bar = VpnControlBar(context.createConfigurationContext(config))
-                layout(bar, 360)
-                val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
-                val bitmap = Bitmap.createBitmap(toggle.width, toggle.height, Bitmap.Config.ARGB_8888)
-                try {
-                    toggle.draw(Canvas(bitmap))
-                    assertEquals(0xffa4c8ff.toInt(), bitmap.getPixel(toggle.width / 4, toggle.height / 2))
-                    assertEquals(0xff00315d.toInt(), bitmap.getPixel(toggle.width / 2, toggle.height / 2))
-                } finally {
-                    bitmap.recycle()
-                }
+            } finally {
+                DataStore.appTheme = oldSelection
             }
         }
     }
