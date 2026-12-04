@@ -38,7 +38,10 @@ class ProfileCardAppearanceTest {
         val reference = (0 until about.length).map { about.item(it) as Element }
             .single { it.getAttributeNS(android, "text") == "@string/about_project_name" }
         assertEquals(reference.getAttributeNS(android, "fontFamily"), title.getAttributeNS(android, "fontFamily"))
-        assertEquals("18sp", title.getAttributeNS(android, "textSize"))
+        assertEquals("@dimen/profile_card_name_text_size", title.getAttributeNS(android, "textSize"))
+        assertEquals("14sp", dimension("dimens_profile_card", "profile_card_name_text_size"))
+        assertEquals("2", title.getAttributeNS(android, "maxLines"))
+        assertEquals("end", title.getAttributeNS(android, "ellipsize"))
         assertEquals("@color/surge_text_primary", title.getAttributeNS(android, "textColor"))
         val fragment = File(main, "java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt").readText()
         val rendering = fragment.substringAfter("private fun applySelected(selected: Boolean) {")

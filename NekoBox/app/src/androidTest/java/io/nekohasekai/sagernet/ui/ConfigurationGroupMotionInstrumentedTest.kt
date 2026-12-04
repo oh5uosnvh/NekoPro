@@ -76,24 +76,34 @@ class ConfigurationGroupMotionInstrumentedTest {
                 ready = false
                 strip.getTabAt(5)?.view?.performClick()
             }
-            // The pager can lay out the cold target behind its snapshot, but the
-            // selected label and cold tail must not advance before the first batch.
+            waitUntil(scenario) { transition.isActive && pager.currentItem == 5 }
+            // Even genuine bursts in the same input frame must neither prepare nor attach
+            // the skipped targets. Keep the last stable id, not a queued chain of slides.
             scenario.onActivity {
-                assertEquals(5, pager.currentItem)
                 assertEquals(1, strip.selectedTabPosition)
-                assertTrue(transition.isActive)
                 assertFalse(firstCardPresented)
                 strip.getTabAt(3)?.view?.performClick()
-                assertEquals(3, pager.currentItem)
-                assertEquals(1, strip.selectedTabPosition)
+                strip.getTabAt(2)?.view?.performClick()
                 strip.getTabAt(5)?.view?.performClick()
                 assertEquals(5, pager.currentItem)
+                assertEquals(listOf(2L to false, 6L to true), preparations)
+                strip.getTabAt(2)?.view?.performClick()
+                strip.getTabAt(3)?.view?.performClick()
+            }
+            waitUntil(scenario) { transition.isActive && pager.currentItem == 3 }
+            scenario.onActivity {
+                assertEquals(listOf(2L to false, 6L to true, 4L to true), preparations)
+                strip.getTabAt(5)?.view?.performClick()
+            }
+            waitUntil(scenario) { transition.isActive && pager.currentItem == 5 }
+            scenario.onActivity {
+                firstCardPresented = false // The abandoned visit already released its own gate.
                 ready = true
             }
             waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 5 }
             scenario.onActivity {
                 assertTrue(firstCardPresented)
-                assertEquals(6L to true, preparations.last())
+                assertEquals(listOf(2L to false, 6L to true, 4L to true, 6L to true), preparations)
                 assertEquals(5, strip.selectedTabPosition)
                 assertEquals(strip.selectionScrollX(5), strip.scrollX)
                 val row = strip.getChildAt(0)

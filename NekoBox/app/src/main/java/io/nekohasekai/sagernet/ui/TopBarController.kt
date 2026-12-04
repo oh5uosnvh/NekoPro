@@ -114,7 +114,6 @@ internal class TopBarController(
     private var callbacks: Callbacks = Noop
 
     private var groupPopup: AnimatedPopupWindow? = null
-    private var groupPickerSession: PickerSession? = null
 
     private var jumpGeneration = 0L
 
@@ -640,15 +639,16 @@ internal class TopBarController(
     // ------------------------------------------------------------ 分组快速列表
 
     fun dismissGroupPicker(immediate: Boolean = false) {
-        // Close the model immediately, but let ordinary window dismissals animate.
-        groupPickerSession?.close()
-        groupPickerSession = null
+        // The dismiss listener tears down the adapter. Removing its rows here would
+        // leave an empty rectangle for the entire shrink/fade animation.
         groupPopup?.let { if (immediate) it.cancelImmediately() else it.dismiss() }
-        groupPopup = null
     }
 
     fun showGroupPicker(anchor: View) {
-        dismissGroupPicker()
+        groupPopup?.let { old ->
+            old.dismissAnimated { if (anchor.isAttachedToWindow) showGroupPicker(anchor) }
+            return
+        }
         val list = groups().toList()
         if (list.isEmpty()) {
             host.snackbar(R.string.jump_hint_none)
@@ -658,13 +658,12 @@ internal class TopBarController(
     }
 
     private fun jumpToGroupId(id: Long) {
-        val index = groups().indexOfFirst { it.id == id }
-        if (index < 0) {
-            host.snackbar(R.string.jump_hint_none)
-            return
+        val popup = groupPopup ?: return
+        popup.dismissAnimated {
+            // Reorders/removals can finish during the exit. Resolve the stable ID now.
+            val index = groups().indexOfFirst { it.id == id }
+            if (index >= 0) host.requestGroupPage(index) else host.snackbar(R.string.jump_hint_none)
         }
-        dismissGroupPicker()
-        host.requestGroupPage(index)
     }
 
     /** Owns only display state. The process-wide writer outlives this popup/fragment. */
@@ -752,7 +751,6 @@ internal class TopBarController(
                 close()
                 if (groupPopup === popup) {
                     groupPopup = null
-                    groupPickerSession = null
                 }
             }
         }
@@ -782,7 +780,6 @@ internal class TopBarController(
                 list.paddingTop + list.paddingBottom + container.paddingTop + container.paddingBottom
             popup.height = desired.coerceAtMost(available.toLong()).coerceAtLeast(1).toInt()
             groupPopup = popup
-            groupPickerSession = this
             GroupManager.addListener(this)
             try {
                 // Seed the first layout before attachment so the selected row is visible immediately.
@@ -798,7 +795,6 @@ internal class TopBarController(
                 popup.cancelImmediately()
                 close()
                 groupPopup = null
-                groupPickerSession = null
                 showFailure()
             }
         }

@@ -1,20 +1,23 @@
 package io.nekohasekai.sagernet.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.view.KeyEvent
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.widget.ArrayAdapter
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.PopupMenu
+import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
+import androidx.core.content.ContextCompat
 import androidx.core.view.*
-import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -26,21 +29,18 @@ import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
-import io.nekohasekai.sagernet.ktx.*
-import io.nekohasekai.sagernet.widget.FlMenu
-import io.nekohasekai.sagernet.widget.applyManagementListInsets
-import io.nekohasekai.sagernet.widget.QRCodeDialog
-import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
-import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.ipinfo.NodeShareExport
+import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
+import io.nekohasekai.sagernet.widget.FlMenu
+import io.nekohasekai.sagernet.widget.QRCodeDialog
+import io.nekohasekai.sagernet.widget.applyManagementListInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.regex.PatternSyntaxException
 
 class GroupFragment : ToolbarFragment(R.layout.layout_group),
     Toolbar.OnMenuItemClickListener {
@@ -57,16 +57,16 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private var highlightCard: com.google.android.material.card.MaterialCardView? = null
     private var highlightColor: android.content.res.ColorStateList? = null
     private val clearHighlightTask = Runnable { clearJumpHighlight() }
-    private var searchOpen = false
-    private var searchQuery = ""
-    private var searchItem: MenuItem? = null
-    private var searchField: AppCompatEditText? = null
+    private var searchState: GroupNameOrder.Search = GroupNameOrder.Search.Closed
+    private var searchRow: View? = null
+    private var searchInput: SearchView? = null
     private var classifyButton: View? = null
-    private var previewJob: Job? = null
-    private var orderPreview: AlertDialog? = null
+    private var searchEmpty: TextView? = null
+    private var normalListAnchor: ListAnchor? = null
     private var touchHelper: ItemTouchHelper? = null
 
     private data class GroupSnapshot(val all: List<ProxyGroup>, val visibleIds: Set<Long>)
+    private data class ListAnchor(val id: Long, val position: Int, val offset: Int)
 
     internal suspend fun prepareGroupJump(id: Long): Boolean {
         val groups = withContext(Dispatchers.IO) { loadGroups(id) }
@@ -118,13 +118,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         if (::groupAdapter.isInitialized) groupAdapter.commitMove()
         touchHelper?.attachToRecyclerView(null)
         touchHelper = null
-        previewJob?.cancel()
-        previewJob = null
-        orderPreview?.dismiss()
-        orderPreview = null
-        searchItem = null
-        searchField = null
+        searchInput?.animate()?.cancel()
+        searchInput?.setOnQueryTextListener(null)
+        searchInput = null
+        searchRow = null
         classifyButton = null
+        searchEmpty = null
         jump?.close()
         jump = null
         if (::undoManager.isInitialized) undoManager.dismiss()
@@ -186,7 +185,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
                 val proxyGroup = (viewHolder as GroupHolder).proxyGroup
-                if (searchOpen || groupAdapter.savingOrder ||
+                if (searchState.isOpen || groupAdapter.savingOrder ||
                     proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating) {
                     return 0
                 }
@@ -218,6 +217,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.action_search_groups -> expandSearch()
+
             R.id.action_new_group -> {
                 (activity as? MainActivity)?.launchNewGroup()
             }
@@ -238,127 +239,165 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     .show()
             }
 
-            else -> return false // AppCompat expands the search action view.
+            else -> return false
         }
         return true
     }
 
     override fun onBackPressed(): Boolean {
-        val item = searchItem ?: return false
-        return item.isActionViewExpanded && item.collapseActionView()
+        if (searchRow?.isVisible != true) return false
+        collapseSearch()
+        return true
     }
 
     private fun setupSearch() {
-        val item = toolbar.menu.findItem(R.id.action_search_groups)
-        item.setActionView(R.layout.layout_group_search)
-        val actionView = checkNotNull(item.actionView)
-        val field = actionView.findViewById<AppCompatEditText>(R.id.group_search_query)
-        searchItem = item
-        searchField = field
-        classifyButton = actionView.findViewById<View>(R.id.group_search_classify).apply {
-            setOnClickListener { showOrderPreview() }
+        val appBar = toolbar.parent as ViewGroup
+        val row = layoutInflater.inflate(R.layout.layout_group_search, appBar, false)
+        val input = row.findViewById<SearchView>(R.id.group_search_input)
+        val ink = ContextCompat.getColor(requireContext(), R.color.surge_text_primary)
+        input.maxWidth = Int.MAX_VALUE
+        input.findViewById<TextView>(androidx.appcompat.R.id.search_src_text).apply {
+            id = R.id.group_search_query
+            isSaveEnabled = false // The Fragment restores the exact query/mode, once.
+            setTextColor(ink)
+            setHintTextColor(ink)
         }
-        field.doAfterTextChanged { text ->
-            field.error = null
-            searchQuery = text.toString()
-            previewJob?.cancel()
-            if (searchOpen) groupAdapter.updateDisplayedGroups()
+        val plate = input.findViewById<LinearLayout>(androidx.appcompat.R.id.search_plate)
+        plate.setBackgroundColor(Color.TRANSPARENT)
+        val clear = input.findViewById<View>(androidx.appcompat.R.id.search_close_btn)
+        clear.visibility = View.GONE
+        clear.layoutParams = LinearLayout.LayoutParams(0, 0) // SearchView can set it VISIBLE again.
+        classifyButton = layoutInflater.inflate(R.layout.layout_group_search_classify, plate, false).apply {
+            val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+                Configuration.UI_MODE_NIGHT_YES
+            background = GradientDrawable().apply {
+                cornerRadius = resources.getDimension(R.dimen.ui_unified_input_radius)
+                setColor(ContextCompat.getColor(context, R.color.pre26_inset_surface))
+                setStroke(resources.getDimensionPixelSize(R.dimen.card_stroke_width),
+                    if (night) Color.WHITE else Color.BLACK)
+            }
+            (this as TextView).setTextColor(ink)
+            backgroundTintList = null
+            setOnClickListener {
+                val next = searchState.classify()
+                if (next != searchState) {
+                    searchState = next
+                    hideSearchKeyboard(input)
+                    renderSearchResults()
+                }
+            }
+        }.also { plate.addView(it, plate.indexOfChild(clear)) }
+        row.findViewById<ImageView>(R.id.group_search_close).apply {
+            setColorFilter(ink)
+            setOnClickListener { collapseSearch() }
         }
-        field.setOnEditorActionListener { _, action, event ->
-            if (action != EditorInfo.IME_ACTION_SEARCH &&
-                !(event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
-            ) return@setOnEditorActionListener false
-            hideSearchKeyboard(field)
-            true
-        }
-        field.setText(searchQuery)
-        val normalItems = listOf(R.id.action_new_group, R.id.action_update_all).map { toolbar.menu.findItem(it) }
-        var restoring = searchOpen
-        item.setOnActionExpandListener(object : MenuItem.OnActionExpandListener {
-            override fun onMenuItemActionExpand(item: MenuItem): Boolean {
-                groupAdapter.commitMove()
-                searchOpen = true
-                normalItems.forEach { it.isVisible = false }
-                groupAdapter.updateDisplayedGroups()
-                updateClassifyButton()
-                val focusSearch = !restoring && !item.isActionViewExpanded
-                actionView.post {
-                    if (searchItem === item && item.isActionViewExpanded) {
-                        actionView.updateLayoutParams { width = ViewGroup.LayoutParams.MATCH_PARENT }
-                        if (focusSearch) {
-                            field.requestFocus()
-                            ViewCompat.getWindowInsetsController(field)?.show(WindowInsetsCompat.Type.ime())
-                        }
-                    }
+        appBar.addView(row)
+        searchRow = row
+        searchInput = input
+        searchEmpty = requireView().findViewById(R.id.group_search_empty)
+        input.setQuery(searchState.query, false)
+        input.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
+            override fun onQueryTextChange(newText: String): Boolean {
+                val next = searchState.type(newText)
+                if (next != searchState) {
+                    searchState = next
+                    renderSearchResults()
                 }
                 return true
             }
 
-            override fun onMenuItemActionCollapse(item: MenuItem): Boolean {
-                searchOpen = false
-                normalItems.forEach { it.isVisible = true }
-                hideSearchKeyboard(field)
-                field.setText("")
-                groupAdapter.updateDisplayedGroups()
+            override fun onQueryTextSubmit(query: String): Boolean {
+                hideSearchKeyboard(input)
                 return true
             }
         })
-        if (restoring) item.expandActionView()
-        restoring = false
-        updateClassifyButton()
-    }
-
-    private fun hideSearchKeyboard(field: AppCompatEditText) {
-        ViewCompat.getWindowInsetsController(field)?.hide(WindowInsetsCompat.Type.ime())
-        field.clearFocus()
-    }
-
-    private fun updateClassifyButton() {
-        classifyButton?.isEnabled = groupAdapter.hasSnapshot && !groupAdapter.savingOrder &&
-            previewJob?.isActive != true
-    }
-
-    private fun showOrderPreview() {
-        val field = searchField ?: return
-        val adapter = groupAdapter
-        if (!adapter.hasSnapshot || adapter.savingOrder || previewJob?.isActive == true || orderPreview != null) return
-        if (searchQuery.isEmpty()) {
-            field.error = getString(R.string.group_search_enter_regex)
-            return
+        // Restoration is not a user gesture: show the saved mode without reopening the IME.
+        if (searchState.isOpen) {
+            toolbar.isVisible = false
+            row.isVisible = true
         }
-        val query = searchQuery
-        val rows = adapter.allGroups.map { it.id to it.displayName() }
-        previewJob = viewLifecycleOwner.lifecycleScope.launch {
-            try {
-                val ordered = withContext(Dispatchers.Default) {
-                    GroupNameOrder.classify(rows, Regex(query)) {
-                        ensureActive()
-                        it.second
-                    }
-                }
-                val names = ArrayAdapter(requireContext(), android.R.layout.simple_list_item_1, ordered.map { it.second })
-                hideSearchKeyboard(field)
-                orderPreview = MaterialAlertDialogBuilder(requireContext())
-                    .setTitle(R.string.group_search_order_preview)
-                    .setAdapter(names, null)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.save) { _, _ -> adapter.saveOrder(ordered.map { it.first }) }
-                    .create().also { dialog ->
-                        dialog.setOnDismissListener { orderPreview = null }
-                        dialog.show()
-                    }
-            } catch (_: PatternSyntaxException) {
-                field.error = getString(R.string.config_editor_invalid_regex)
-            } catch (_: StackOverflowError) {
-                field.error = getString(R.string.group_search_regex_error)
-            } finally {
-                if (searchField === field && previewJob === currentCoroutineContext()[Job]) {
-                    previewJob = null
-                    updateClassifyButton()
-                }
+        updateSearchAffordances()
+    }
+
+    private fun expandSearch() {
+        val row = searchRow ?: return
+        val input = searchInput ?: return
+        if (searchState.isOpen || row.isVisible) return
+        rememberListAnchor()
+        jump?.cancel()
+        groupAdapter.commitMove()
+        searchState = GroupNameOrder.Search.ByName()
+        toolbar.isVisible = false
+        row.isVisible = true
+        TopBarSearchMotion.enter(input)
+        renderSearchResults()
+        input.requestFocus()
+        input.post {
+            if (searchInput === input && searchState.isOpen && input.hasFocus()) {
+                ViewCompat.getWindowInsetsController(input)?.show(WindowInsetsCompat.Type.ime())
             }
         }
-        updateClassifyButton()
+    }
+
+    private fun collapseSearch() {
+        val row = searchRow ?: return
+        val input = searchInput ?: return
+        if (!searchState.isOpen) return
+        searchState = GroupNameOrder.Search.Closed
+        hideSearchKeyboard(input)
+        groupListView.stopScroll()
+        groupAdapter.updateDisplayedGroups()
+        TopBarSearchMotion.exit(input) {
+            if (searchInput === input && !searchState.isOpen) {
+                row.isVisible = false
+                toolbar.isVisible = true
+                input.setQuery("", false)
+            }
+        }
+    }
+
+    private fun hideSearchKeyboard(input: SearchView) {
+        ViewCompat.getWindowInsetsController(input)?.hide(WindowInsetsCompat.Type.ime())
+        input.clearFocus()
+    }
+
+    private fun renderSearchResults() {
+        groupListView.stopScroll()
+        groupAdapter.updateDisplayedGroups()
+        if (groupAdapter.itemCount > 0) layoutManager.scrollToPositionWithOffset(0, 0)
+    }
+
+    private fun updateSearchAffordances() {
+        val classified = searchState == GroupNameOrder.Search.Classified
+        classifyButton?.apply {
+            isEnabled = searchState.canClassify
+            isSelected = classified
+            alpha = if (searchState.query.isEmpty()) 1f else .4f
+        }
+        searchEmpty?.apply {
+            isVisible = searchState.isOpen && groupAdapter.hasSnapshot && groupAdapter.itemCount == 0
+            if (isVisible) setText(if (classified) R.string.group_search_no_classified_matches
+                else R.string.group_search_no_matches)
+        }
+    }
+
+    private fun rememberListAnchor() {
+        val position = layoutManager.findFirstVisibleItemPosition()
+        val first = layoutManager.findViewByPosition(position) ?: return
+        val id = groupAdapter.groupList.getOrNull(position)?.id ?: return
+        normalListAnchor = ListAnchor(id, position, layoutManager.getDecoratedTop(first) - groupListView.paddingTop)
+    }
+
+    private fun restoreListAnchor() {
+        val anchor = normalListAnchor ?: return
+        if (searchState.isOpen || !groupAdapter.hasSnapshot) return
+        normalListAnchor = null
+        val rows = groupAdapter.groupList
+        if (rows.isNotEmpty()) {
+            val position = rows.indexOfFirst { it.id == anchor.id }.takeIf { it >= 0 }
+                ?: anchor.position.coerceIn(rows.indices)
+            layoutManager.scrollToPositionWithOffset(position, anchor.offset)
+        }
     }
 
     private var pendingExportGroupId: Long? = null
@@ -366,21 +405,40 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingExportGroupId = savedInstanceState?.getLong(EXPORT_GROUP_STATE)?.takeIf { it > 0L }
-        searchOpen = savedInstanceState?.getBoolean(SEARCH_OPEN_STATE) == true
-        searchQuery = savedInstanceState?.getString(SEARCH_QUERY_STATE).orEmpty()
+        savedInstanceState?.let { state ->
+            searchState = GroupNameOrder.Search.restore(
+                state.getBoolean(SEARCH_OPEN_STATE), state.getString(SEARCH_QUERY_STATE).orEmpty(),
+                state.getBoolean(SEARCH_CLASSIFIED_STATE),
+            )
+            val id = state.getLong(SEARCH_ANCHOR_ID)
+            if (id > 0L) normalListAnchor = ListAnchor(id, state.getInt(SEARCH_ANCHOR_POSITION),
+                state.getInt(SEARCH_ANCHOR_OFFSET))
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingExportGroupId?.let { outState.putLong(EXPORT_GROUP_STATE, it) }
-        outState.putBoolean(SEARCH_OPEN_STATE, searchOpen)
-        if (searchOpen) outState.putString(SEARCH_QUERY_STATE, searchQuery)
+        outState.putBoolean(SEARCH_OPEN_STATE, searchState.isOpen)
+        if (searchState.isOpen) {
+            outState.putString(SEARCH_QUERY_STATE, searchState.query)
+            outState.putBoolean(SEARCH_CLASSIFIED_STATE, searchState == GroupNameOrder.Search.Classified)
+        }
+        normalListAnchor?.let {
+            outState.putLong(SEARCH_ANCHOR_ID, it.id)
+            outState.putInt(SEARCH_ANCHOR_POSITION, it.position)
+            outState.putInt(SEARCH_ANCHOR_OFFSET, it.offset)
+        }
     }
 
     private companion object {
         const val EXPORT_GROUP_STATE = "groupExport.id"
         const val SEARCH_OPEN_STATE = "groupSearch.open"
         const val SEARCH_QUERY_STATE = "groupSearch.query"
+        const val SEARCH_CLASSIFIED_STATE = "groupSearch.classified"
+        const val SEARCH_ANCHOR_ID = "groupSearch.anchorId"
+        const val SEARCH_ANCHOR_POSITION = "groupSearch.anchorPosition"
+        const val SEARCH_ANCHOR_OFFSET = "groupSearch.anchorOffset"
     }
 
     /** Build a single resolver snapshot for a deliberate group export. */
@@ -459,6 +517,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         init {
             setHasStableIds(true)
+            stateRestorationPolicy = StateRestorationPolicy.PREVENT_WHEN_EMPTY
             groupList.addAll(displayedGroups())
         }
 
@@ -473,7 +532,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     if (isAttached() && revision == reloadRevision && !moving && !savingOrder) {
                         snapshot = groups
                         updateDisplayedGroups()
-                        updateClassifyButton()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -491,11 +549,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         private fun displayedGroups(): List<ProxyGroup> {
             val current = snapshot ?: return emptyList()
-            return if (searchOpen) {
-                current.all.filter { GroupNameOrder.matchesSearch(it.displayName(), searchQuery) }
-            } else {
-                current.all.filter { it.id in current.visibleIds }
-            }
+            return GroupNameOrder.displayed(current.all, searchState, { it.id in current.visibleIds }, ProxyGroup::displayName)
         }
 
         fun updateDisplayedGroups() {
@@ -504,6 +558,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             groupList.clear()
             groupList.addAll(groups)
             notifyDataSetChanged()
+            updateSearchAffordances()
+            restoreListAnchor()
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): GroupHolder {
@@ -529,7 +585,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         fun move(from: Int, to: Int): Boolean {
-            if (searchOpen || savingOrder || from == to || from !in groupList.indices || to !in groupList.indices) {
+            if (searchState.isOpen || savingOrder || from == to || from !in groupList.indices || to !in groupList.indices) {
                 return false
             }
             moving = true
@@ -545,11 +601,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             saveOrder(ids)
         }
 
-        fun saveOrder(ids: List<Long>) {
+        private fun saveOrder(ids: List<Long>) {
             if (!isAttached() || savingOrder) return
             savingOrder = true
             reloadRevision++
-            updateClassifyButton()
             GroupOrderStore.submit(ids) { result ->
                 if (isAttached()) {
                     savingOrder = false
@@ -561,7 +616,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                         })
                     }
                     updateDisplayedGroups()
-                    updateClassifyButton()
                     if (result.error != null) snackbar(R.string.group_search_save_error).show()
                     viewLifecycleOwner.lifecycleScope.launch { reload() }
                 }

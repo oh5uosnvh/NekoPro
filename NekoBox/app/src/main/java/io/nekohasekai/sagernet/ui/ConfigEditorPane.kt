@@ -4,77 +4,81 @@ import android.content.Context
 import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewTreeObserver
-import android.widget.LinearLayout
-import io.github.rosemoe.sora.widget.CodeEditor
+import android.widget.FrameLayout
 
-/** A dedicated gutter keeps the thumb outside Sora's cursor and selection hit areas. */
-internal class ConfigEditorPane(context: Context, attrs: AttributeSet) : LinearLayout(context, attrs) {
-    override fun onFinishInflate() {
-        super.onFinishInflate()
-        val editor = getChildAt(0) as CodeEditor
-        layoutDirection = LAYOUT_DIRECTION_LTR // Keep the gutter on the physical right.
-        editor.layoutDirection = LAYOUT_DIRECTION_LOCALE
-        editor.isVerticalScrollBarEnabled = false
-        val rail = Rail(editor)
-        addView(rail, LayoutParams(rail.thumb.gutter, LayoutParams.MATCH_PARENT))
+/** Give Sora all but a narrow physical-right touch strip and draw the badge over its text. */
+internal class ConfigEditorPane(context: Context, attrs: AttributeSet) : FrameLayout(context, attrs) {
+    private lateinit var editor: ConfigCodeEditor
+    private lateinit var thumb: EditorScrollThumb
+    private var lastOffset = -1
+    private var lastRange = -1
+    // Sora can finish rewrapping asynchronously or advance a fling without another ScrollEvent.
+    private val refresh = ViewTreeObserver.OnPreDrawListener {
+        val offset = editor.offsetY
+        val range = scrollRange()
+        if (offset != lastOffset || range != lastRange) {
+            lastOffset = offset
+            lastRange = range
+            invalidate()
+        }
+        true
     }
 
-    private inner class Rail(private val editor: CodeEditor) : View(context) {
-        private var lastOffset = -1
-        private var lastRange = -1
-        // Sora can finish rewrapping asynchronously and advance a fling without another
-        // ScrollEvent. Observe the actual geometry when the window is already drawing.
-        private val refresh = ViewTreeObserver.OnPreDrawListener {
-            val offset = editor.offsetY
-            val range = scrollRange()
-            if (offset != lastOffset || range != lastRange) {
-                lastOffset = offset
-                lastRange = range
-                invalidate()
-            }
-            true
-        }
-        val thumb = EditorScrollThumb(
+    override fun onFinishInflate() {
+        super.onFinishInflate()
+        editor = getChildAt(0) as ConfigCodeEditor
+        editor.isVerticalScrollBarEnabled = false
+        thumb = EditorScrollThumb(
             host = this,
             trackTop = { 0 },
             viewport = { height },
             maxScroll = ::scrollRange,
             scrollOffset = { editor.offsetY },
             scrollTo = { offset ->
-                editor.scroller.forceFinished(true)
                 editor.eventHandler.scrollBy(0f, (offset - editor.offsetY).toFloat())
             },
+            onGrab = { editor.scroller.forceFinished(true) },
             lineLabel = ::lineLabel,
         )
+        setPadding(0, 0, thumb.contentInset, 0)
+    }
 
-        private fun scrollRange() = if (editor.layout == null) 0 else editor.scrollMaxY
+    private fun scrollRange() = if (editor.isRebuildingLayout || editor.layout == null) 0 else editor.scrollMaxY
 
-        private fun lineLabel(fraction: Float): String {
-            val layout = editor.layout ?: return ""
-            val rowCount = layout.rowCount
-            if (rowCount == 0) return ""
-            val row = (fraction * rowCount).toInt().coerceIn(0, rowCount - 1)
-            return "${layout.getLineNumberForRow(row) + 1}/${editor.lineCount}"
-        }
+    private fun lineLabel(fraction: Float): String? {
+        val layout = editor.layout ?: return null
+        val rows = layout.rowCount
+        val lines = editor.lineCount
+        if (rows == 0 || lines == 0) return null
+        // Map the entire thumb travel onto the document, collapsing wrapped rows to their logical line.
+        val row = (fraction * rows).toInt().coerceIn(0, rows - 1)
+        return "${(layout.getLineNumberForRow(row) + 1).coerceIn(1, lines)}/$lines"
+    }
 
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            thumb.draw(canvas)
-        }
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        thumb.draw(canvas)
+    }
 
-        override fun onTouchEvent(event: MotionEvent): Boolean = thumb.onTouchEvent(event)
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+        (event.actionMasked == MotionEvent.ACTION_DOWN && thumb.hitTest(event)) || super.onInterceptTouchEvent(event)
 
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            viewTreeObserver.addOnPreDrawListener(refresh)
-        }
+    override fun onTouchEvent(event: MotionEvent): Boolean = thumb.onTouchEvent(event) || super.onTouchEvent(event)
 
-        override fun onDetachedFromWindow() {
-            viewTreeObserver.removeOnPreDrawListener(refresh)
-            thumb.reset()
-            super.onDetachedFromWindow()
-        }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(refresh)
+    }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(refresh)
+        thumb.reset()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) thumb.reset()
     }
 }

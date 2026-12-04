@@ -8,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClashDnsCandidatesTest {
+    @Test fun laterFullYamlWinsOverNodesOnlyAndUnrelatedDnsButRelevantHostsAloneQualify() {
+        val nodes = listOf("entry.example")
+        val stub = "proxies: [{type: socks5, server: entry.example, port: 1080}]\n"
+        val generic = stub + "dns: {enable: true, nameserver: [https://dns.google/dns-query]}\n"
+        val unrelated = generic + "hosts: {other.example: 192.0.2.3}"
+        val full = generic + "hosts: {entry.example: 192.0.2.4}"
+        assertEquals(listOf(false, false, false, true), listOf(stub, generic, unrelated, full).map {
+            ClashDnsCandidates.snapshotPolicy(it, nodes).preferred
+        })
+        assertTrue(ClashDnsCandidates.snapshotPolicy(full, nodes).auto.isEmpty())
+        val scoped = stub + "dns: {enable: true, nameserver-policy: {entry.example: 'https://resolver.example/dns-query'}}"
+        assertTrue(ClashDnsCandidates.snapshotPolicy(scoped, nodes).preferred)
+        assertEquals(listOf("https://resolver.example/dns-query"), ClashDnsCandidates.snapshotPolicy(scoped, nodes).auto)
+    }
+
     private fun profile(dns: String) = ClashDnsCandidates.parse(
         "proxies: [{name: entry, type: socks5, server: entry.example, port: 1080}]\ndns:\n" +
             dns.trimIndent().prependIndent("  "),

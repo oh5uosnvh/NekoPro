@@ -542,6 +542,7 @@ class GroupSettingsActivity(
     companion object {
         const val EXTRA_GROUP_ID = "id"
         internal const val EXTRA_CREATED_GROUP_ID = "created_group_id"
+        internal const val EXTRA_SUBSCRIPTION_LINK = "subscription_link"
     }
 
     @SuppressLint("CommitTransaction")
@@ -559,7 +560,11 @@ class GroupSettingsActivity(
             DataStore.editingId = editingId
             runOnDefaultDispatcher {
                 if (editingId == 0L) {
-                    ProxyGroup().init()
+                    val link = intent.getStringExtra(EXTRA_SUBSCRIPTION_LINK)?.takeIf { it.isNotBlank() }
+                    if (link == null) ProxyGroup().init()
+                    else ProxyGroup(name = SubscriptionNames.fromUrl(link), type = GroupType.SUBSCRIPTION).apply {
+                        subscription = SubscriptionBean().applyDefaultValues().apply { this.link = link }
+                    }.init()
                 } else {
                     val entity = SagerDatabase.groupDao.getById(editingId)
                     if (entity == null) {

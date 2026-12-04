@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.widget
 
+import android.graphics.Outline
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
@@ -39,6 +41,8 @@ class FlMenuPagingInstrumentedTest {
                 lateinit var popup: FlMenuPopup
                 lateinit var rootBounds: Rect
                 lateinit var rootGeometry: String
+                var frameError: String? = null
+                lateinit var windowBounds: Rect
                 var layouts = 0
                 var selected = 0
                 val submenuItem = 1001
@@ -50,20 +54,35 @@ class FlMenuPagingInstrumentedTest {
                     // Force the destination to hit the viewport cap in both directions.
                     repeat(32) { n -> sub.add("Synthetic option ${n + 1}") }
                     popup = FlMenu.showNavigation(anchor, menu) { selected = it.itemId; true }
-                    popup.contentView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
+                    popup.visibleMenu.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> layouts++ }
                 }
                 try {
                     val expectAbove = gravity == Gravity.BOTTOM
                     val fixture = "gravity=$gravity direction=$direction"
                     await(scenario) {
-                        val surface = popup.contentView
+                        val surface = popup.visibleMenu
                         surface.isLaidOut && surface.alpha == 1f && surface.scaleX == 1f &&
                             surface.scaleY == 1f && surface.translationX == 0f && surface.translationY == 0f
                     }
                     scenario.onActivity {
                         val anchorBounds = bounds(anchor)
-                        rootBounds = bounds(popup.contentView)
+                        rootBounds = bounds(popup.visibleMenu)
                         rootGeometry = geometry(popup)
+                        windowBounds = bounds(popup.contentView.rootView)
+                        popup.visibleMenu.viewTreeObserver.addOnPreDrawListener {
+                            if (popup.isTransitioning && Build.VERSION.SDK_INT >= 24) {
+                                val view = popup.visibleMenu
+                                val outline = Outline().also { view.outlineProvider.getOutline(view, it) }
+                                val frame = Rect()
+                                val edge = if (expectAbove) rootBounds.bottom else rootBounds.top
+                                val top = bounds(view).top
+                                if (!outline.getRect(frame) || edge != top + (if (expectAbove) frame.bottom else frame.top) ||
+                                    bounds(view.rootView) != windowBounds) {
+                                    frameError = "$fixture edge=$edge top=$top outline=$frame ${geometry(popup)}"
+                                }
+                            }
+                            true
+                        }
                         val side = if (expectAbove) "above" else "below"
                         assertTrue("$fixture root must open $side anchor=$anchorBounds $rootGeometry",
                             if (expectAbove) rootBounds.bottom <= anchorBounds.top
@@ -73,12 +92,13 @@ class FlMenuPagingInstrumentedTest {
                         val step = "$fixture cycle=${cycle + 1}"
                         scenario.onActivity {
                             layouts = 0
-                            assertTrue(popup.contentView.findViewById<View>(submenuItem).performClick())
+                            assertTrue(popup.visibleMenu.findViewById<View>(submenuItem).performClick())
                         }
                         await(scenario) { !popup.isTransitioning }
                         scenario.onActivity {
-                            val surface = popup.contentView
+                            val surface = popup.visibleMenu
                             val expanded = bounds(surface)
+                            assertEquals("$step window must not move or resize", windowBounds, bounds(surface.rootView))
                             assertNull("$step outgoing root", surface.findViewById<View>(submenuItem))
                             val leafRow = requireNotNull(surface.findViewById<View>(leaf)) { "$step missing submenu leaf" }
                             assertTrue("$step submenu must scroll", (leafRow.parent.parent as ScrollView).canScrollVertically(1))
@@ -92,11 +112,12 @@ class FlMenuPagingInstrumentedTest {
                         }
                         await(scenario) { !popup.isTransitioning }
                         scenario.onActivity {
-                            assertNull("$step outgoing leaf", popup.contentView.findViewById<View>(leaf))
-                            assertNotNull("$step restored root", popup.contentView.findViewById<View>(submenuItem))
+                            assertNull("$step outgoing leaf", popup.visibleMenu.findViewById<View>(leaf))
+                            assertNotNull("$step restored root", popup.visibleMenu.findViewById<View>(submenuItem))
                             assertEquals("$step root[$rootGeometry] pop[${geometry(popup)}]",
-                                rootBounds, bounds(popup.contentView))
+                                rootBounds, bounds(popup.visibleMenu))
                             assertTrue("$step pop layouts=$layouts", layouts <= 2)
+                            assertNull("$step transient jump", frameError)
                             assertTrue(popup.isShowing)
                             assertEquals(0, selected)
                         }
@@ -111,6 +132,8 @@ class FlMenuPagingInstrumentedTest {
     @Test fun nestedBackRebuildsTheImmediateParentFromLiveMenuState() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var popup: FlMenuPopup
+            var deliveries = 0
+            var deliveredWhileShowing = false
             lateinit var checkable: android.view.MenuItem
             val parent = 1200
             val child = 1201
@@ -122,22 +145,34 @@ class FlMenuPagingInstrumentedTest {
                 val sub = menu.addSubMenu(0, parent, 0, "Parent")
                 checkable = sub.add(0, toggle, 0, "Current setting").apply { isCheckable = true }
                 sub.addSubMenu(0, child, 0, "Nested").add(0, leaf, 0, "Current action")
-                popup = FlMenu.showNavigation(anchor, menu) { false }
+                popup = FlMenu.showNavigation(anchor, menu) { item ->
+                    if (item.itemId == toggle) deliveries++
+                    deliveredWhileShowing = popup.isShowing
+                    true
+                }
             }
             try {
-                await(scenario) { popup.contentView.isLaidOut }
-                scenario.onActivity { popup.contentView.findViewById<View>(parent).performClick() }
-                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(child) != null }
-                scenario.onActivity { popup.contentView.findViewById<View>(child).performClick() }
-                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(leaf) != null }
+                await(scenario) { popup.visibleMenu.isLaidOut }
+                scenario.onActivity { popup.visibleMenu.findViewById<View>(parent).performClick() }
+                await(scenario) { !popup.isTransitioning && popup.visibleMenu.findViewById<View>(child) != null }
+                scenario.onActivity { popup.visibleMenu.findViewById<View>(child).performClick() }
+                await(scenario) { !popup.isTransitioning && popup.visibleMenu.findViewById<View>(leaf) != null }
                 scenario.onActivity {
                     checkable.isChecked = true
-                    popup.contentView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+                    popup.visibleMenu.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
                 }
-                await(scenario) { !popup.isTransitioning && popup.contentView.findViewById<View>(toggle) != null }
+                await(scenario) { !popup.isTransitioning && popup.visibleMenu.findViewById<View>(toggle) != null }
                 scenario.onActivity {
-                    assertTrue(popup.contentView.findViewById<View>(toggle).isSelected)
-                    assertNull(popup.contentView.findViewById<View>(parent))
+                    assertTrue(popup.visibleMenu.findViewById<View>(toggle).isSelected)
+                    assertNull(popup.visibleMenu.findViewById<View>(parent))
+                    val row = popup.visibleMenu.findViewById<View>(toggle)
+                    row.performClick()
+                    row.performClick()
+                }
+                await(scenario) { !popup.isShowing }
+                scenario.onActivity {
+                    assertEquals(1, deliveries)
+                    assertFalse(deliveredWhileShowing)
                 }
             } finally {
                 scenario.onActivity { popup.cancelImmediately() }
@@ -152,7 +187,7 @@ class FlMenuPagingInstrumentedTest {
     }
 
     private fun geometry(popup: FlMenuPopup): String {
-        val surface = popup.contentView
+        val surface = popup.visibleMenu
         val decor = surface.rootView
         val request = decor.layoutParams as WindowManager.LayoutParams
         return "surface=${bounds(surface)} decor=${bounds(decor)} " +

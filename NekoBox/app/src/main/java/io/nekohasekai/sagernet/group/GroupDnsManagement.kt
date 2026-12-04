@@ -68,9 +68,9 @@ object GroupDnsManagement {
         return GroupHosts.nodeRelevantHosts(candidates, nodeAddresses(group.id))
     }
 
-    internal fun nodeAddresses(groupId: Long): List<String> = SagerDatabase.proxyDao.getByGroup(groupId).mapNotNull {
-        GroupHostMapping.originalAddress(it.requireBean())
-    }
+    internal fun nodeAddresses(groupId: Long): List<String> = SagerDatabase.proxyDao.getByGroup(groupId).flatMap {
+        GroupHostMapping.entryAddresses(it.requireBean())
+    }.distinct()
 
     internal fun draftHosts(source: String): Map<String, List<String>> = GroupHosts.fromDraft(source)
 
@@ -124,8 +124,8 @@ object GroupDnsManagement {
             require(!enabled || parsed.isNotEmpty())
             group.hostsOverride = hosts.trim()
             group.rewriteHosts = enabled
-            // Explicitly restoring the original address also disables build-only rewriting.
-            group.applyHosts = enabled
+            // The card representation is independent of the resolver policy.
+            group.applyHosts = true
             rewriteProfiles(group, parsed)
             enabled
         }

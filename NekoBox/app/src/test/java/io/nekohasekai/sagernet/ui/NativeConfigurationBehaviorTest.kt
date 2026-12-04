@@ -133,9 +133,8 @@ class NativeConfigurationBehaviorTest {
         assertTrue(binding.contains("val id = group.id"))
         assertTrue(binding.contains("firstOrNull { it.id == id }"))
         val closeMenu = source.substringAfter("fun closeGroupMenu(").substringBefore("fun menuItem(")
-        val execute = closeMenu.lastIndexOf("action()")
-        assertTrue(execute >= 0 && closeMenu.indexOf("popup.dismiss()", execute) > execute)
-        assertFalse(closeMenu.contains("dismissAnimated"))
+        assertTrue(closeMenu.contains("popupRef?.dismissAnimated(action)"))
+        assertFalse(closeMenu.contains("action()"))
         val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
             "addRow { dashedDivider() }", "R.string.action_export_clipboard", "R.string.action_export_file",
             "R.string.group_export_yaml", "addRow { dashedDivider() }",

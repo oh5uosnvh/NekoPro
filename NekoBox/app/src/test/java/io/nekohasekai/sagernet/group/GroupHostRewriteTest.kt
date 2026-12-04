@@ -48,7 +48,9 @@ class GroupHostRewriteTest {
         assertTrue(GroupHostMapping.rewrite(bean, hosts, true))
         val mapped = bean.clone()
         assertEquals("192.0.2.5", mapped.serverAddress)
-        assertEquals("node.example", mapped.sni)
+        assertEquals("", mapped.sni)
+        assertEquals("node.example", GroupHostMapping.forBuild(mapped).serverAddress)
+        assertEquals("192.0.2.5", GroupHostMapping.dialAddress("node.example", hosts))
         assertEquals("node.example", GroupHostMapping.originalAddress(mapped))
         assertEquals("node.example", GroupHostMapping.forPublicExport(mapped).serverAddress)
         assertEquals("192.0.2.5", mapped.serverAddress)
@@ -58,6 +60,50 @@ class GroupHostRewriteTest {
         assertEquals("node.example", mapped.serverAddress)
         assertEquals("manual.example", mapped.sni)
         assertNull(mapped.mappedOriginalAddress)
+    }
+
+    @Test fun subscriptionAndImportShareOnlyTheProvenPolicyAndKeepOptOuts() {
+        val nodes = moe.matsuri.nb4a.proxy.config.ConfigBean().apply {
+            type = 1
+            config = """{"type":"wireguard","peers":[{"address":"edge.example"},{"address":"edge.example"}]}"""
+            serverAddress = "127.0.0.1" // never use the bean placeholder as the entry
+        }
+        val entries = GroupHostMapping.entryAddresses(nodes)
+        assertEquals(listOf("edge.example"), entries)
+        val privateDns = "https://resolver.example/dns-query"
+        val yaml = """
+            proxies: [{type: socks5, server: edge.example, port: 1080}]
+            hosts: {edge.example: 192.0.2.7, other.example: 192.0.2.8}
+            dns:
+              enable: true
+              nameserver: [https://dns.google/dns-query]
+              nameserver-policy:
+                edge.example: [$privateDns, $privateDns]
+                'geosite:cn': https://other.example/dns-query
+        """.trimIndent()
+        val chain = ClashDnsCandidates.parse(yaml, entries).auto
+        assertEquals(listOf(privateDns), chain)
+        assertEquals(mapOf("edge.example" to listOf("192.0.2.7")), GroupHosts.fromImportedFile(yaml, entries))
+        val unknownFirst = yaml.replace("edge.example: [$privateDns, $privateDns]", "'rule-set:unknown': $privateDns")
+        assertTrue(ClashDnsCandidates.parse(unknownFirst, entries).auto.isEmpty())
+        val sub = SubscriptionBean().apply { initializeDefaultValues() }
+        val group = ProxyGroup(type = io.nekohasekai.sagernet.GroupType.SUBSCRIPTION, subscription = sub)
+        assertFalse(group.requiresNodeDnsAdoption()) // nodes-only subscriptions still dial normally
+        sub.adoptedNodeDns = chain.joinToString("\n")
+        assertTrue(group.requiresNodeDnsAdoption())
+        assertEquals(chain, group.effectiveNodeDnsList())
+        sub.autoAdoptNodeDns = false
+        sub.initializeDefaultValues()
+        assertTrue(group.effectiveNodeDnsList().isEmpty())
+        val local = ProxyGroup()
+        assertEquals(chain, local.effectiveNodeDnsList { chain })
+        local.dohEnabled = false
+        assertTrue(local.effectiveNodeDnsList { error("opt out") }.isEmpty())
+        local.dohEnabled = true
+        local.dohOverride = ""
+        assertTrue(local.effectiveNodeDnsList { error("explicit empty") }.isEmpty())
+        local.outboundDns = "tls://manual.example"
+        assertEquals(listOf(local.outboundDns), local.effectiveNodeDnsList { error("manual") })
     }
 
     @Test fun managedDohSwitchDoesNotDisableIndependentManualDns() {

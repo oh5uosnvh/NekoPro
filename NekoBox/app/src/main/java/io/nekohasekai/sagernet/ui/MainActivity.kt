@@ -92,8 +92,11 @@ class MainActivity : ThemedActivity(),
         }
     }
 
-    internal fun launchNewGroup() {
-        createGroup.launch(Intent(this, GroupSettingsActivity::class.java))
+    internal fun launchNewGroup(subscriptionLink: String? = null) {
+        if (isFinishing || isDestroyed) return
+        createGroup.launch(Intent(this, GroupSettingsActivity::class.java).apply {
+            if (subscriptionLink != null) putExtra(GroupSettingsActivity.EXTRA_SUBSCRIPTION_LINK, subscriptionLink)
+        })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -2,7 +2,6 @@
 <resources>
     <item type="id" name="dialog_backdrop" />
     <integer name="dialog_backdrop_dim_percent">16</integer>
-    <dimen name="dialog_backdrop_blur">5dp</dimen>
     <integer name="dialog_backdrop_enter_ms">180</integer>
     <integer name="dialog_backdrop_exit_ms">150</integer>
 </resources>

@@ -41,6 +41,27 @@ class SubscriptionConfigStoreTest {
         assertNull(store.readImportedHosts(9))
     }
 
+    @Test fun discoveryCountsEachCommittedGroupOnceRegardlessOfImportTransport() {
+        val store = SubscriptionConfigFileStore(tempFolder.newFolder("discovery"))
+        val nodes = listOf("entry.example")
+        val basic = "proxies: [{type: socks5, server: entry.example, port: 1080}]\n"
+        val full = basic + "hosts: {entry.example: 192.0.2.1}\n" +
+            "dns: {enable: true, nameserver-policy: {entry.example: 'https://private.example/dns-query'}}"
+        store.save(1, full, SubscriptionConfigStore.IMPORT_USER_AGENT, ownedProfileIds = listOf(1L))
+        store.save(2, full, "synthetic-http-client") // same YAML body, distinct subscription group
+        store.save(3, basic + "hosts: {unrelated.example: 192.0.2.3}", "synthetic-http-client")
+        store.save(4, basic, "synthetic-http-client")
+        val suggestOnly = basic + "dns: {enable: true, nameserver-policy: {review.example: 'https://review.example/dns-query'}}"
+        store.save(5, suggestOnly, "synthetic-http-client")
+        assertTrue(ClashDnsCandidates.snapshotPolicy(suggestOnly, nodes).preferred)
+        assertTrue(ClashDnsCandidates.snapshotPolicy(suggestOnly, nodes).auto.isEmpty())
+        val detected = (1L..5L).filter { id ->
+            io.nekohasekai.sagernet.ui.LocalGroupDnsSource.parse(store.read(id)?.content)
+                ?.hasMatchingSettings(nodes, nodes) == true
+        }
+        assertEquals(listOf(1L, 2L, 5L), detected)
+    }
+
     @Test
     fun readsAndReplacesLegacySnapshot() {
         val directory = tempFolder.newFolder("legacy")

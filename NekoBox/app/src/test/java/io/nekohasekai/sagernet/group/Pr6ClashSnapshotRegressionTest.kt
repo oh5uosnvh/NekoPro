@@ -27,6 +27,19 @@ class Pr6ClashSnapshotRegressionTest {
         assertNotNull(runCatching { RawUpdater.parseSubscription(text) }.exceptionOrNull())
     }
 
+    @Test fun localAndSubscriptionPathsDetectTheSameAcceptedYaml() = runBlocking<Unit> {
+        val endpoint = "https://scoped.example/dns-query"
+        val yaml = valid + "hosts: {example.com: 192.0.2.9, other.example: 192.0.2.10}\n" +
+            "dns: {enable: true, nameserver: [https://dns.google/dns-query], nameserver-policy: {example.com: '$endpoint'}}"
+        for (nodes in listOf(RawUpdater.parseRaw(yaml, "fixture.yaml"), RawUpdater.parseSubscription(yaml))) {
+            val accepted = requireNotNull(nodes)
+            assertEquals(listOf("kept"), accepted.map { it.name })
+            assertEquals(listOf(endpoint), RawUpdater.extractClashProxyServerNameservers(yaml, accepted))
+            assertEquals(mapOf("example.com" to listOf("192.0.2.9")),
+                GroupHosts.fromImportedFile(yaml, accepted.flatMap(GroupHostMapping::entryAddresses)))
+        }
+    }
+
     @Test
     fun completeSnapshotIsAccepted() = runBlocking<Unit> {
         assertEquals(listOf("kept"), RawUpdater.parseSubscription(valid)?.map { it.name })

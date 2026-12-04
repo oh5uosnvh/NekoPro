@@ -35,31 +35,44 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
     @SdkSuppress(minSdkVersion = 26)
-    @Test fun urlTestResultShrinksAndFadesAtItsRestingPosition() = withAnimationsEnabled {
+    @Test fun latencyResultsRevealAndRetractAtTheCardBaseline() = withAnimationsEnabled {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var strip: LatencyTestStrip
             lateinit var host: FrameLayout
             val retired = CountDownLatch(1)
-            var sawFade = false
+            var sawRest = false
+            var sawReveal = false
+            var sawRetract = false
+            var outOfBand = false
             scenario.onActivity { activity ->
                 host = activity.findViewById(android.R.id.content)
                 strip = LatencyTestStrip(activity)
                 host.addView(strip, FrameLayout.LayoutParams(-1, 120))
-                strip.showResult(1, 0, shrinkOnExit = true)
+                val baseline = 160
+                strip.positionAtBaseline(baseline)
+                strip.showResult(1, 0)
                 fun observe(frame: Long) {
                     if (strip.visibility == View.GONE) {
                         retired.countDown()
                         return
                     }
-                    if (strip.alpha > 0f && strip.alpha < 1f && strip.scaleX < 1f && strip.scaleY < 1f &&
-                        strip.translationY == 0f && frame > 0L) sawFade = true
+                    if (strip.height > 0 && frame > 0L) {
+                        val y = strip.translationY
+                        if (y < baseline - strip.height - 1 || y > baseline + 1) outOfBand = true
+                        if (y == baseline.toFloat()) sawRest = true
+                        else if (y > baseline - strip.height && y < baseline) {
+                            if (sawRest) sawRetract = true else sawReveal = true
+                        }
+                    }
                     Choreographer.getInstance().postFrameCallback(::observe)
                 }
                 Choreographer.getInstance().postFrameCallback(::observe)
             }
             assertTrue(retired.await(5, TimeUnit.SECONDS))
             scenario.onActivity {
-                assertTrue(sawFade)
+                assertTrue(sawReveal && sawRest && sawRetract)
+                assertFalse(outOfBand)
+                assertEquals(160f - strip.height, strip.translationY, 0f)
                 assertEquals(LatencyTestStrip.State.HIDDEN, strip.state)
                 strip.updateRunning(0, 1, 0)
                 assertEquals(1f, strip.alpha, 0f)

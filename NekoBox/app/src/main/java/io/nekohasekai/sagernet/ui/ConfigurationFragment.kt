@@ -72,6 +72,7 @@ import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
+import io.nekohasekai.sagernet.fmt.http.parseHttp
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.RawUpdater
@@ -874,6 +875,63 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     }
 
+    private fun importClipboard(text: String) {
+        if (text.isBlank()) {
+            snackbar(getString(R.string.clipboard_empty)).show()
+            return
+        }
+        val owner = viewLifecycleOwnerLiveData.value ?: return
+        if (text.length <= 8192) ClipboardHttpImport.from(text)?.let { entry ->
+            val host = activity as? MainActivity ?: return
+            if (!entry.canBeHttpNode) host.launchNewGroup(entry.link)
+            else {
+                val label = if (DataStore.hideNodeAddress) AddressRedactor.scrub(entry.link) else entry.link
+                MaterialAlertDialogBuilder(host).setTitle(R.string.subscription_import)
+                    .setMessage(getString(R.string.subscription_import_message, label))
+                    .setNeutralButton(R.string.menu_configuration) { _, _ ->
+                        owner.lifecycleScope.launch(Dispatchers.IO) {
+                            try {
+                                val node = parseHttp(entry.link).apply { initializeDefaultValues() }
+                                import(listOf(node))
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                onMainDispatcher { if (isAdded) snackbar(getString(R.string.no_proxies_found_in_clipboard)).show() }
+                            }
+                        }
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.yes) { _, _ -> host.launchNewGroup(entry.link) }
+                    .showWithDialogBackdrop()
+            }
+            return
+        }
+        owner.lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                require(text.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) {
+                    "Clipboard source exceeds size limit"
+                }
+                val proxies = RawUpdater.parseRaw(text)
+                if (proxies.isNullOrEmpty()) onMainDispatcher {
+                    if (isAdded) snackbar(getString(R.string.no_proxies_found_in_clipboard)).show()
+                } else import(proxies, source = text)
+            } catch (e: SubscriptionFoundException) {
+                val uri = e.link.toUri()
+                val link = uri.getQueryParameter("url")?.takeIf { it.isNotBlank() && it.length <= 8192 }
+                onMainDispatcher {
+                    val host = activity as? MainActivity ?: return@onMainDispatcher
+                    if (link != null) host.launchNewGroup(link) else host.importSubscription(uri)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onMainDispatcher {
+                    if (isAdded) snackbar(Protocols.sanitizeErrorMessage(e.readableMessage)).show()
+                }
+            }
+        }
+    }
+
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_always_show_address -> {
@@ -889,34 +947,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 startActivity(Intent(context, ScannerActivity::class.java))
             }
 
-            R.id.action_import_clipboard -> {
-                val text = SagerNet.getClipboardText()
-                if (text.isBlank()) {
-                    snackbar(getString(R.string.clipboard_empty)).show()
-                } else runOnDefaultDispatcher {
-                    try {
-                        require(text.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) {
-                            "Clipboard source exceeds size limit"
-                        }
-                        val proxies = RawUpdater.parseRaw(text)
-                        if (proxies.isNullOrEmpty()) onMainDispatcher {
-                            if (!isAdded) return@onMainDispatcher
-                            snackbar(getString(R.string.no_proxies_found_in_clipboard)).show()
-                        } else import(proxies, source = text)
-                    } catch (e: SubscriptionFoundException) {
-                        onMainDispatcher {
-                            (activity as? MainActivity)?.importSubscription(e.link.toUri())
-                        }
-                    } catch (e: Exception) {
-                        Logs.w(e)
-
-                        onMainDispatcher {
-                            if (!isAdded) return@onMainDispatcher
-                            snackbar(Protocols.sanitizeErrorMessage(e.readableMessage)).show()
-                        }
-                    }
-                }
-            }
+            R.id.action_import_clipboard -> importClipboard(SagerNet.getClipboardText())
 
             R.id.action_import_file -> {
                 startFilesForResult(importFile, "*/*")
@@ -1105,16 +1136,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         var popupRef: AnimatedPopupWindow? = null
 
         fun closeGroupMenu(action: () -> Unit) {
-            val popup = popupRef
-            if (popup == null || !popup.isShowing) {
-                popup?.dismiss()
-                action()
-                return
-            }
-            // Start navigation immediately. Waiting for the popup exit animation here
-            // made menu selection feel stuck before the pager could react.
-            action()
-            popup.dismiss()
+            popupRef?.dismissAnimated(action)
         }
 
         fun menuItem(label: String, action: () -> Unit): TextView {
@@ -1400,18 +1422,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                         getString(R.string.doh_manager_subscription_item, grp.displayName())
                     }
                 }
-                MaterialAlertDialogBuilder(hostActivity)
-                    .setTitle(R.string.doh_manager_pick_target)
-                    .setItems(labels) { _, which ->
-                        val chosen = targets.getOrNull(which) ?: return@setItems
-                        PrivateDnsDialogHelper.showManagerForGroup(
-                            activity = hostActivity,
-                            groupId = chosen.id,
-                            autoInspectDns = chosen.type == GroupType.SUBSCRIPTION,
-                        )
-                    }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .showWithDialogBackdrop()
+                PrivateDnsDialogHelper.showTargetChoices(hostActivity, R.string.doh_manager_pick_target, labels) { which ->
+                    val chosen = targets.getOrNull(which) ?: return@showTargetChoices
+                    PrivateDnsDialogHelper.showManagerForGroup(
+                        activity = hostActivity,
+                        groupId = chosen.id,
+                        autoInspectDns = chosen.type == GroupType.SUBSCRIPTION,
+                    )
+                }
             }
         }
     }
@@ -1523,7 +1541,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun showLatencyResult(test: TestDialog, interrupted: Boolean) {
         val counts = test.counts()
-        latencyOverlay?.completed(counts.success, counts.failed, interrupted, test.method == LatencyTestMethod.URL)
+        latencyOverlay?.completed(counts.success, counts.failed, interrupted)
     }
 
     private suspend fun finishLatencyTest(test: TestDialog, handle: ActiveTestHandle, groupId: Long) {

@@ -90,10 +90,10 @@ class CompactNavigationBehaviorTest {
         assertFalse(fl.contains("maxLines = 1"))
         assertTrue(fl.contains("val width = measureWidth(next, screen)"))
         assertTrue(fl.contains("from.view.layoutParams = pageParams(outgoingWidth, start.height())"))
-        assertTrue(fl.contains("moveWindow(envelope)"))
-        assertTrue(fl.contains("moveWindow(motion.destination)"))
+        assertTrue(fl.contains("moveSurface(envelope)"))
+        assertTrue(fl.contains("moveSurface(motion.destination)"))
         val perFrame = fl.substringAfter("addUpdateListener { drawFrame(").substringBefore("addListener(")
-        assertFalse(perFrame.contains("moveWindow"))
+        assertFalse(perFrame.contains("moveSurface"))
         assertFalse(perFrame.contains("requestLayout"))
         assertTrue(code("ui/AppCompatPopupWindowHelper.kt").contains("FlMenu.showReserved"))
     }

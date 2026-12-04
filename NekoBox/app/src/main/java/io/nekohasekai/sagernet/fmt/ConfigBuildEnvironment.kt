@@ -16,6 +16,7 @@ interface ConfigBuildEnvironment {
                 io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.content.orEmpty()
             else ""
         }
+    fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList()
     fun profiles(ids: List<Long>): List<ProxyEntity> = SagerDatabase.proxyDao.getEntities(ids)
     fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
     fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)
@@ -44,6 +45,18 @@ interface ConfigBuildEnvironment {
 }
 
 internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
+    override fun groupHosts(group: ProxyGroup): Map<String, List<String>> =
+        if (group.type == io.nekohasekai.sagernet.GroupType.SUBSCRIPTION || group.hostsOverride != null)
+            super.groupHosts(group) // preserve subscription Hosts used by application lookups, too
+        else io.nekohasekai.sagernet.group.GroupDnsManagement.inheritedHosts(group)
+
+    override fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList {
+        val source = io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.content
+        if (source == null) emptyList() else io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(
+            source, io.nekohasekai.sagernet.group.GroupDnsManagement.nodeAddresses(group.id),
+        ).auto
+    }
+
     override fun rules(): List<RuleEntity> =
         io.nekohasekai.sagernet.database.DefaultRouteStore.enabledRules(SagerDatabase.instance)
 }

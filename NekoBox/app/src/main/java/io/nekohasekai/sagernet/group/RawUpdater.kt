@@ -228,14 +228,14 @@ object RawUpdater : GroupUpdater() {
                     readBoundedResponseText(response)
                 }
                 if (candidateBody.isBlank() || isLikelyHtmlDocument(candidateBody)) continue
-                val preferred = preferDocument?.invoke(candidateBody)
-                    ?: ClashDnsCandidates.parseOrScanInteractive(candidateBody).hasDns
-                if (preferred && preferDocument != null) return candidateBody to userAgent
-                val hasNodes = !parseSubscription(candidateBody).isNullOrEmpty()
-                if (preferred && hasNodes) {
-                    return candidateBody to userAgent
+                if (preferDocument?.invoke(candidateBody) == true) return candidateBody to userAgent
+                val nodes = parseSubscription(candidateBody).orEmpty()
+                if (nodes.isEmpty()) continue
+                if (preferDocument == null) {
+                    val addresses = nodes.flatMap(GroupHostMapping::entryAddresses).distinct()
+                    if (ClashDnsCandidates.snapshotPolicy(candidateBody, addresses).preferred) return candidateBody to userAgent
                 }
-                if (fallbackBody == null && hasNodes) fallbackBody = candidateBody to userAgent
+                if (fallbackBody == null) fallbackBody = candidateBody to userAgent
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -414,8 +414,7 @@ object RawUpdater : GroupUpdater() {
         val link = subscription.link.orEmpty()
         // Once a scoped resolver is in use, an automatic refresh must not replace its snapshot
         // with a response that omits the policy. A new/legacy group can still accept nodes and Hosts.
-        val requireAdoptedDns = !byUser && proxyGroup.requiresNodeDnsAdoption() &&
-            !subscription.adoptedNodeDns.isNullOrBlank()
+        val requireAdoptedDns = !byUser && proxyGroup.requiresNodeDnsAdoption()
         var adoptedNodeDnsCandidate: List<String> = emptyList()
         var proxies: List<AbstractBean>
         var downloadedRawText: String? = null
@@ -458,56 +457,39 @@ object RawUpdater : GroupUpdater() {
                 }
             }.distinct()
 
-            var validNodesWithoutDns = false
-            var lastUserinfo = ""
-            proxies = emptyList()
-
             val forceProxy = DataStore.serviceState.connected ||
                 (!byUser && subscription.updateWhenConnectedOnly == true)
-
-            for (candidate in candidateUserAgents) {
-                try {
-                    val accepted = withSubscriptionResponse(link, candidate, forceProxy) { response ->
-                        val responseText = readBoundedResponseText(response)
-                        val parsed = parseSubscription(responseText).orEmpty()
-                        if (parsed.isEmpty()) return@withSubscriptionResponse false
-
-                        val candidateDns = if (subscription.autoAdoptNodeDns == true) {
-                            extractClashProxyServerNameservers(responseText, parsed)
-                        } else emptyList()
-                        if (requireAdoptedDns && candidateDns.isEmpty()) {
-                            validNodesWithoutDns = true
-                            return@withSubscriptionResponse false
-                        }
-
-                        lastUserinfo = Util.getStringBox(response.getHeader("Subscription-Userinfo"))
-                        if (SubscriptionNames.needsTitle(proxyGroup.name)) {
-                            suggestedTitle = SubscriptionNames.fromResponse(
-                                responseText,
+            val selected = try {
+                SubscriptionRefreshSelector.select(
+                    candidateUserAgents, subscription.autoAdoptNodeDns == true, requireAdoptedDns,
+                    fetch = { ua ->
+                        withSubscriptionResponse(link, ua, forceProxy) { response ->
+                            SubscriptionRefreshSelector.Response(
+                                readBoundedResponseText(response),
+                                Util.getStringBox(response.getHeader("Subscription-Userinfo")),
                                 Util.getStringBox(response.getHeader("profile-title")),
                                 Util.getStringBox(response.getHeader("content-disposition")),
                             )
                         }
-                        proxies = parsed
-                        adoptedNodeDnsCandidate = candidateDns
-                        downloadedRawText = responseText
-                        winningUserAgent = candidate
-                        true
-                    }
-                    if (accepted) break
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    Logs.d("Subscription response could not be downloaded or parsed")
-                }
-            }
+                    },
+                    parse = { parseSubscription(it).orEmpty() },
+                    addresses = GroupHostMapping::entryAddresses,
+                    onFailure = { Logs.d("Subscription response could not be downloaded or parsed") },
+                )
+            } catch (_: SubscriptionRefreshSelector.MissingRequiredDns) {
+                error(app.getString(R.string.group_dns_candidates_auto_missing))
+            } ?: error(app.getString(R.string.group_dns_candidates_refresh_failed))
 
-            if (proxies.isEmpty()) {
-                if (validNodesWithoutDns) error(app.getString(R.string.group_dns_candidates_auto_missing))
-                error(app.getString(R.string.group_dns_candidates_refresh_failed))
+            proxies = selected.nodes
+            adoptedNodeDnsCandidate = selected.adoptedDns
+            downloadedRawText = selected.response.body
+            winningUserAgent = selected.userAgent
+            if (SubscriptionNames.needsTitle(proxyGroup.name)) {
+                suggestedTitle = SubscriptionNames.fromResponse(
+                    selected.response.body, selected.response.title, selected.response.disposition,
+                )
             }
-
-            subscription.subscriptionUserinfo = lastUserinfo
+            subscription.subscriptionUserinfo = selected.response.userInfo
         }
 
         commitSubscriptionSnapshot(
@@ -553,11 +535,9 @@ object RawUpdater : GroupUpdater() {
         if (subscription.forceResolve == true && !proxyGroup.rewriteHosts && savedManualDns == null &&
             adoptedNodeDnsCandidate.isEmpty() && proxyGroup.effectiveNodeDnsList().isEmpty()
         ) {
-            val hosts = if (proxyGroup.applyHosts) GroupHostMapping.effective(proxyGroup) { rawSource?.first.orEmpty() }
-                else emptyMap()
+            val hosts = GroupHostMapping.effective(proxyGroup) { rawSource?.first.orEmpty() }
             val unconfigured = if (hosts.isEmpty()) proxies else proxies.filter { bean ->
-                val address = GroupHostMapping.originalAddress(bean)
-                address == null || GroupHosts.nodeRelevantHosts(hosts, listOf(address)).isEmpty()
+                GroupHosts.nodeRelevantHosts(hosts, GroupHostMapping.entryAddresses(bean)).isEmpty()
             }
             if (unconfigured.isNotEmpty()) forceResolve(unconfigured, proxyGroup.id)
         }
@@ -738,7 +718,7 @@ object RawUpdater : GroupUpdater() {
 
     /** Only a portable DoH policy covering the accepted node domains is eligible. */
     internal fun extractClashProxyServerNameservers(text: String, proxies: List<AbstractBean>? = null): List<String> =
-        ClashDnsCandidates.parse(text, proxies?.mapNotNull(GroupHostMapping::originalAddress)).auto
+        ClashDnsCandidates.parse(text, proxies?.flatMap(GroupHostMapping::entryAddresses)).auto
 
     internal suspend fun parseSubscription(text: String): List<AbstractBean>? {
         currentCoroutineContext().ensureActive()

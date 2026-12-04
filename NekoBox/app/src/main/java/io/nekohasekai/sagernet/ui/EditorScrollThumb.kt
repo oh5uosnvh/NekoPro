@@ -9,7 +9,7 @@ import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
 import kotlin.math.roundToInt
 
-/** A right-side rail drawn in viewport coordinates, independent of the text widget's gestures. */
+/** A right-edge thumb drawn in viewport coordinates, independent of the text widget's gestures. */
 internal class EditorScrollThumb(
     private val host: View,
     private val trackTop: () -> Int,
@@ -17,81 +17,107 @@ internal class EditorScrollThumb(
     private val maxScroll: () -> Int,
     private val scrollOffset: () -> Int,
     private val scrollTo: (Int) -> Unit,
-    private val lineLabel: (Float) -> String,
+    edgeInsetDp: Int = 2,
+    private val onGrab: () -> Unit = {},
+    private val lineLabel: ((Float) -> String?)? = null,
 ) {
     private val context = host.context
     val accent = MaterialColors.getColor(host, R.attr.colorPrimary)
-    val gutter = context.editorDp(64)
+    private val edgeInset = context.editorDp(edgeInsetDp)
     private val thumbWidth = context.editorDp(4).toFloat()
     private val slop = context.editorDp(6)
+    // Only the thumb and its touch margin need real space. The label floats over the text.
+    val contentInset = edgeInset + thumbWidth.roundToInt() + slop
     private val minThumbHeight = context.editorDp(32)
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.editorColor(R.color.large_editor_action_text)
-        textSize = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP, 10f, context.resources.displayMetrics,
-        ).coerceAtMost(context.editorDp(12).toFloat())
+    private val labelPaint = lineLabel?.let {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = context.editorColor(R.color.vpn_bar_text)
+            textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 11f, context.resources.displayMetrics,
+            )
+        }
     }
+    private val badgePaint = lineLabel?.let {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.editorColor(R.color.vpn_bar_panel) }
+    }
+    private val badgeGap = context.editorDp(4)
+    private val badgePaddingX = context.editorDp(6)
+    private val badgePaddingY = context.editorDp(3)
     private var ownsGesture = false
     private var pointer = MotionEvent.INVALID_POINTER_ID
     private var grabOffset = 0f
-    private val left get() = host.width - gutter + slop.toFloat()
+    private val left get() = host.width - edgeInset - thumbWidth
 
     private fun thumbHeight(viewport: Int, range: Int): Float =
-        (viewport * viewport.toFloat() / (viewport + range)).coerceAtLeast(minThumbHeight.toFloat())
-            .coerceAtMost(maxOf(minThumbHeight.toFloat(), viewport / 2f)).coerceAtMost(viewport - 1f)
+        (viewport * viewport.toFloat() / (viewport + range.toFloat()))
+            .coerceAtLeast(minThumbHeight.toFloat()).coerceAtMost(viewport - 1f)
+
+    private fun scrollFraction(range: Int) = scrollOffset().coerceIn(0, range).toFloat() / range
 
     fun draw(canvas: Canvas, offsetX: Int = 0, offsetY: Int = 0) {
         val range = maxScroll()
         val height = viewport()
         if (range <= 0 || height <= 1) return
-        val fraction = scrollOffset().coerceIn(0, range).toFloat() / range
+        val fraction = scrollFraction(range)
         val size = thumbHeight(height, range)
         val x = left + offsetX
-        val y = trackTop() + (height - size) * fraction + offsetY
+        val trackStart = trackTop() + offsetY
+        val y = trackStart + (height - size) * fraction
         canvas.drawRoundRect(x, y, x + thumbWidth, y + size, thumbWidth / 2, thumbWidth / 2, thumbPaint)
-        if (pointer == MotionEvent.INVALID_POINTER_ID) return
-        val label = lineLabel(fraction)
-        if (label.isEmpty()) return
-        val labelX = x + thumbWidth + slop
-        val baseline = y + (size - labelPaint.ascent() - labelPaint.descent()) / 2f
-        val available = host.width + offsetX - labelX - slop
-        if (available > 0) {
-            val scale = (available / labelPaint.measureText(label)).coerceAtMost(1f)
-            canvas.save()
-            canvas.scale(scale, 1f, labelX, baseline)
-            canvas.drawText(label, labelX, baseline, labelPaint)
-            canvas.restore()
-        }
+        if (pointer == MotionEvent.INVALID_POINTER_ID || !host.isEnabled) return
+        val ink = labelPaint ?: return
+        val fill = badgePaint ?: return
+        val label = lineLabel?.invoke(fraction)?.takeIf { it.isNotEmpty() } ?: return
+        val badgeRight = x - badgeGap
+        val badgeLeft = badgeRight - ink.measureText(label) - 2 * badgePaddingX
+        val badgeHeight = ink.descent() - ink.ascent() + 2 * badgePaddingY
+        if (badgeLeft < offsetX || badgeHeight > height) return
+        val badgeTop = (y + (size - badgeHeight) / 2f)
+            .coerceIn(trackStart.toFloat(), trackStart + height - badgeHeight)
+        val radius = badgeHeight / 2f
+        canvas.drawRoundRect(badgeLeft, badgeTop, badgeRight, badgeTop + badgeHeight, radius, radius, fill)
+        canvas.drawText(label, badgeLeft + badgePaddingX, badgeTop + badgePaddingY - ink.ascent(), ink)
+    }
+
+    fun hitTest(event: MotionEvent): Boolean {
+        if (!host.isEnabled || event.x !in (host.width - contentInset).toFloat()..host.width.toFloat()) return false
+        val range = maxScroll()
+        val height = viewport()
+        if (range <= 0 || height <= 1) return false
+        val size = thumbHeight(height, range)
+        val top = trackTop() + (height - size) * scrollFraction(range)
+        return event.y in (top - slop)..(top + size + slop)
     }
 
     /** Returns true only for the stream that starts on the thumb. */
     fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        val range = maxScroll()
-        val height = viewport()
         if (action == MotionEvent.ACTION_DOWN) {
             if (ownsGesture) reset()
-            if (!host.isEnabled || range <= 0 || height <= 1) return false
-            val size = thumbHeight(height, range)
-            val fraction = scrollOffset().coerceIn(0, range).toFloat() / range
-            val top = trackTop() + (height - size) * fraction
-            if (event.x !in (left - slop)..(left + thumbWidth + 2 * slop) ||
-                event.y !in (top - slop)..(top + size + slop)) return false
+            if (!hitTest(event)) return false
+            val range = maxScroll()
+            val height = viewport()
+            val top = trackTop() + (height - thumbHeight(height, range)) * scrollFraction(range)
             ownsGesture = true
             pointer = event.getPointerId(0)
             grabOffset = event.y - top
             host.parent?.requestDisallowInterceptTouchEvent(true)
+            onGrab()
             host.invalidate()
         }
         if (!ownsGesture) return false
         val index = event.findPointerIndex(pointer)
         when (action) {
-            MotionEvent.ACTION_MOVE -> if (index >= 0 && range > 0 && height > 1) {
-                val travel = height - thumbHeight(height, range)
-                val fraction = (event.getY(index) - grabOffset - trackTop()) / travel
-                scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
-                host.invalidate()
+            MotionEvent.ACTION_MOVE -> if (index >= 0 && host.isEnabled) {
+                val range = maxScroll()
+                val height = viewport()
+                if (range > 0 && height > 1) {
+                    val travel = height - thumbHeight(height, range)
+                    val fraction = (event.getY(index) - grabOffset - trackTop()) / travel
+                    scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
+                    host.invalidate()
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> reset()
             MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) release()
@@ -100,7 +126,9 @@ internal class EditorScrollThumb(
     }
 
     fun reset() {
+        if (!ownsGesture) return
         ownsGesture = false
+        host.parent?.requestDisallowInterceptTouchEvent(false)
         release()
     }
 

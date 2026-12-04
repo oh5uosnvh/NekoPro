@@ -22,7 +22,15 @@ internal class LocalGroupDnsSource private constructor(private val text: String,
         GroupHosts.fromImportedFile(text, nodeAddresses)
 
     fun hasMatchingSettings(dnsNodes: Collection<String>, hostsNodes: Collection<String>): Boolean =
-        doh(dnsNodes).auto.isNotEmpty() || hosts(hostsNodes).isNotEmpty()
+        doh(dnsNodes).let { profile ->
+            // Discovery must include the same reviewable policy the picker preselects.
+            // It is not proof of automatic adoption. Do not match a stale unrelated cache.
+            profile.auto.isNotEmpty() || (profile.recommended.isNotEmpty() && dnsNodes.isNotEmpty() &&
+                (inlineNodes.isEmpty() || dnsNodes.any { canonical(it) in inlineKeys }))
+        } || hosts(hostsNodes).isNotEmpty()
+
+    private fun canonical(host: String) = host.trim().trimEnd('.').lowercase()
+    private val inlineKeys by lazy { inlineNodes.mapTo(hashSetOf(), ::canonical) }
 
     companion object {
         fun parse(source: String?): LocalGroupDnsSource? {

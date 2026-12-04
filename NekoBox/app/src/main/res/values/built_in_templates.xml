@@ -19,6 +19,12 @@
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Dialog</item>
+        <item name="android:windowAnimationStyle">@style/Animation.NekoPro.BottomSheet</item>
     </style>
+
+    <style name="Animation.NekoPro.BottomSheet" parent="">
+        <item name="android:windowEnterAnimation">@anim/large_editor_sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/large_editor_sheet_exit</item>
+    </style>
+
 </resources>

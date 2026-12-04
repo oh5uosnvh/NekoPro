@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.ui
 
 import android.view.Gravity
+import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import android.view.ViewTreeObserver
@@ -30,6 +31,8 @@ internal class LatencyTestOverlay(
         setCancelListener(onCancel)
     }
     private val location = IntArray(2)
+    private val visibleBand = Rect()
+    private var lastBaseline = Int.MIN_VALUE
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         // MainActivity retains ConfigurationFragment's view when switching sections.
         val active = strip.visibility == View.VISIBLE
@@ -40,7 +43,13 @@ internal class LatencyTestOverlay(
             val list = cardList()?.takeIf { it.isShown && it.isLaidOut }
             (list ?: anchor).getLocationOnScreen(location)
             val inset = list?.initialCardTop ?: fallbackCardInset
-            strip.positionFromScreenTop(stripBaseY, location[1] + inset - stripBaseY)
+            val baseline = location[1] + inset - stripBaseY
+            if (baseline != lastBaseline || visibleBand.right != host.width || visibleBand.bottom != host.height) {
+                lastBaseline = baseline
+                visibleBand.set(0, (baseline + strip.top).coerceIn(0, host.height), host.width, host.height)
+                host.clipBounds = visibleBand
+            }
+            strip.positionAtBaseline(baseline)
         }
         true
     }
@@ -64,8 +73,8 @@ internal class LatencyTestOverlay(
     }
 
     fun running(done: Int, total: Int, failed: Int) = strip.updateRunning(done, total, failed)
-    fun completed(available: Int, failed: Int, interrupted: Boolean, shrinkOnExit: Boolean = false) =
-        strip.showResult(available, failed, interrupted, shrinkOnExit)
+    fun completed(available: Int, failed: Int, interrupted: Boolean) =
+        strip.showResult(available, failed, interrupted)
     fun empty(message: CharSequence) = strip.showEmpty(message)
 
     fun release() {

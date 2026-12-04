@@ -74,15 +74,18 @@ class GroupHostsConfigTest {
         for (test in listOf(false, true)) for (apply in listOf(true, false)) {
             val group = ProxyGroup(id = 31, hostsOverride = "node.example: alias.example\nalias.example: 192.0.2.9", applyHosts = apply)
             val original = bean()
+            if (apply) io.nekohasekai.sagernet.group.GroupHostMapping.rewrite(original,
+                io.nekohasekai.sagernet.group.GroupHosts.parseHosts(group.hostsOverride), true)
             val root = build(group, original, test)
             val out = outbound(root)
-            assertEquals(if (apply) "192.0.2.9" else "node.example", out["server"].asString)
+            assertEquals("node.example", out["server"].asString)
             assertEquals("dns-group-31", out["domain_resolver"].asString)
-            if (apply) {
-                assertEquals("node.example", out.getAsJsonObject("tls")["server_name"].asString)
-                assertEquals("node.example", out.getAsJsonObject("transport").getAsJsonObject("headers")["Host"].asString)
-            }
-            assertEquals("node.example", original.serverAddress)
+            val policy = root.getAsJsonObject("dns").getAsJsonArray("servers").single {
+                it.asJsonObject["tag"].asString == "dns-group-31"
+            }.asJsonObject.getAsJsonObject("hosts")
+            assertEquals("alias.example", policy.getAsJsonArray("node.example")[0].asString)
+            assertEquals("192.0.2.9", policy.getAsJsonArray("alias.example")[0].asString)
+            assertEquals(if (apply) "192.0.2.9" else "node.example", original.serverAddress)
             assertEquals("", original.sni)
             assertEquals("", original.host)
             assertTrue(root.getAsJsonObject("dns").getAsJsonArray("servers").any { it.asJsonObject["type"].asString == "neko-policy" })

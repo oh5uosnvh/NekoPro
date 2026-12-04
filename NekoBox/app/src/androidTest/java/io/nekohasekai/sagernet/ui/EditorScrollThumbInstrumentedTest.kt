@@ -2,8 +2,11 @@ package io.nekohasekai.sagernet.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
+import android.text.InputType
 import android.view.ContextThemeWrapper
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -36,7 +39,9 @@ class EditorScrollThumbInstrumentedTest {
             try {
                 val canvas = Canvas(bitmap)
                 val down = SystemClock.uptimeMillis()
-                val x = (host.width - thumb.gutter + context.editorDp(8)).toFloat()
+                val x = host.width - context.editorDp(4)
+                val y = context.editorDp(16)
+                val badgeX = host.width - context.editorDp(13)
                 fun touch(action: Int, touchX: Float, y: Float): Boolean {
                     val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, touchX, y, 0)
                     return try { thumb.onTouchEvent(event) } finally { event.recycle() }
@@ -44,23 +49,84 @@ class EditorScrollThumbInstrumentedTest {
 
                 thumb.draw(canvas)
                 assertTrue(labels.isEmpty())
-                assertFalse(touch(MotionEvent.ACTION_DOWN, x - context.editorDp(20), 8f))
-                assertFalse(touch(MotionEvent.ACTION_MOVE, x, 20f))
-                assertFalse(touch(MotionEvent.ACTION_DOWN, x, host.height / 2f))
-                assertTrue(touch(MotionEvent.ACTION_DOWN, x, 8f))
+                assertEquals(context.editorDp(12), thumb.contentInset)
+                assertEquals(thumb.accent, bitmap.getPixel(x, y))
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(badgeX, y))
+                assertFalse(touch(MotionEvent.ACTION_DOWN, badgeX.toFloat(), y.toFloat()))
+                assertFalse(touch(MotionEvent.ACTION_MOVE, x.toFloat(), context.editorDp(20).toFloat()))
+                assertFalse(touch(MotionEvent.ACTION_DOWN, x.toFloat(), host.height / 2f))
+                assertTrue(touch(MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
                 thumb.draw(canvas)
-                assertTrue(touch(MotionEvent.ACTION_MOVE, x, 8f + host.height / 4f))
+                assertEquals(context.editorColor(R.color.vpn_bar_panel), bitmap.getPixel(badgeX, y))
+                assertTrue(touch(MotionEvent.ACTION_MOVE, x.toFloat(), y + host.height / 4f))
                 thumb.draw(canvas)
-                assertTrue(touch(MotionEvent.ACTION_MOVE, x, 8f + host.height / 2f))
+                assertTrue(touch(MotionEvent.ACTION_MOVE, x.toFloat(), y + host.height / 2f))
                 thumb.draw(canvas)
-                assertTrue(touch(MotionEvent.ACTION_MOVE, x, 8f + host.height))
+                assertTrue(touch(MotionEvent.ACTION_MOVE, x.toFloat(), (y + host.height).toFloat()))
                 thumb.draw(canvas)
                 assertEquals(6000, scrollY)
-                assertTrue(touch(MotionEvent.ACTION_UP, x, 8f + host.height))
+                assertTrue(touch(MotionEvent.ACTION_UP, x.toFloat(), (y + host.height).toFloat()))
                 thumb.draw(canvas)
                 assertEquals(listOf("1/3", "1/3", "2/3", "3/3"), labels)
+
+                scrollY = 0
+                assertTrue(touch(MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
+                assertTrue(touch(MotionEvent.ACTION_CANCEL, x.toFloat(), y.toFloat()))
+                bitmap.eraseColor(Color.TRANSPARENT)
+                thumb.draw(canvas)
+                assertEquals(Color.TRANSPARENT, bitmap.getPixel(badgeX, y))
+                assertEquals(4, labels.size)
             } finally {
                 bitmap.recycle()
+            }
+        }
+    }
+
+    @Test fun framedInputsKeepTheEdgeThumbWithoutALineBadge() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_SagerNet)
+            val width = context.editorDp(300)
+            val height = context.editorDp(180)
+            val input = SheetEditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                setSingleLine(false)
+                setHorizontallyScrolling(false)
+                isVerticalScrollBarEnabled = false
+                gravity = Gravity.TOP
+                background = null
+                setPadding(context.editorDp(10), context.editorDp(12), thumbInset, context.editorDp(12))
+                setText(List(100) { "Fixture line" }.joinToString("\n"))
+                setSelection(0)
+                measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                layout(0, 0, width, height)
+                resetScroll()
+            }
+            val x = width - context.editorDp(6)
+            val y = input.compoundPaddingTop + context.editorDp(15)
+            val idle = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val held = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                val start = SystemClock.uptimeMillis()
+                fun touch(action: Int, touchY: Float): Boolean {
+                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x.toFloat(), touchY, 0)
+                    return try { input.onTouchEvent(event) } finally { event.recycle() }
+                }
+                assertTrue(input.paddingRight <= context.editorDp(15))
+                input.draw(Canvas(idle))
+                assertEquals(input.accent, idle.getPixel(x, y))
+                assertTrue(touch(MotionEvent.ACTION_DOWN, y.toFloat()))
+                input.draw(Canvas(held))
+                assertTrue("Holding an ordinary field's thumb does not add a badge", idle.sameAs(held))
+                assertTrue(touch(MotionEvent.ACTION_MOVE, (y + height).toFloat()))
+                assertTrue(input.scrollY > 0)
+                assertTrue(touch(MotionEvent.ACTION_UP, (y + height).toFloat()))
+                assertFalse(input.hasFocus())
+                assertEquals(0, input.selectionStart)
+            } finally {
+                held.recycle()
+                idle.recycle()
             }
         }
     }

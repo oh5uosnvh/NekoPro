@@ -47,21 +47,24 @@ data class ProxyGroup(
     }
 
     /** 返回拨号时使用的解析器列表（每行一个端点）；手填优先，自动采纳仅对订阅组有效。 */
-    fun effectiveNodeDnsList(): List<String> = (manualNodeDns() ?: if (dohEnabled) {
-        dohOverride ?: subscription?.takeIf { type == GroupType.SUBSCRIPTION }?.effectiveNodeDns()
-    } else null)
-        ?.lineSequence()
-        ?.map { it.trim() }
-        ?.filter { it.isNotEmpty() }
-        ?.toList()
-        .orEmpty()
+    fun effectiveNodeDnsList(): List<String> = effectiveNodeDnsList { emptyList() }
+
+    internal fun effectiveNodeDnsList(importedPolicy: () -> List<String>): List<String> {
+        if (type == GroupType.BASIC && dohEnabled && dohOverride == null && manualNodeDns() == null) {
+            return importedPolicy()
+        }
+        val configured = manualNodeDns() ?: if (dohEnabled) {
+            dohOverride ?: subscription?.takeIf { type == GroupType.SUBSCRIPTION }?.effectiveNodeDns()
+        } else null
+        return configured?.lineSequence()?.map(String::trim)?.filter(String::isNotEmpty)?.toList().orEmpty()
+    }
 
     /** 兼容旧调用方的单值形式（主端点）。 */
     fun effectiveNodeDns(): String? = effectiveNodeDnsList().firstOrNull()
 
-    /** 订阅刷新是否必须携带可用的节点 DNS。手填已经满足要求时，不强制来源额外下发。 */
+    /** Fail closed after an actual adoption, not merely because a new group permits adoption. */
     fun requiresNodeDnsAdoption(): Boolean = type == GroupType.SUBSCRIPTION && dohEnabled && dohOverride == null &&
-        subscription?.autoAdoptNodeDns == true && manualNodeDns() == null
+        subscription?.autoAdoptNodeDns == true && !subscription?.adoptedNodeDns.isNullOrBlank() && manualNodeDns() == null
 
     override fun initializeDefaultValues() {
         subscription?.applyDefaultValues()

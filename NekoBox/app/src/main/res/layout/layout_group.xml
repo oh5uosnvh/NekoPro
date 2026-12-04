@@ -15,19 +15,36 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content" />
 
-        <com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
-            android:id="@+id/group_list"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clipToPadding="false"
-            android:paddingStart="8dp"
-            android:paddingTop="8dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="@dimen/route_group_list_bottom_padding"
-            android:scrollbarSize="0dp"
-            app:fastScrollAutoHide="true"
-            app:fastScrollThumbColor="?colorPrimary"
-            app:fastScrollThumbInactiveColor="?colorPrimary" />
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
+                android:id="@+id/group_list"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingStart="8dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="@dimen/route_group_list_bottom_padding"
+                android:scrollbarSize="0dp"
+                app:fastScrollAutoHide="true"
+                app:fastScrollThumbColor="?colorPrimary"
+                app:fastScrollThumbInactiveColor="?colorPrimary" />
+
+            <TextView
+                android:id="@+id/group_search_empty"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|center_horizontal"
+                android:layout_margin="24dp"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:textColor="@color/surge_text_primary"
+                android:visibility="gone" />
+        </FrameLayout>
 
     </LinearLayout>
 

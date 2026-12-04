@@ -34,6 +34,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.doOnLayout
+import androidx.core.view.doOnPreDraw
 import io.nekohasekai.sagernet.R
 import kotlin.math.max
 import kotlin.math.min
@@ -95,6 +96,13 @@ internal class FlMenuPopup(
         layoutDirection = anchor.layoutDirection
         keyHandler = ::dispatchPageKey
     }
+    // The physical window never moves during a submenu slide. Only its child frame
+    // changes; WindowManager cannot start a separate move animation on older APIs.
+    private val host = FrameLayout(anchor.context).apply { clipChildren = false }
+    internal val visibleMenu: View get() = surface
+    private val paged = (0 until menu.size()).any { menu.getItem(it).hasSubMenu() }
+    private var opening = true
+    private var afterOpen: (() -> Unit)? = null
     private val pager = FrameLayout(anchor.context)
     private var current: Page? = null
     private val pageStack = ArrayDeque<Page>()
@@ -128,21 +136,22 @@ internal class FlMenuPopup(
     private data class PageTransition(val from: Page, val next: Page, val destination: Rect)
 
     init {
-        contentView = surface
+        contentView = if (paged) host else surface
         isFocusable = true
         isOutsideTouchable = true
         inputMethodMode = INPUT_METHOD_NOT_NEEDED
         setTouchInterceptor { _, event ->
-            // During a slide the physical window covers both endpoint rectangles.
-            // Its temporary transparent margins must still act like outside space.
-            if (event.actionMasked == MotionEvent.ACTION_DOWN && transitioning &&
-                !surface.contains(event.x.toInt(), event.y.toInt())) {
+            // The stationary host is larger than the painted menu. Its transparent
+            // margins are outside space both at rest and during a slide.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && paged &&
+                !surface.contains(event.x.toInt() - surface.left, event.y.toInt() - surface.top)) {
                 dismiss()
                 true
             } else false
         }
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        elevation = dp(8).toFloat()
+        elevation = if (paged) 0f else dp(8).toFloat()
+        if (paged) surface.elevation = dp(8).toFloat()
         animationStyle = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             enterTransition = null
@@ -215,20 +224,39 @@ internal class FlMenuPopup(
             y = max(location[1] - dp(2) - height, screen.top + dp(8))
             aboveAnchor = true
         }
-        this.width = width
-        this.height = height
+        val window = if (paged) screen else Rect(x, y, x + width, y + height)
+        this.width = window.width()
+        this.height = window.height()
+        if (paged) host.addView(surface, frameParams(Rect(x - window.left, y - window.top,
+            x - window.left + width, y - window.top + height)))
         val root = anchor.rootView
         val origin = windowOrigin(root)
         anchor.addOnAttachStateChangeListener(anchorAttach)
         try {
-            showAtLocation(root, Gravity.TOP or Gravity.LEFT, x - origin[0], y - origin[1])
+            showAtLocation(root, Gravity.TOP or Gravity.LEFT, window.left - origin[0], window.top - origin[1])
         } catch (e: RuntimeException) {
             anchor.removeOnAttachStateChangeListener(anchorAttach)
             throw e
         }
         surface.isFocusableInTouchMode = true
         surface.requestFocus()
-        PopupEntrance.animate(surface, aboveAnchor, anchor)
+        if (paged) host.doOnPreDraw {
+            // Correct any platform fitting against the actual decor origin before first paint.
+            val fitted = IntArray(2).also(host::getLocationOnScreen)
+            val dx = window.left - fitted[0]
+            val dy = window.top - fitted[1]
+            if (dx != 0 || dy != 0) {
+                surface.offsetLeftAndRight(dx)
+                surface.offsetTopAndBottom(dy)
+                surface.layoutParams = frameParams(Rect(surface.left, surface.top, surface.right, surface.bottom))
+            }
+        }
+        PopupEntrance.animate(surface, aboveAnchor, anchor) {
+            opening = false
+            val action = afterOpen
+            afterOpen = null
+            if (!exiting) action?.invoke()
+        }
     }
 
     private fun visibleFrame() = Rect().also {
@@ -297,17 +325,17 @@ internal class FlMenuPopup(
             .coerceAtMost(available.coerceAtLeast(1))
     }
 
-    private fun moveWindow(bounds: Rect) {
-        val origin = windowOrigin(anchor.rootView)
-        update(bounds.left - origin[0], bounds.top - origin[1], bounds.width(), bounds.height())
+    private fun frameParams(rect: Rect) = FrameLayout.LayoutParams(rect.width(), rect.height(),
+        Gravity.TOP or Gravity.LEFT).apply { leftMargin = rect.left; topMargin = rect.top }
+
+    private fun moveSurface(bounds: Rect) {
+        val location = IntArray(2).also(host::getLocationOnScreen)
+        surface.layoutParams = frameParams(Rect(bounds).apply { offset(-location[0], -location[1]) })
     }
 
     private fun popupBounds(): Rect {
-        // The transparent background and surface fill the popup decor. Read
-        // the fitted frame there so the entrance transform cannot affect it.
-        val decor = surface.rootView
-        val location = IntArray(2).also(decor::getLocationOnScreen)
-        return Rect(location[0], location[1], location[0] + decor.width, location[1] + decor.height)
+        val location = IntArray(2).also(surface::getLocationOnScreen)
+        return Rect(location[0], location[1], location[0] + surface.width, location[1] + surface.height)
     }
 
     /** One menu level as a scrollable page of rows. */
@@ -467,6 +495,10 @@ internal class FlMenuPopup(
 
     private fun pushPage(item: MenuItem) {
         if (transitioning || exiting) return
+        if (opening) {
+            if (afterOpen == null) afterOpen = { pushPage(item) }
+            return
+        }
         val sub = item.subMenu ?: return
         pageStack.addLast(current ?: return)
         switchPages(buildPage(sub, item.title), forward = true)
@@ -530,10 +562,10 @@ internal class FlMenuPopup(
             if (forward) next.view.translationX = direction * envelope.width() * (1f - f)
             else from.view.translationX = direction * envelope.width() * f
         }
-        // Relayout the window only at setup/settle. Start after both frozen pages
+        // Relayout the inner surface only at setup/settle. Start after both frozen pages
         // have been laid out in the envelope. The animator only changes draw properties.
         drawFrame(0f, start.left, start.top)
-        moveWindow(envelope)
+        moveSurface(envelope)
         surface.doOnLayout {
             if (pageTransition !== motion) return@doOnLayout
             val fitted = popupBounds()
@@ -557,7 +589,7 @@ internal class FlMenuPopup(
     private fun settlePage(motion: PageTransition) {
         pager.removeView(motion.from.view)
         motion.next.view.translationX = 0f
-        moveWindow(motion.destination)
+        moveSurface(motion.destination)
         surface.doOnLayout {
             if (pageTransition !== motion) return@doOnLayout
             surface.reset()
@@ -651,7 +683,7 @@ private class PageSurface(context: Context, color: Int) : FrameLayout(context) {
         clipToOutline = true
     }
 
-    fun contains(x: Int, y: Int) = !hasFrame || fill.bounds.contains(x, y)
+    fun contains(x: Int, y: Int) = if (hasFrame) fill.bounds.contains(x, y) else x in 0 until width && y in 0 until height
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         keyHandler?.invoke(event) == true || super.dispatchKeyEvent(event)

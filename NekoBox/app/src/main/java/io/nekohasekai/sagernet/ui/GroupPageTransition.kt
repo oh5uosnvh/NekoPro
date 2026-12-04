@@ -44,18 +44,34 @@ internal class GroupPageTransition(
     internal val isActive get() = clicking
     private val content get() = pager.getChildAt(0)
 
-    fun request(groupId: Long) {
-        if (closed || ignoreAutomaticCallbacks() || groupId !in ids()) return
-        desired = groupId
-        if (clicking) {
-            if (groupId == targetId) desired = null
-            else if (outgoing != null && motion == null) showIncoming(groupId)
-            else if (useLivePager && motion == null) {
+    // Multiple taps delivered before the next display frame have no visible intermediate
+    // state. Resolve just the last ID before taking a snapshot or attaching a cold page.
+    private var requestPosted = false
+    private val dispatchRequest = Runnable {
+        requestPosted = false
+        val id = desired
+        if (closed || ignoreAutomaticCallbacks() || id == null || id !in ids()) {
+            desired = null
+        } else if (!clicking) {
+            if (pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) beginClick()
+        } else if (id == targetId) desired = null
+        else if (motion == null) {
+            if (outgoing != null) showIncoming(id)
+            else if (useLivePager) {
                 clearMotion()
                 targetId = null
                 beginClick()
             }
-        } else if (pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) beginClick()
+        }
+    }
+
+    fun request(groupId: Long) {
+        if (closed || ignoreAutomaticCallbacks()) return
+        desired = groupId
+        if (!requestPosted) {
+            requestPosted = true
+            pager.postOnAnimation(dispatchRequest)
+        }
     }
 
     private fun beginClick() {
@@ -101,6 +117,12 @@ internal class GroupPageTransition(
     private fun waitForIncoming(groupId: Long, target: Int) {
         waiting = null
         if (closed || targetId != groupId) return
+        // The ready callback may precede a newer tap's dispatch in this frame.
+        // Don't start an obsolete slide (and block retargeting for its duration).
+        if (requestPosted && desired != null && desired != groupId) {
+            waiting = Runnable { waitForIncoming(groupId, target) }.also { pager.postOnAnimation(it) }
+            return
+        }
         if (!isPageReady(groupId) || tabs.isLayoutRequested || (!useLivePager && pager.currentItem != target)) {
             if (SystemClock.uptimeMillis() >= loadDeadline) {
                 // A genuinely stuck load must not snap to a blank target. The old
@@ -115,7 +137,8 @@ internal class GroupPageTransition(
             finish(target)
             return
         }
-        releaseColdTail(groupId)
+        // clearMotion releases the tail after the slide (also on cancel/timeout).
+        // Publishing more adapter batches here competes with every animation frame.
         if (useLivePager && (pager.width <= 0 || !pager.beginFakeDrag())) {
             pager.setCurrentItem(target, false)
             finish(target)
@@ -126,6 +149,7 @@ internal class GroupPageTransition(
         val height = pager.height
         val direction = direction(target)
         val startScroll = tabs.scrollX
+        val endScroll = tabs.selectionScrollX(target)
         var lastDrag = 0f
         tabs.beginPageSelection(origin, target)
         motion = ValueAnimator.ofFloat(0f, 1f).also { animator ->
@@ -150,7 +174,7 @@ internal class GroupPageTransition(
                     content.translationX = (drift + direction * width).toFloat()
                     pager.invalidate()
                 }
-                tabs.scrollTo((startScroll + (tabs.selectionScrollX(target) - startScroll) * progress).roundToInt(), 0)
+                tabs.scrollTo((startScroll + (endScroll - startScroll) * progress).roundToInt(), 0)
                 tabs.renderPageSelection(progress)
             }
             animator.addListener(object : AnimatorListenerAdapter() {
@@ -253,6 +277,8 @@ internal class GroupPageTransition(
 
     fun close() {
         closed = true
+        pager.removeCallbacks(dispatchRequest)
+        requestPosted = false
         desired = null
         clearMotion()
         targetId = null

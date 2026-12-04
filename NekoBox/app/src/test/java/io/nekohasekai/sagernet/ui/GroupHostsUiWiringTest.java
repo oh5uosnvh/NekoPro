@@ -29,7 +29,10 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("hasMatchingCachedYaml(group)"));
         assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
         assertTrue(helper.contains("candidates.chunked(2)"));
-        assertTrue(helper.contains("val dialog = MaterialAlertDialogBuilder(activity)"));
+        assertTrue(helper.contains("val picker = BottomChoiceSheet("));
+        assertTrue(helper.contains("val picker = candidateSheet(activity, R.string.group_dns_candidates_title"));
+        assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_manager_hosts_candidates"));
+        assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
         assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
@@ -43,6 +46,10 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("dialog.setDetails(root)"));
         assertTrue(helper.contains("dialog.setDismissEnabled(!busy)"));
         assertTrue(helper.contains("detect.setOnClickListener { detectCandidates() }"));
+        assertTrue(helper.contains("tabs.measure(free, free)"));
+        assertTrue(helper.contains("addView(hosts, LinearLayout.LayoutParams(-2, actionHeight))"));
+        assertTrue(helper.contains("R.string.group_dns_manager_detect, capsule = true"));
+        assertTrue(helper.contains("R.string.subscription_config_card_btn, capsule = true"));
         assertTrue(helper.contains("val save = dialog.save"));
         assertTrue(helper.contains("draft.hasChanges"));
         assertTrue(source("src/main/res/values/group_dns_manager.xml").contains(">DoH and Hosts</string>"));
@@ -69,7 +76,12 @@ public class GroupHostsUiWiringTest {
         assertTrue(screen.contains("BuiltInTemplates.save(app, kind, text)"));
         assertTrue(screen.contains("refreshTemplateOrdering()"));
         assertTrue(screen.contains("return LargeEditorSheet("));
+        assertTrue(screen.contains("android.R.attr.textAppearanceListItem"));
+        assertTrue(screen.contains("FlMenu.showCompact(gear, actions)"));
+        assertTrue(screen.contains("R.string.built_in_templates_reset -> resetDraft()"));
+        assertTrue(screen.contains("R.string.built_in_templates_upload -> chooseDocument()"));
         assertFalse(screen.contains("input.hint"));
+        assertTrue(shell.contains("R.style.TextAppearance_NekoPro_ToolbarTitle"));
         assertTrue(shell.contains("R.color.vpn_bar_panel"));
         assertTrue(shell.contains("R.color.large_editor_action_text"));
     }
@@ -90,6 +102,8 @@ public class GroupHostsUiWiringTest {
         assertTrue(source("src/main/res/layout/layout_profile.xml").contains("app:strokeWidth=\"0dp\""));
         String configuration = source("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt");
         assertTrue(configuration.contains("card.strokeWidth = if (selected) selectedStrokeWidth else 0"));
+        assertTrue(configuration.contains("PrivateDnsDialogHelper.showTargetChoices(hostActivity, R.string.doh_manager_pick_target, labels)"));
+        assertTrue(configuration.contains("targets.getOrNull(which) ?: return@showTargetChoices"));
         assertFalse(configuration.contains("profileName.setTextColor(if (selected)"));
     }
     @Test public void applicationSourceDoesNotReintroduceCaptureRestrictions() throws Exception {

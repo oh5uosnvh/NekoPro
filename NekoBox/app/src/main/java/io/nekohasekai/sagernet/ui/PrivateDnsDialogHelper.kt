@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -19,16 +20,12 @@ import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
-import androidx.core.widget.NestedScrollView
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.bottomsheet.BottomSheetBehavior
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
@@ -42,7 +39,6 @@ import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -77,50 +73,18 @@ object PrivateDnsDialogHelper {
 
     private fun showGroupChoices(activity: AppCompatActivity, owner: LifecycleOwner, onChosen: (ProxyGroup) -> Unit) {
         val rows = candidateRows(activity)
-        val picker = BottomSheetDialog(activity).withDialogBackdrop()
-        val height = activity.window.decorView.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
-        val sheetHeight = (height * 0.84f).toInt()
-        val inset = activity.editorDp(DIALOG_PADDING_DP)
+        val picker = BottomChoiceSheet(
+            activity, R.string.group_dns_manager_title, rows,
+            subtitle = activity.getText(R.string.group_dns_manager_pick),
+            anchor = activity.dnsSheetAnchor(),
+            heightFraction = 0.84f,
+        )
         val status = AppCompatTextView(activity).apply {
             setText(R.string.group_dns_manager_searching_groups)
             setPadding(0, activity.editorDp(8), 0, activity.editorDp(8))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         rows.addView(status)
-        picker.setContentView(LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = FrameLayout.LayoutParams(-1, sheetHeight)
-            addView(AppCompatTextView(activity).apply {
-                setText(R.string.group_dns_manager_title)
-                setTextColor(activity.editorColor(R.color.surge_text_primary))
-                setTypeface(typeface, Typeface.BOLD)
-                textSize = 20f
-                setPaddingRelative(inset, activity.editorDp(16), inset, activity.editorDp(6))
-                ViewCompat.setAccessibilityHeading(this, true)
-            }, LinearLayout.LayoutParams(-1, -2))
-            addView(AppCompatTextView(activity).apply {
-                setText(R.string.group_dns_manager_pick)
-                setPaddingRelative(inset, 0, inset, activity.editorDp(8))
-            }, LinearLayout.LayoutParams(-1, -2))
-            addView(NestedScrollView(activity).apply {
-                id = R.id.large_editor_candidate_list
-                addView(rows, FrameLayout.LayoutParams(-1, -2))
-            }, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(MaterialButton(activity, null, R.attr.borderlessButtonStyle).apply {
-                setText(android.R.string.cancel)
-                isAllCaps = false
-                setOnClickListener { picker.dismiss() }
-            }, LinearLayout.LayoutParams(-2, -2).apply {
-                gravity = Gravity.END
-                marginEnd = inset
-            })
-        })
-        picker.behavior.apply {
-            maxHeight = sheetHeight
-            skipCollapsed = true
-            isDraggable = false
-            state = BottomSheetBehavior.STATE_EXPANDED
-        }
         val observer = object : DefaultLifecycleObserver {
             override fun onDestroy(owner: LifecycleOwner) { picker.dismiss() }
         }
@@ -173,6 +137,32 @@ object PrivateDnsDialogHelper {
             owner.lifecycle.removeObserver(observer)
         }
     }
+
+    /** Node-menu group choices already resolved by the caller; no discovery or filtering here. */
+    internal fun showTargetChoices(
+        activity: AppCompatActivity,
+        title: Int,
+        labels: Array<out CharSequence>,
+        onChosen: (Int) -> Unit,
+    ) {
+        val rows = candidateRows(activity)
+        val picker = BottomChoiceSheet(activity, title, rows, anchor = activity.dnsSheetAnchor())
+        labels.forEachIndexed { index, label ->
+            rows.addView(themePill(activity, label, filled = false).apply {
+                wrapCandidate()
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                minimumHeight = activity.editorDp(48)
+                setOnClickListener {
+                    picker.dismiss()
+                    onChosen(index)
+                }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        picker.show()
+    }
+
+    private fun AppCompatActivity.dnsSheetAnchor(): View? =
+        if (this is MainActivity) activePageAppBar() else findViewById(R.id.appbar)
 
     /** Inspect the editor's draft when supplied, without saving the source. */
     fun showManagerForGroup(
@@ -261,9 +251,9 @@ object PrivateDnsDialogHelper {
     private fun themePill(context: Context, label: CharSequence, filled: Boolean = true) = AppCompatButton(context).apply {
         text = label
         isAllCaps = false
-        minimumWidth = 0
-        minWidth = 0
-        setPaddingRelative(context.editorDp(10), 0, context.editorDp(10), 0)
+        val touchWidth = context.editorDp(if (filled) 60 else 48)
+        minimumWidth = touchWidth
+        minWidth = touchWidth
         setSingleLine(true)
         ellipsize = TextUtils.TruncateAt.END
         textSize = 14f
@@ -275,39 +265,27 @@ object PrivateDnsDialogHelper {
         ))
         val radius = context.editorDp(30).toFloat()
         supportBackgroundTintList = null
-        background = RippleDrawable(
+        val ripple = RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 30)),
             if (filled) editorShape(themePillColor(context), radius) else null,
             editorShape(Color.WHITE, radius),
         )
+        // Give actions a visible capsule without shrinking their 48dp touch target.
+        val inset = context.editorDp(6)
+        background = if (filled) InsetDrawable(ripple, 0, inset, 0, inset) else ripple
+        val pad = context.editorDp(if (filled) 14 else 10)
+        setPaddingRelative(pad, 0, pad, 0)
     }
 
-    private class CandidateModal(
+    private fun candidateSheet(
         activity: AppCompatActivity,
         title: Int,
         rows: LinearLayout,
         onConfirm: () -> Unit,
-    ) {
-        private val windowHeight = activity.window.decorView.height.takeIf { it > 0 }
-            ?: activity.resources.displayMetrics.heightPixels
-        val dialog = MaterialAlertDialogBuilder(activity)
-            .setTitle(title)
-            .setView(object : NestedScrollView(activity) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                    val cap = (windowHeight * 0.44f).toInt()
-                    val offered = MeasureSpec.getSize(heightMeasureSpec)
-                    val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) cap else minOf(cap, offered)
-                    super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
-                }
-            }.apply {
-                id = R.id.large_editor_candidate_list
-                isVerticalScrollBarEnabled = true
-                addView(rows, FrameLayout.LayoutParams(-1, -2))
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.group_dns_candidates_use) { _, _ -> onConfirm() }
-            .create().withDialogBackdrop()
-    }
+    ) = BottomChoiceSheet(
+        activity, title, rows, anchor = activity.dnsSheetAnchor(),
+        confirmLabel = R.string.group_dns_candidates_use, onConfirm = onConfirm,
+    )
 
     private fun TextView.wrapCandidate() {
         setSingleLine(false)
@@ -331,7 +309,7 @@ object PrivateDnsDialogHelper {
         manager: Boolean = false,
         suggestDefaults: Boolean = false,
         onSelected: (String) -> Unit,
-    ): androidx.appcompat.app.AlertDialog {
+    ): BottomChoiceSheet {
         val context = activity
         val pad = dp2px(DIALOG_PADDING_DP)
         val container = candidateRows(context)
@@ -356,7 +334,7 @@ object PrivateDnsDialogHelper {
         val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
-        val picker = CandidateModal(activity, R.string.group_dns_candidates_title, container) {
+        val picker = candidateSheet(activity, R.string.group_dns_candidates_title, container) {
             if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
         }
 
@@ -371,8 +349,7 @@ object PrivateDnsDialogHelper {
                     context.getString(R.string.group_dns_candidates_order, orderIndex, endpoint)
                 }
             }
-            picker.dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.isEnabled =
-                selection.canConfirm(allowEmpty = manager)
+            picker.confirmButton?.isEnabled = selection.canConfirm(allowEmpty = manager)
         }
 
         var previousCategory: ClashDnsCandidates.Category? = null
@@ -411,10 +388,8 @@ object PrivateDnsDialogHelper {
             }
         }
 
-        return picker.dialog.apply {
-            show()
-            refreshOrderLabels()
-        }
+        refreshOrderLabels()
+        return picker.apply { show() }
     }
 
 
@@ -482,10 +457,10 @@ object PrivateDnsDialogHelper {
         })
         val tabs = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(doh, LinearLayout.LayoutParams(0, actionHeight, 1f))
-            addView(hosts, LinearLayout.LayoutParams(0, actionHeight, 1f))
+            addView(doh, LinearLayout.LayoutParams(-2, actionHeight))
+            addView(hosts, LinearLayout.LayoutParams(-2, actionHeight))
         }
-        tabStrip.addView(tabs, FrameLayout.LayoutParams(-1, -1))
+        tabStrip.addView(tabs, FrameLayout.LayoutParams(-2, -1))
         val detect = textAction(R.string.group_dns_manager_detect, capsule = true).apply {
             contentDescription = activity.getText(R.string.group_dns_manager_detect)
         }
@@ -493,14 +468,30 @@ object PrivateDnsDialogHelper {
             visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
             contentDescription = activity.getText(R.string.subscription_config_view_edit)
         }
-        root.addView(LinearLayout(activity).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(tabStrip, LinearLayout.LayoutParams(dp2px(128), actionHeight))
-            addView(View(activity), LinearLayout.LayoutParams(0, 0, 1f))
+        val actionButtons = LinearLayout(activity).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             for (action in listOf(detect, config)) {
                 addView(action, LinearLayout.LayoutParams(-2, actionHeight).apply { marginStart = dp2px(6) })
             }
-        })
+        }
+        root.addView(object : LinearLayout(activity) {
+            init {
+                addView(tabStrip, LayoutParams(-2, actionHeight).apply { gravity = Gravity.START })
+                addView(actionButtons, LayoutParams(-1, -2))
+            }
+
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // On a narrow card or with larger fonts, put the actions below the tabs.
+                val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                tabs.measure(free, free)
+                val tabWidth = tabs.measuredWidth + tabStrip.paddingLeft + tabStrip.paddingRight
+                actionButtons.measure(free, free)
+                orientation = if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                    tabWidth + actionButtons.measuredWidth > MeasureSpec.getSize(widthMeasureSpec)
+                ) VERTICAL else HORIZONTAL
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
 
         val manualDnsNotice = group.manualNodeDns()?.let {
             TextView(activity).apply {
@@ -520,7 +511,7 @@ object PrivateDnsDialogHelper {
         val dialog = LargeEditorSheet(
             activity,
             R.string.group_dns_manager_title,
-            if (activity is MainActivity) activity.activePageAppBar() else activity.findViewById(R.id.appbar),
+            activity.dnsSheetAnchor(),
         )
         val input = dialog.input.apply {
             typeface = Typeface.MONOSPACE
@@ -787,8 +778,8 @@ object PrivateDnsDialogHelper {
                 setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(name) else chosen.remove(name) }
             }, LinearLayout.LayoutParams(-1, -2))
         }
-        CandidateModal(activity, R.string.group_dns_manager_hosts_candidates, container) {
+        candidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container) {
             onSelected(chosen.toSet())
-        }.dialog.show()
+        }.show()
     }
 }

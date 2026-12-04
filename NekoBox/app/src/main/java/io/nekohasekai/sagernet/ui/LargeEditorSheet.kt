@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -28,6 +27,7 @@ import androidx.appcompat.app.AppCompatDialog
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.appcompat.widget.ButtonBarLayout
 import androidx.appcompat.widget.TooltipCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -38,34 +38,172 @@ import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
-import androidx.core.widget.doAfterTextChanged
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import kotlin.math.roundToInt
 
-internal class LargeEditorSheet(
+/** Shared modal chrome for large editors and scrollable bottom choices. */
+internal open class RoundedBottomSheet(
     activity: AppCompatActivity,
     @StringRes title: Int,
-    private val anchor: View?,
-    @DrawableRes secondaryIcon: Int? = null,
-    @StringRes secondaryLabel: Int = 0,
+    private val anchor: View? = null,
+    private val heightFraction: Float = 1f,
 ) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
-    private val surface = activity.editorColor(R.color.pre26_card_surface)
-    private val ink = activity.editorColor(R.color.surge_text_primary)
-    private val inset = activity.editorDp(16)
-    private val buttonSize = activity.editorDp(48)
-    private val radius = activity.resources.getDimension(R.dimen.ui_unified_card_radius)
-    private val panel = LinearLayout(activity).apply {
+    private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
+    private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
+    private val backdrop = FrameLayout(activity)
+    private val screenPosition = IntArray(2)
+    private var allowDismiss = true
+    protected val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        background = editorShape(surface, radius)
+        background = editorShape(
+            activity.editorColor(R.color.pre26_card_surface),
+            resources.getDimension(R.dimen.ui_unified_card_radius),
+        )
         clipToOutline = true
         isFocusableInTouchMode = true
         // Keep touches in the sheet, including its padding, out of the backdrop.
         isClickable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val backdrop = FrameLayout(activity)
+
+    init {
+        supportRequestWindowFeature(Window.FEATURE_NO_TITLE)
+        setTitle(title)
+        window?.let { window ->
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            @Suppress("DEPRECATION") // API 21–29 infer the IME inset from adjustResize.
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                val hostBars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                isAppearanceLightStatusBars = hostBars.isAppearanceLightStatusBars
+                isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
+            }
+        }
+        backdrop.setPadding(sideMargin, 0, sideMargin, bottomMargin)
+        backdrop.addView(panel, FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM))
+        backdrop.setOnClickListener { if (allowDismiss) cancel() }
+        backdrop.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        ViewCompat.setOnApplyWindowInsetsListener(backdrop) { _, insets ->
+            applyInsets(insets)
+            insets
+        }
+        backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyInsets(ViewCompat.getRootWindowInsets(backdrop) ?: return@addOnLayoutChangeListener)
+        }
+        setContentView(backdrop)
+        panel.requestFocus()
+        withDialogBackdrop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        window?.setLayout(-1, -1)
+        ViewCompat.requestApplyInsets(backdrop)
+    }
+
+    protected fun allowClosing(enabled: Boolean) {
+        allowDismiss = enabled
+        setCancelable(enabled)
+    }
+
+    private fun applyInsets(insets: WindowInsetsCompat) {
+        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val titleBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
+            backdrop.getLocationOnScreen(screenPosition)
+            val windowTop = screenPosition[1]
+            it.getLocationOnScreen(screenPosition)
+            screenPosition[1] + it.height - windowTop
+        } ?: (bars.top + context.editorDp(56))
+        val bottom = maxOf(ime.bottom, bars.bottom) + bottomMargin
+        val safeTop = bars.top + bottomMargin
+        var top = maxOf(titleBottom + bottomMargin, safeTop)
+        if (backdrop.height > 0) {
+            val available = (backdrop.height - bottom - safeTop).coerceAtLeast(0)
+            val minimum = minOf(context.editorDp(168), available)
+            val preferred = (available * heightFraction).roundToInt()
+            top = maxOf(top, safeTop + available - preferred)
+                .coerceAtMost(safeTop + available - minimum)
+        }
+        backdrop.updatePadding(
+            left = bars.left + sideMargin, top = top, right = bars.right + sideMargin, bottom = bottom,
+        )
+    }
+}
+
+/** Buttons keep the native dialog IDs used by accessibility and the upgrade smoke test. */
+internal class BottomChoiceSheet(
+    activity: AppCompatActivity,
+    @StringRes title: Int,
+    rows: View,
+    subtitle: CharSequence? = null,
+    anchor: View? = null,
+    heightFraction: Float = 0.62f,
+    @StringRes confirmLabel: Int = 0,
+    onConfirm: () -> Unit = {},
+) : RoundedBottomSheet(activity, title, anchor, heightFraction) {
+    private val inset = activity.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
+    val confirmButton = confirmLabel.takeIf { it != 0 }?.let {
+        action(android.R.id.button1, it, R.attr.buttonBarPositiveButtonStyle) {
+            onConfirm()
+            dismiss()
+        }
+    }
+
+    init {
+        panel.addView(activity.editorTitle(title).apply {
+            gravity = Gravity.START
+            setPaddingRelative(inset, activity.editorDp(16), inset, activity.editorDp(6))
+        }, LinearLayout.LayoutParams(-1, -2))
+        if (subtitle != null) panel.addView(AppCompatTextView(activity).apply {
+            text = subtitle
+            setTextColor(activity.editorColor(R.color.surge_text_secondary))
+            setPaddingRelative(inset, 0, inset, activity.editorDp(8))
+        }, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(NestedScrollView(activity).apply {
+            id = R.id.large_editor_candidate_list
+            isVerticalScrollBarEnabled = true
+            addView(rows, FrameLayout.LayoutParams(-1, -2))
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        panel.addView(ButtonBarLayout(activity, null).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            val vertical = activity.editorDp(4)
+            setPaddingRelative(inset, vertical, inset, vertical)
+            addView(action(android.R.id.button2, android.R.string.cancel, R.attr.buttonBarNegativeButtonStyle) { dismiss() })
+            confirmButton?.let(::addView)
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun action(id: Int, @StringRes label: Int, style: Int, click: () -> Unit) =
+        MaterialButton(context, null, style).apply {
+            this.id = id
+            setText(label)
+            isAllCaps = false
+            minimumHeight = context.editorDp(48)
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            setOnClickListener { if (isEnabled) click() }
+        }
+}
+
+internal class LargeEditorSheet(
+    activity: AppCompatActivity,
+    @StringRes title: Int,
+    anchor: View?,
+    @DrawableRes secondaryIcon: Int? = null,
+    @StringRes secondaryLabel: Int = 0,
+) : RoundedBottomSheet(activity, title, anchor) {
+    private val ink = activity.editorColor(R.color.surge_text_primary)
+    private val inset = activity.editorDp(16)
+    private val buttonSize = activity.editorDp(48)
     val close = activity.editorIcon(R.drawable.ic_topbar_close, R.string.large_editor_close)
     val trash = activity.editorIcon(R.drawable.ic_action_delete, R.string.large_editor_clear_draft,
         tint = activity.editorColor(R.color.large_editor_trash))
@@ -93,31 +231,11 @@ internal class LargeEditorSheet(
             })
         }
         supportBackgroundTintList = null
-        // The progress rail is always on the physical right, including in RTL.
-        setPadding(activity.editorDp(10), activity.editorDp(12), progressGutter, activity.editorDp(12))
+        // Keep only enough space for the thumb; the rest of the field is available for text.
+        setPadding(activity.editorDp(10), activity.editorDp(12), thumbInset, activity.editorDp(12))
     }
-    private var allowDismiss = true
 
     init {
-        supportRequestWindowFeature(Window.FEATURE_NO_TITLE)
-        window?.let { window ->
-            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                window.isNavigationBarContrastEnforced = false
-            }
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            @Suppress("DEPRECATION") // API 21–29 infer the IME inset from adjustResize.
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                val hostBars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                isAppearanceLightStatusBars = hostBars.isAppearanceLightStatusBars
-                isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
-            }
-        }
-        backdrop.addView(panel, FrameLayout.LayoutParams(-1, -1))
-        backdrop.setOnClickListener { if (allowDismiss) cancel() }
-        backdrop.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         panel.addView(View(activity).apply {
             background = editorShape(activity.editorColor(R.color.surge_text_secondary), activity.editorDp(2).toFloat())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -127,49 +245,32 @@ internal class LargeEditorSheet(
             bottomMargin = activity.editorDp(2)
         })
         panel.addView(FrameLayout(activity).apply {
-            val sidePadding = activity.editorDp(8)
+            val sidePadding = activity.editorDp(4)
+            minimumHeight = buttonSize
             setPaddingRelative(sidePadding, 0, sidePadding, 0)
-            val titleInset = 2 * buttonSize + activity.editorDp(4)
-            addView(activity.editorTitle(title), FrameLayout.LayoutParams(-1, -1, Gravity.CENTER).apply {
-                marginStart = titleInset
-                marginEnd = titleInset
+            addView(activity.editorTitle(title), FrameLayout.LayoutParams(-1, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+                val gap = activity.editorDp(2)
+                marginStart = 2 * buttonSize + gap
+                marginEnd = (if (secondary == null) buttonSize else 2 * buttonSize) + gap
             })
             addView(LinearLayout(activity).apply {
                 addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
                 addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, FrameLayout.LayoutParams(-2, -1, Gravity.START))
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
             addView(LinearLayout(activity).apply {
                 secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
                 addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, FrameLayout.LayoutParams(-2, -1, Gravity.END))
-        }, LinearLayout.LayoutParams(-1, buttonSize))
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+        }, LinearLayout.LayoutParams(-1, -2))
         panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             val textInset = activity.editorDp(8)
             setMargins(textInset, activity.editorDp(10), textInset, activity.editorDp(8))
         })
-
-        ViewCompat.setOnApplyWindowInsetsListener(backdrop) { _, bars ->
-            applyInsets(bars)
-            bars
-        }
-        backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            applyInsets(ViewCompat.getRootWindowInsets(backdrop) ?: return@addOnLayoutChangeListener)
-        }
         close.setOnClickListener { cancel() }
-        setContentView(backdrop)
-        panel.requestFocus()
-        withDialogBackdrop()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        window?.setLayout(-1, -1)
-        ViewCompat.requestApplyInsets(backdrop)
     }
 
     fun setDismissEnabled(enabled: Boolean) {
-        allowDismiss = enabled
-        setCancelable(enabled)
+        allowClosing(enabled)
         close.isEnabled = enabled
     }
 
@@ -198,7 +299,7 @@ internal class LargeEditorSheet(
         })
         // Global layout also covers detail rows changing height when tabs switch.
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
-            val available = panel.height - panel.paddingBottom - buttonSize
+            val available = panel.height - buttonSize
             val preferred = details.height.takeIf { it > 0 } ?: return@addOnGlobalLayoutListener
             val height = minOf(preferred, (available / 2).coerceAtLeast(0))
             if (scroll.layoutParams.height != height) {
@@ -206,32 +307,10 @@ internal class LargeEditorSheet(
             }
         }
     }
-
-    private val screenPosition = IntArray(2)
-
-    private fun applyInsets(insets: WindowInsetsCompat) {
-        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-        val fallback = bars.top + context.editorDp(56)
-        val titleBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
-            backdrop.getLocationOnScreen(screenPosition)
-            val windowTop = screenPosition[1]
-            it.getLocationOnScreen(screenPosition)
-            screenPosition[1] + it.height - windowTop
-        } ?: fallback
-        val bottom = maxOf(ime.bottom, bars.bottom)
-        val nominalTop = maxOf(titleBottom, bars.top) + context.editorDp(8)
-        // In a short window, give the editor room when the IME takes most of the viewport.
-        val top = if (backdrop.height == 0) nominalTop else
-            nominalTop.coerceAtMost((backdrop.height - bottom - context.editorDp(160)).coerceAtLeast(bars.top))
-        backdrop.updatePadding(left = bars.left, top = top, right = bars.right)
-        panel.updatePadding(bottom = bottom)
-    }
 }
 
 /** Keep Android in charge of all text gestures. Only the thumb claims its own touch stream. */
 internal class SheetEditText(context: Context) : AppCompatEditText(context) {
-    private var logicalLines: EditorLogicalLines? = null
     private val viewport get() = (height - compoundPaddingTop - compoundPaddingBottom).coerceAtLeast(0)
     private val maxScroll get() = ((layout?.height ?: 0) - viewport).coerceAtLeast(0)
     private val thumb = EditorScrollThumb(
@@ -241,19 +320,15 @@ internal class SheetEditText(context: Context) : AppCompatEditText(context) {
         maxScroll = { maxScroll },
         scrollOffset = { scrollY },
         scrollTo = { scrollTo(0, it) },
-        lineLabel = ::lineLabel,
+        edgeInsetDp = 4, // Keep clear of the rounded outline, including the focused stroke.
     )
     val accent get() = thumb.accent
-    val progressGutter get() = thumb.gutter
+    val thumbInset get() = thumb.contentInset
     private val scroller = OverScroller(context)
     private val touchConfig = ViewConfiguration.get(context)
     private var velocity: VelocityTracker? = null
     private var nativeScroll = false
     private var flingActive = false
-
-    init {
-        doAfterTextChanged { logicalLines = null }
-    }
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
@@ -263,15 +338,6 @@ internal class SheetEditText(context: Context) : AppCompatEditText(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         thumb.draw(canvas, scrollX, scrollY)
-    }
-
-    private fun lineLabel(fraction: Float): String {
-        val textLayout = layout ?: return ""
-        val lines = logicalLines ?: EditorLogicalLines(text ?: "").also { logicalLines = it }
-        // Map the whole thumb travel onto the full document, including the last logical line.
-        val documentY = (fraction * textLayout.height).roundToInt()
-        val offset = textLayout.getLineStart(textLayout.getLineForVertical(documentY))
-        return "${lines.lineAt(offset)}/${lines.count}"
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -371,14 +437,10 @@ internal fun Context.editorCapsule() = editorShape(editorColor(R.color.vpn_bar_p
 
 internal fun Context.editorTitle(@StringRes title: Int) = AppCompatTextView(this).apply {
     setText(title)
-    setTextColor(context.editorColor(R.color.surge_text_primary))
-    setTypeface(typeface, Typeface.BOLD)
+    TextViewCompat.setTextAppearance(this, R.style.TextAppearance_NekoPro_ToolbarTitle)
     maxLines = 2
     ellipsize = TextUtils.TruncateAt.END
     gravity = Gravity.CENTER
-    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-        this, 12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP,
-    )
     ViewCompat.setAccessibilityHeading(this, true)
 }
 

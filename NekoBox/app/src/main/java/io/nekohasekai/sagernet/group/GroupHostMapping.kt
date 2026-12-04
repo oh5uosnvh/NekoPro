@@ -1,47 +1,53 @@
 package io.nekohasekai.sagernet.group
 
+import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.fmt.AbstractBean
-import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 
 object GroupHostMapping {
-    data class Target(val address: String, val multiple: Boolean)
-
-    fun target(original: String, hosts: Map<String, List<String>>): Target {
-        if (GroupHosts.isIp(original)) return Target(original, false)
-        var name = original
+    private fun targets(original: String, hosts: Map<String, List<String>>): List<String> {
+        if (hosts.isEmpty() || GroupHosts.isIp(original)) return emptyList()
+        var name = runCatching { GroupHosts.domain(original) }.getOrNull() ?: return emptyList()
+        val start = name
         val seen = hashSetOf<String>()
-        repeat(16) {
-            if (GroupHosts.isIp(name) || !seen.add(name)) return Target(name, false)
-            val key = GroupHosts.bestMatch(hosts, name) ?: return Target(name, false)
+        while (seen.add(name)) {
+            val key = GroupHosts.bestMatch(hosts, name) ?: return listOf(name).filter { it != start }
+            if (seen.size > 16) return emptyList()
             val values = hosts.getValue(key)
-            if (values.size > 1) return Target(name, true) // keep the complete RRset in DNS
+            if (values.all(GroupHosts::isIp)) return values
             name = values.single()
         }
-        return Target(name, false)
+        return emptyList()
     }
 
-    fun forBuild(source: AbstractBean, hosts: Map<String, List<String>>, apply: Boolean): AbstractBean {
-        if (!apply || hosts.isEmpty() || source is ConfigBean) return source
-        if (source.serverAddress == source.mappedTargetAddress && source.mappedOriginalAddress != null) return source
-        val original = source.serverAddress.orEmpty()
-        val target = target(original, hosts)
-        if (target.multiple || target.address == original) return source
-        return source.clone().apply {
-            fun pin(fieldName: String) {
-                val field = runCatching { javaClass.getField(fieldName) }.getOrNull() ?: return
-                if ((field.get(this) as? String).isNullOrBlank()) field.set(this, original)
-            }
-            pin("sni")
-            if (this is StandardV2RayBean && type in setOf("ws", "http", "httpupgrade", "xhttp", "splithttp")) pin("host")
-            if (javaClass.simpleName == "TrojanGoBean") pin("host")
-            serverAddress = target.address
+    /** One target for the card's ⇆ display and raw sockets outside the core resolver. */
+    internal fun dialAddress(original: String, hosts: Map<String, List<String>>): String? =
+        targets(original, hosts).let { values ->
+            values.firstOrNull { GroupHosts.isIp(it) && ':' !in it } ?: values.firstOrNull()
         }
-    }
 
     fun originalAddress(bean: AbstractBean): String? =
         bean.mappedOriginalAddress?.takeIf { bean.serverAddress == bean.mappedTargetAddress } ?: bean.serverAddress
+
+    /** Raw single outbounds own their server; a WireGuard endpoint may have several peers. */
+    internal fun entryAddresses(bean: AbstractBean): List<String> = if (bean !is ConfigBean) {
+        listOfNotNull(originalAddress(bean)?.trim()?.takeIf(String::isNotEmpty))
+    } else if (bean.type != 1) {
+        emptyList()
+    } else runCatching {
+        val config = JsonParser.parseString(bean.config.orEmpty()).asJsonObject
+        buildList {
+            fun addAddress(value: com.google.gson.JsonElement?) {
+                (value as? com.google.gson.JsonPrimitive)?.takeIf { it.isString }?.asString
+                    ?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            }
+            addAddress(config["server"])
+            (config["peers"] as? com.google.gson.JsonArray)?.forEach { peer ->
+                addAddress((peer as? com.google.gson.JsonObject)?.get("address"))
+            }
+        }.distinct()
+    }.getOrDefault(emptyList())
 
     /** Restore only addresses and identity fields we set, leaving subsequent edits intact. */
     fun rewrite(bean: AbstractBean, hosts: Map<String, List<String>>, enabled: Boolean): Boolean {
@@ -61,35 +67,19 @@ object GroupHostMapping {
         }
         val original = bean.serverAddress?.takeIf { it.isNotBlank() } ?: return changed
         if (!enabled || !bean.canMapping() || GroupHosts.isIp(original)) return changed
-        val mapped = target(original, hosts)
-        val address = if (mapped.multiple) {
-            val values = hosts[GroupHosts.bestMatch(hosts, mapped.address)].orEmpty()
-            values.firstOrNull { GroupHosts.isIp(it) && ':' !in it } ?: values.firstOrNull()
-        } else mapped.address
-        if (address.isNullOrBlank() || address == original) return changed
-
-        val inserted = mutableListOf<String>()
-        fun pin(name: String) {
-            val field = runCatching { bean.javaClass.getField(name) }.getOrNull() ?: return
-            if ((field.get(bean) as? String).isNullOrBlank()) {
-                field.set(bean, original)
-                inserted.add(name)
-            }
-        }
-        pin("sni")
-        if ((bean is StandardV2RayBean && bean.type in setOf("ws", "http", "httpupgrade", "xhttp", "splithttp")) ||
-            bean.javaClass.simpleName == "TrojanGoBean"
-        ) pin("host")
+        val address = dialAddress(original, hosts) ?: return changed
         bean.mappedOriginalAddress = original
         bean.mappedTargetAddress = address
-        bean.mappedIdentityFields = inserted.joinToString(",")
         bean.serverAddress = address
         return true
     }
 
-    fun forPublicExport(bean: AbstractBean): AbstractBean =
+    /** Keep logical identity in protocol options; the group resolver supplies the socket target. */
+    internal fun forBuild(bean: AbstractBean): AbstractBean =
         if (bean.mappedOriginalAddress == null) bean
         else bean.clone().also { rewrite(it, emptyMap(), false) }
+
+    fun forPublicExport(bean: AbstractBean): AbstractBean = forBuild(bean)
 
     /** null inherits the local subscription snapshot; explicit empty means delete all mappings. */
     fun effective(group: ProxyGroup, subscriptionSnapshot: () -> String): Map<String, List<String>> =

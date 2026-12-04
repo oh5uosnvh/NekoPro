@@ -163,6 +163,16 @@ internal object ClashDnsCandidates {
         )
     }
 
+    /** Only the accepted nodes of this exact response decide whether it is preferable to
+     * a nodes-only fallback. Never mix one UA's metadata with another UA's nodes. */
+    class SnapshotPolicy(val auto: List<String>, val preferred: Boolean)
+
+    fun snapshotPolicy(text: String, addresses: Collection<String>): SnapshotPolicy {
+        val profile = parse(text, addresses)
+        return SnapshotPolicy(profile.auto, profile.recommended.isNotEmpty() ||
+            GroupHosts.fromImportedFile(text, addresses).isNotEmpty())
+    }
+
     private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }
         val preferH3 = dns["prefer-h3"] == true
@@ -254,6 +264,10 @@ internal object ClashDnsCandidates {
         val policies = linkedMapOf<String, Any?>()
         for ((key, value) in rawPolicy) {
             if (key !is String || !safeText(key)) return emptyList()
+            // Mihomo searches its accumulated literal-domain trie before testing the
+            // next dynamic matcher. Later rules cannot invalidate an earlier proven hit;
+            // conversely we cannot prove an unmatched node skips a geosite/rule-set.
+            if (key.startsWith("geosite:", true) || key.startsWith("rule-set:", true)) break
             for (pattern in key.split(',')) {
                 val domain = runCatching { GroupHosts.pattern(pattern) }.getOrNull() ?: return emptyList()
                 // Reject catch-alls, dynamic rule selectors and ambiguous duplicate patterns.

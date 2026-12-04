@@ -8,15 +8,11 @@ import android.app.Dialog
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import android.graphics.drawable.ColorDrawable
-import android.os.Build
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
 import io.nekohasekai.sagernet.R
 import kotlin.math.roundToInt
@@ -74,7 +70,7 @@ private tailrec fun Context.backdropActivity(): Activity? = when (this) {
     else -> null
 }
 
-/** One non-interactive scrim per activity for standalone dialogs. */
+/** One non-interactive dimming scrim per activity; never change the host content's rendering. */
 private object DialogBackdrop {
     fun acquire(anchor: View): Lease? {
         val root = anchor.context.backdropActivity()?.window?.decorView ?: anchor.rootView
@@ -95,16 +91,13 @@ private object DialogBackdrop {
 
     private class Controller(private val root: View) : View.OnAttachStateChangeListener {
         private val scrim = ColorDrawable(Color.BLACK).apply { alpha = 0 }
-        private val content = root.findViewById<View>(android.R.id.content)
         private val maxAlpha = (255 * root.resources.getInteger(R.integer.dialog_backdrop_dim_percent) / 100f)
             .roundToInt()
-        private val maxRadius = root.resources.getDimension(R.dimen.dialog_backdrop_blur)
         private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resize() }
         private var users = 0
         private var progress = 0f
         private var animator: ValueAnimator? = null
         private var disposed = false
-        private var blurApplied = false
 
         init {
             resize()
@@ -145,15 +138,6 @@ private object DialogBackdrop {
         private fun draw(fraction: Float) {
             progress = fraction
             scrim.alpha = (maxAlpha * fraction).roundToInt()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && content != null) {
-                if (fraction > 0f && content.isHardwareAccelerated) {
-                    Api31.blur(content, maxRadius * fraction)
-                    blurApplied = true
-                } else if (blurApplied) {
-                    Api31.blur(content, 0f)
-                    blurApplied = false
-                }
-            }
         }
 
         private fun cancelAnimation() {
@@ -177,12 +161,5 @@ private object DialogBackdrop {
 
         override fun onViewAttachedToWindow(view: View) = Unit
         override fun onViewDetachedFromWindow(view: View) = dispose()
-    }
-
-    @RequiresApi(Build.VERSION_CODES.S)
-    private object Api31 {
-        fun blur(view: View, radius: Float) = view.setRenderEffect(
-            if (radius > 0f) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null
-        )
     }
 }

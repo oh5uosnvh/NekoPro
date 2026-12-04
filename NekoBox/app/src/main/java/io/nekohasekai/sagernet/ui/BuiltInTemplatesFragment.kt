@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +24,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
+import androidx.core.widget.TextViewCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModel
@@ -33,6 +35,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.template.BuiltInTemplates.Kind
 import io.nekohasekai.sagernet.template.TemplateText
+import io.nekohasekai.sagernet.widget.FlMenu
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -43,7 +46,7 @@ import java.io.InputStream
 class BuiltInTemplatesFragment : ToolbarFragment() {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val context = inflater.context
-        val inset = context.editorDp(16)
+        val inset = resources.getDimensionPixelSize(R.dimen.settings_card_inset)
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(context.editorColor(R.color.pre26_card_canvas))
@@ -88,7 +91,10 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         background = editorShape(context.editorColor(R.color.pre26_card_surface),
             resources.getDimension(R.dimen.ui_unified_card_radius))
         clipToOutline = true
-        val inset = context.editorDp(16)
+        val inset = resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
+        val rowAppearance = TypedValue().apply {
+            context.theme.resolveAttribute(android.R.attr.textAppearanceListItem, this, true)
+        }.resourceId
         val rowMinimum = context.editorDp(60)
         templateOrder.forEachIndexed { index, kind ->
             if (index > 0) addView(View(context).apply {
@@ -107,8 +113,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 isFocusable = true
                 addView(AppCompatTextView(context).apply {
                     setText(kind.titleRes)
-                    setTextColor(context.editorColor(R.color.surge_text_primary))
-                    textSize = 21f
+                    if (rowAppearance != 0) TextViewCompat.setTextAppearance(this, rowAppearance)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(AppCompatImageView(context).apply {
                     setImageResource(R.drawable.ic_built_in_template_chevron)
@@ -163,18 +168,17 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 input.doAfterTextChanged { draft.text = it.toString() }
                 trash.setOnClickListener { this@EditorDialog.replaceDraft("") }
                 secondary?.setOnClickListener { gear ->
-                    PopupMenu(gear.context, gear, Gravity.END).apply {
-                        menu.add(0, R.string.built_in_templates_reset, 0, R.string.built_in_templates_reset)
-                        menu.add(0, R.string.built_in_templates_upload, 1, R.string.built_in_templates_upload)
-                        setOnMenuItemClickListener { item ->
-                            when (item.itemId) {
-                                R.string.built_in_templates_reset -> resetDraft()
-                                R.string.built_in_templates_upload -> chooseDocument()
-                                else -> return@setOnMenuItemClickListener false
-                            }
-                            true
+                    val actions = PopupMenu(gear.context, gear).menu.apply {
+                        add(0, R.string.built_in_templates_reset, 0, R.string.built_in_templates_reset)
+                        add(0, R.string.built_in_templates_upload, 1, R.string.built_in_templates_upload)
+                    }
+                    FlMenu.showCompact(gear, actions) { item ->
+                        when (item.itemId) {
+                            R.string.built_in_templates_reset -> resetDraft()
+                            R.string.built_in_templates_upload -> chooseDocument()
+                            else -> return@showCompact false
                         }
-                        show()
+                        true
                     }
                 }
                 save.setOnClickListener {

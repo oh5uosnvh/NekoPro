@@ -111,7 +111,7 @@ object PopupEntrance {
     }
 
     /** Start the shared spring entrance; the first rendered frame is transparent. */
-    fun animate(view: View, aboveAnchor: Boolean = false, anchor: View? = null) {
+    fun animate(view: View, aboveAnchor: Boolean = false, anchor: View? = null, onEnd: () -> Unit = {}) {
         cancel(view)
         view.alpha = 0f
         view.scaleX = INITIAL_SCALE
@@ -119,7 +119,7 @@ object PopupEntrance {
         view.translationX = 0f
         view.translationY = 0f
         view.isEnabled = true
-        val session = Session(view, anchor, aboveAnchor, Phase.OPEN, {})
+        val session = Session(view, anchor, aboveAnchor, Phase.OPEN, onEnd)
         sessions[view] = session
         session.install()
     }

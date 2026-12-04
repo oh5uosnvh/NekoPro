@@ -53,7 +53,7 @@ class SubscriptionBean : Serializable() {
         output.writeInt(lastUpdated ?: 0)
         output.writeString(subscriptionUserinfo)
         output.writeString(nodeDns)
-        output.writeBoolean(autoAdoptNodeDns ?: false)
+        output.writeBoolean(autoAdoptNodeDns ?: true)
         output.writeString(adoptedNodeDns)
     }
 
@@ -69,6 +69,7 @@ class SubscriptionBean : Serializable() {
 
     override fun deserializeFromBuffer(input: ByteBufferInput) {
         val version = input.readInt()
+        autoAdoptNodeDns = false // older private records did not opt in
         type = input.readInt()
         link = input.readString()
         forceResolve = input.readBoolean()
@@ -119,7 +120,7 @@ class SubscriptionBean : Serializable() {
         if (expiryDate == null) expiryDate = 0
         if (protocols == null) protocols = mutableListOf()
         if (nodeDns == null) nodeDns = ""
-        if (autoAdoptNodeDns == null) autoAdoptNodeDns = false
+        if (autoAdoptNodeDns == null) autoAdoptNodeDns = true
         if (adoptedNodeDns == null) adoptedNodeDns = ""
     }
 

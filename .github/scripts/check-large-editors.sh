@@ -76,15 +76,15 @@ wait_for_view text 'Built-in Templates' >/dev/null
 tap_view text 'Conversion Script'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
 tap_view content-desc 'Template actions'
-wait_for_view text 'Upload' >/dev/null
-tap_view text 'Reset'
+wait_for_view content-desc 'Upload' enabled >/dev/null
+tap_view content-desc 'Reset'
 wait_for_view content-desc 'Template actions' enabled >/dev/null
 wait_for_editor_default
 tap_view content-desc 'Close editor'
 tap_view text 'Conversion Script'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
 tap_view content-desc 'Template actions'
-tap_view text 'Reset'
+tap_view content-desc 'Reset'
 wait_for_editor_default
 tap_view content-desc 'Save'
 wait_for_view text 'Built-in Templates' >/dev/null
