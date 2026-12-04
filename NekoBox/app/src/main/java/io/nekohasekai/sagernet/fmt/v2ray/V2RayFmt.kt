@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.fmt.v2ray
 
-import android.text.TextUtils
 import com.google.gson.Gson
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.fmt.http.HttpBean
@@ -11,6 +10,8 @@ import moe.matsuri.nb4a.utils.NGUtil
 import moe.matsuri.nb4a.utils.listByLineOrComma
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okio.ByteString.Companion.decodeBase64
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONObject
 
 data class VmessQRCode(
@@ -336,7 +337,7 @@ private fun tryResolveVmess4Kitsunebi(server: String): VMessBean {
 // SagerNet's
 // Do not support some format and then throw exception
 fun parseV2RayN(link: String): VMessBean {
-    val result = link.substringAfter("vmess://").decodeBase64UrlSafe()
+    val result = requireNotNull(link.substringAfter("://").decodeBase64()) { "Invalid VMess Base64" }.utf8()
     if (result.contains("= vmess")) {
         return parseCsvVMess(result)
     }
@@ -344,10 +345,10 @@ fun parseV2RayN(link: String): VMessBean {
     val vmessQRCode = Gson().fromJson(result, VmessQRCode::class.java)
 
     // Although VmessQRCode fields are non null, looks like Gson may still create null fields
-    if (TextUtils.isEmpty(vmessQRCode.add)
-        || TextUtils.isEmpty(vmessQRCode.port)
-        || TextUtils.isEmpty(vmessQRCode.id)
-        || TextUtils.isEmpty(vmessQRCode.net)
+    if (vmessQRCode.add.isNullOrEmpty()
+        || vmessQRCode.port.isNullOrEmpty()
+        || vmessQRCode.id.isNullOrEmpty()
+        || vmessQRCode.net.isNullOrEmpty()
     ) {
         throw Exception("invalid VmessQRCode")
     }
@@ -452,7 +453,7 @@ fun VMessBean.toV2rayN(): String {
         alpn = bean.alpn!!.replace("\n", ",")
         fp = bean.utlsFingerprint!!
     }.let {
-        NGUtil.encode(Gson().toJson(it))
+        Gson().toJson(it).encodeUtf8().base64()
     }
 }
 

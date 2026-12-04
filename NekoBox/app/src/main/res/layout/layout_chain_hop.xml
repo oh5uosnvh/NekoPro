@@ -16,8 +16,7 @@
             app:cardBackgroundColor="@color/pre26_card_surface"
             app:cardCornerRadius="@dimen/profile_card_corner_radius"
             app:cardElevation="0dp"
-            app:strokeColor="@color/pre26_card_outline"
-            app:strokeWidth="1dp">
+            app:strokeWidth="0dp">
 
             <FrameLayout
                 android:layout_width="match_parent"
