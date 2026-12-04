@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="subscription_refresh_download_failed">订阅下载失败！请检查链接和网络，原节点和 DNS 已保留。</string>
+    <string name="subscription_refresh_proxy_download_failed">通过代理下载订阅失败。请检查当前代理能否访问订阅地址。未尝试直连，原节点和 DNS 已保留。</string>
+    <string name="subscription_refresh_parse_failed">订阅解析失败！请检查返回的配置格式，原节点和 DNS 已保留。</string>
     <string name="group_dns_candidates_title">订阅 DNS 候选</string>
     <string name="group_dns_candidates_summary">从原订阅读取候选，并选择仅供本组使用的解析器</string>
     <string name="group_dns_candidates_loading">正在从订阅读取 DNS 设置…</string>

@@ -28,10 +28,9 @@ internal class GroupDnsCandidateSelection(
     suggestDefaults: Boolean = false,
 ) {
     private val selectable = profile.rows.mapNotNull { it.selectable }.toSet()
-    private val recommended = profile.recommended.filter { it in selectable }
-    private val defaults = if (suggestDefaults && initialEndpoints.isBlank()) recommendedDohDraft(profile) else initialEndpoints
-    private val selected = defaults.lineSequence().map(String::trim)
-        .filter { it in selectable }.toCollection(linkedSetOf())
+    private val smart = profile.smart.filter { it in selectable }
+    private val selected = if (suggestDefaults && initialEndpoints.isBlank()) smart.toCollection(linkedSetOf())
+    else initialEndpoints.lineSequence().map(String::trim).filter { it in selectable }.toCollection(linkedSetOf())
     private val allowDeselectAll = selected.isNotEmpty()
 
     val chosen: Set<String> get() = selected
@@ -43,9 +42,9 @@ internal class GroupDnsCandidateSelection(
 
     fun clear() = selected.clear()
 
-    fun selectRecommended() {
+    fun selectSmart() {
         selected.clear()
-        selected.addAll(recommended)
+        selected.addAll(smart)
     }
 
     fun canConfirm(allowEmpty: Boolean): Boolean =

@@ -28,7 +28,8 @@ abstract class GroupUpdater {
         proxyGroup: ProxyGroup,
         subscription: SubscriptionBean,
         userInterface: GroupManager.Interface?,
-        byUser: Boolean
+        byUser: Boolean,
+        forceProxy: Boolean,
     )
 
     data class Progress(
@@ -198,13 +199,16 @@ abstract class GroupUpdater {
                         return@coroutineScope false
                     }
 
-                    if (byUser && (subscription.link?.startsWith("http://", ignoreCase = true) == true || subscription.updateWhenConnectedOnly == true) && !connected) {
+                    if (byUser && !connected && needsDisconnectedWarning(subscription.link, subscription.updateWhenConnectedOnly == true)) {
                         if (userInterface == null || !userInterface.confirm(app.getString(R.string.update_subscription_warning))) {
                             return@coroutineScope false
                         }
                     }
 
-                    RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser)
+                    // Never turn an initially connected refresh into a direct request if the
+                    // VPN stops while the updater checks the local snapshot or tries other UAs.
+                    val forceProxy = connected || DataStore.serviceState.connected
+                    RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser, forceProxy)
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -220,6 +224,9 @@ abstract class GroupUpdater {
             }
         }
 
+
+        internal fun needsDisconnectedWarning(link: String?, connectedOnly: Boolean): Boolean =
+            connectedOnly || link?.trim()?.startsWith("http://", ignoreCase = true) == true
 
         private suspend fun finishUpdate(groupId: Long) {
             progress.remove(groupId)

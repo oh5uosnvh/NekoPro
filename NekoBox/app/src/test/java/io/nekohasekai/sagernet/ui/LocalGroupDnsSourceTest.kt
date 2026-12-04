@@ -66,4 +66,41 @@ class LocalGroupDnsSourceTest {
         assertTrue(source.doh(listOf("node.example")).rows.isEmpty())
         assertFalse(source.hasMatchingSettings(listOf("node.example"), listOf("node.example")))
     }
+
+    @Test fun cachedSubscriptionCanHaveCandidatesWithoutARecognizedFullClashDocument() {
+        val names = listOf("node.example")
+        val endpoint = "https://doh.pub/dns-query"
+        val clashFragment = """
+            dns:
+              enable: true
+              nameserver-policy: {node.example: '$endpoint'}
+            hosts: {node.example: 192.0.2.1, unrelated.example: 192.0.2.2}
+        """.trimIndent()
+        val singBox = """{"outbounds":[],"dns":{"servers":[{"address":"$endpoint"}]}}"""
+        val surge = "[General]\ndoh-server = $endpoint\n[Proxy]\nNode = socks5, node.example, 1080"
+        for (body in listOf(clashFragment, singBox, surge)) {
+            assertNull(LocalGroupDnsSource.parse(body))
+            assertFalse(GroupDnsSourceCandidates.inspect(body, false, names, names).hasOptions(false))
+            val detected = GroupDnsSourceCandidates.inspect(body, true, names, names)
+            assertTrue(detected.hasOptions(false))
+            assertTrue(GroupDnsTargetPolicy.hasSubscriptionCandidates(detected.doh, hasNodeContext = true))
+            assertFalse(GroupDnsTargetPolicy.hasSubscriptionCandidates(detected.doh, hasNodeContext = false))
+            assertTrue(detected.doh!!.auto.isEmpty())
+        }
+        val result = GroupDnsSourceCandidates.inspect(clashFragment, true, names, names)
+        assertEquals(listOf(endpoint), result.doh!!.smart)
+        assertEquals(mapOf("node.example" to listOf("192.0.2.1")), result.hosts)
+        val privateFragment = GroupDnsSourceCandidates.inspect(
+            clashFragment.replace(endpoint, "https://private.example/dns-query"), true, names, names,
+        ).doh!!
+        assertTrue(privateFragment.auto.isEmpty())
+        assertTrue(privateFragment.recommended.isEmpty())
+        assertEquals(listOf("https://private.example/dns-query"), privateFragment.smart)
+        val noNodes = GroupDnsSourceCandidates.inspect(clashFragment, true, emptyList(), emptyList())
+        assertFalse(noNodes.hasOptions(false))
+        assertFalse(noNodes.hasOptions(true))
+        val bareLink = GroupDnsSourceCandidates.inspect(endpoint, true, names, names)
+        assertFalse(bareLink.hasOptions(false))
+        assertFalse(bareLink.hasOptions(true))
+    }
 }

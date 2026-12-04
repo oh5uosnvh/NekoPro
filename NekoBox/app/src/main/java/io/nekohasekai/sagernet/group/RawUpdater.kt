@@ -399,7 +399,8 @@ object RawUpdater : GroupUpdater() {
         proxyGroup: ProxyGroup,
         subscription: SubscriptionBean,
         userInterface: GroupManager.Interface?,
-        byUser: Boolean
+        byUser: Boolean,
+        forceProxy: Boolean,
     ) {
         if (proxyGroup.id > 0L && SubscriptionConfigStore.isLocalEdit(proxyGroup.id)) {
             if (!byUser) {
@@ -412,7 +413,7 @@ object RawUpdater : GroupUpdater() {
                 return
             }
         }
-        val link = subscription.link.orEmpty()
+        val link = subscription.link.orEmpty().trim()
         // Once a scoped resolver is in use, an automatic refresh must not replace its snapshot
         // with a response that omits the policy. A new/legacy group can still accept nodes and Hosts.
         val requireAdoptedDns = !byUser && proxyGroup.requiresNodeDnsAdoption()
@@ -449,7 +450,7 @@ object RawUpdater : GroupUpdater() {
             // `NekoPro/Android/...` when no custom UA is configured. Otherwise commercial panels
             // fall back to stripped Base64 node links without `dns:` or Clash protocol metadata.
             val candidateUserAgents = buildList {
-                subscription.customUserAgent?.takeIf { it.isNotBlank() }?.let { add(it) }
+                subscription.customUserAgent?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
                 addAll(DNS_CANDIDATE_USER_AGENTS)
                 if (!requireAdoptedDns) {
                     add(USER_AGENT)
@@ -458,8 +459,7 @@ object RawUpdater : GroupUpdater() {
                 }
             }.distinct()
 
-            val forceProxy = DataStore.serviceState.connected ||
-                (!byUser && subscription.updateWhenConnectedOnly == true)
+            val failedStages = mutableSetOf<SubscriptionRefreshSelector.Stage>()
             val selected = try {
                 SubscriptionRefreshSelector.select(
                     candidateUserAgents, subscription.autoAdoptNodeDns == true, requireAdoptedDns,
@@ -475,11 +475,19 @@ object RawUpdater : GroupUpdater() {
                     },
                     parse = { parseSubscription(it).orEmpty() },
                     addresses = GroupHostMapping::entryAddresses,
-                    onFailure = { Logs.d("Subscription response could not be downloaded or parsed") },
+                    onFailure = { stage ->
+                        failedStages.add(stage)
+                        Logs.d("Subscription refresh failed at ${stage.name.lowercase()} (proxy required: $forceProxy)")
+                    },
                 )
             } catch (_: SubscriptionRefreshSelector.MissingRequiredDns) {
                 error(app.getString(R.string.group_dns_candidates_auto_missing))
-            } ?: error(app.getString(R.string.group_dns_candidates_refresh_failed))
+            } ?: error(app.getString(when {
+                SubscriptionRefreshSelector.Stage.PARSE in failedStages -> R.string.subscription_refresh_parse_failed
+                SubscriptionRefreshSelector.Stage.EMPTY in failedStages -> R.string.no_proxies_found_in_subscription
+                forceProxy -> R.string.subscription_refresh_proxy_download_failed
+                else -> R.string.subscription_refresh_download_failed
+            }))
 
             proxies = selected.nodes
             adoptedNodeDnsCandidate = selected.adoptedDns
@@ -871,7 +879,7 @@ object RawUpdater : GroupUpdater() {
 
                             "ssr", "shadowsocksr" -> proxies.add(parseClashShadowsocksR(proxy))
 
-                            "ss" -> {
+                            "ss", "viewturbo" -> {
                                 val server = proxy.optStr("server") ?: return@runCatching
                                 val port = proxy.optInt("port") ?: return@runCatching
                                 val cipher = proxy.optStr("cipher") ?: return@runCatching
@@ -903,7 +911,9 @@ object RawUpdater : GroupUpdater() {
                                 proxies.add(ShadowsocksBean().apply {
                                     serverAddress = server
                                     serverPort = port
-                                    password = proxy.optStr("password")
+                                    password = GroupYamlMarkers.viewTurbo(
+                                        proxy.optStr("password"), explicit = proxyType == "viewturbo",
+                                    )
                                     method = clashCipher(cipher)
                                     plugin = ssPlugin.joinToString(";")
                                     name = proxy.optStr("name")
@@ -911,7 +921,6 @@ object RawUpdater : GroupUpdater() {
                             }
 
                             "vmess", "vless", "trojan", "x365", "fastup" -> {
-                                val proxyType = proxy.optStr("type")?.lowercase() ?: return@runCatching
                                 val bean = when (proxyType) {
                                     "vmess" -> VMessBean()
                                     "vless", "x365" -> VMessBean().apply {
@@ -928,6 +937,15 @@ object RawUpdater : GroupUpdater() {
 
                                 bean.serverAddress = proxy.optStr("server") ?: return@runCatching
                                 bean.serverPort = proxy.optInt("port") ?: return@runCatching
+                                // Resolve the UUID marker before checking isVLESS in the scalar pass.
+                                when (bean) {
+                                    is VMessBean -> bean.uuid = GroupYamlMarkers.x365(
+                                        proxy.optStr("uuid"), explicit = proxyType == "x365",
+                                    )
+                                    is TrojanBean -> bean.password = GroupYamlMarkers.fastup(
+                                        proxy.optStr("password"), explicit = proxyType == "fastup",
+                                    )
+                                }
 
                                 // Pass 1: parse core scalar options before transport/reality sub-maps
                                 // so field ordering in YAML cannot overwrite derived settings.
@@ -935,15 +953,7 @@ object RawUpdater : GroupUpdater() {
                                     val key = rawKey?.toString() ?: continue
                                     when (key) {
                                         "name" -> bean.name = rawVal?.toString()
-                                        "password" -> if (bean is TrojanBean) {
-                                            val password = rawVal?.toString().orEmpty()
-                                            bean.password = if (proxyType == "fastup" && !password.endsWith("#fastup", true))
-                                                "$password#fastup" else password
-                                        }
                                         "mpw" -> if (bean is TrojanBean) bean.mpw = rawVal?.toString()
-
-                                        "uuid" -> if (bean is VMessBean) bean.uuid =
-                                            rawVal?.toString()
 
                                         "alterId" -> if (bean is VMessBean && !bean.isVLESS) bean.alterId =
                                             rawVal?.toString()?.toIntOrNull()
@@ -1024,10 +1034,6 @@ object RawUpdater : GroupUpdater() {
                                             }
                                         }
                                     }
-                                }
-
-                                if (proxyType == "x365" && bean.uuid?.endsWith("#x365", true) != true) {
-                                    bean.uuid = bean.uuid.orEmpty() + "#x365"
                                 }
 
                                 // Pass 2: parse transport & reality sub-maps after core scalar fields

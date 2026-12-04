@@ -7,8 +7,8 @@
     android:background="@color/surge_canvas"
     android:clipChildren="false"
     android:clipToPadding="false"
-    android:paddingStart="8dp"
+    android:paddingStart="12dp"
     android:paddingTop="@dimen/configuration_card_top_padding"
-    android:paddingEnd="8dp"
+    android:paddingEnd="12dp"
     android:scrollbars="none"
     tools:listitem="@layout/layout_profile" />

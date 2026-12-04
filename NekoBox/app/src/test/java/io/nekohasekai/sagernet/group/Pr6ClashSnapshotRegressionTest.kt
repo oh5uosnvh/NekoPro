@@ -1,5 +1,8 @@
 package io.nekohasekai.sagernet.group
 
+import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
+import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -43,6 +46,36 @@ class Pr6ClashSnapshotRegressionTest {
     @Test
     fun completeSnapshotIsAccepted() = runBlocking<Unit> {
         assertEquals(listOf("kept"), RawUpdater.parseSubscription(valid)?.map { it.name })
+    }
+
+    @Test
+    fun largeMixedClashResponseRetainsNodesDnsAndHosts() = runBlocking<Unit> {
+        val resolver = "https://resolver.example/dns-query"
+        // Generated locally: same approximate size and protocol counts as a large profile,
+        // but independent public example domains, test-only credentials and synthetic filler.
+        val yaml = buildString {
+            appendLine("\uFEFF---")
+            appendLine("proxies:")
+            repeat(34) { index ->
+                appendLine("  - {name: ss-$index, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm, password: fixture-only}")
+            }
+            repeat(12) { index ->
+                val uuid = UUID(0L, index.toLong() + 1L)
+                appendLine("  - {name: vmess-$index, type: vmess, server: vmess.example, port: 443, uuid: '$uuid', alterId: 0, cipher: auto, tls: true, network: ws, ws-opts: {path: /fixture}}")
+            }
+            appendLine("hosts: {ss.example: 192.0.2.8, vmess.example: 192.0.2.9}")
+            appendLine("dns: {enable: true, proxy-server-nameserver: ['$resolver']}")
+            appendLine("proxy-groups: [{name: fixture, type: select, proxies: [ss-0, vmess-0]}]")
+            appendLine("rules:")
+            repeat(12000) { appendLine("  - DOMAIN,synthetic-rule-$it.example,fixture") }
+        }
+        val accepted = requireNotNull(RawUpdater.parseSubscription(yaml))
+        assertEquals(46, accepted.size)
+        assertEquals((0 until 34).map { "ss-$it" }, accepted.filterIsInstance<ShadowsocksBean>().map { it.name })
+        assertEquals((0 until 12).map { "vmess-$it" }, accepted.filterIsInstance<VMessBean>().map { it.name })
+        assertEquals(listOf(resolver), RawUpdater.extractClashProxyServerNameservers(yaml, accepted))
+        assertEquals(mapOf("ss.example" to listOf("192.0.2.8"), "vmess.example" to listOf("192.0.2.9")),
+            GroupHosts.fromImportedFile(yaml, accepted.flatMap(GroupHostMapping::entryAddresses)))
     }
 
     @Test

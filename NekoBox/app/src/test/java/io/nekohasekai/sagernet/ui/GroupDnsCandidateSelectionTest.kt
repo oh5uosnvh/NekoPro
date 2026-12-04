@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Category
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Profile
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Row
@@ -104,5 +105,41 @@ class GroupDnsCandidateSelectionTest {
         assertTrue(io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(conflicting).recommended.isEmpty())
         val mixed = text.replace(policy, "https://doh.pub/dns-query")
         assertTrue(io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(mixed).recommended.isEmpty())
+    }
+
+    @Test fun smartSelectsOrderedMatchingPolicyWithoutAdoptingOrSelectingGlobalDns() {
+        val public = "https://doh.pub/dns-query"
+        val text = """
+            proxies: [{server: edge.nodes.example}, {server: unmatched.example}]
+            dns:
+              enable: true
+              proxy-server-nameserver: [system]
+              nameserver: [$regular]
+              default-nameserver: [1.1.1.1]
+              nameserver-policy:
+                '+.nodes.example': [$policy, $public, $policy]
+                unrelated.example: $longPolicy
+        """.trimIndent()
+        val parsed = ClashDnsCandidates.parse(text)
+        assertEquals("", detectedDohDraft(parsed))
+        assertEquals("", recommendedDohDraft(parsed))
+        assertEquals(listOf(policy, public), GroupDnsCandidateSelection(parsed, "", true).chosen.toList())
+        val selection = GroupDnsCandidateSelection(parsed, regular, true)
+        assertEquals(listOf(regular), selection.chosen.toList())
+        selection.selectSmart()
+        assertEquals(listOf(policy, public), selection.chosen.toList())
+        selection.clear()
+        assertTrue(selection.chosen.isEmpty())
+
+        val conflict = text.replace("unrelated.example: $longPolicy", "unmatched.example: $longPolicy")
+        val local = text.replace(public, "127.0.0.1")
+        val lossy = text.replace(public, "'$public#ecs=192.0.2.1/24'")
+        val disabled = text.replace("enable: true", "enable: false")
+        val dynamic = text.replace("'+.nodes.example':", "'geosite:example': $regular\n    '+.nodes.example':")
+        listOf(conflict, local, lossy, disabled, dynamic).forEach { body ->
+            val unavailable = GroupDnsCandidateSelection(ClashDnsCandidates.parse(body), regular)
+            unavailable.selectSmart()
+            assertTrue(unavailable.chosen.isEmpty())
+        }
     }
 }

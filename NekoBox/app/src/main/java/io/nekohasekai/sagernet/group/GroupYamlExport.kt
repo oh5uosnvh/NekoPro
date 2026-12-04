@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
 
 /** Encode the portable subset. Omit entire nodes when their connection settings cannot be retained. */
 internal object GroupYamlExport {
@@ -45,7 +46,7 @@ internal object GroupYamlExport {
                     is GroupYamlScript.LinkResult.Text -> {
                         // The native parser identifies the protocol from the returned URI.
                         val bean = try {
-                            parseLink(link.text)
+                            parseLink(GroupYamlMarkers.escapeUserInfo(link.text))
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: IllegalStateException) {
@@ -94,7 +95,7 @@ internal object GroupYamlExport {
             is ShadowsocksBean -> {
                 out["type"] = "ss"
                 out["cipher"] = bean.method?.takeIf { it.isNotBlank() } ?: return null
-                out["password"] = bean.password.orEmpty()
+                out["password"] = GroupYamlMarkers.viewTurbo(bean.password).orEmpty()
                 out["udp"] = true
                 if (bean.sUoT == true) {
                     out["udp-over-tcp"] = true
@@ -123,6 +124,7 @@ internal object GroupYamlExport {
             is HysteriaBean -> if (!out.hysteria(bean)) return null
             is AnyTLSBean -> if (!out.anyTls(bean)) return null
             is TuicBean -> if (!out.tuic(bean)) return null
+            is XhttpBean -> if (!out.standaloneXhttp(bean)) return null
             else -> return null
         }
         return out
@@ -149,7 +151,7 @@ internal object GroupYamlExport {
     }
 
     private fun MutableMap<String, Any>.standard(bean: StandardV2RayBean): Boolean {
-        if (bean.enableMux == true || bean.isX365) return false
+        if (bean.enableMux == true) return false
         val tls = bean.security == "tls"
         if (!tls && !bean.security.isNullOrEmpty() && bean.security != "none") return false
         when (bean) {
@@ -162,15 +164,21 @@ internal object GroupYamlExport {
                             !bean.realityPubKey.isNullOrBlank() || bean.enableECH == true))) return false
             }
             is TrojanBean -> {
-                if (!tls || !bean.mpw.isNullOrBlank()) return false
+                if (!tls) return false
+                val password = GroupYamlMarkers.fastup(bean.password).orEmpty()
+                if (!password.endsWith("#fastup", true) && !bean.mpw.isNullOrBlank()) return false
                 this["type"] = "trojan"
-                this["password"] = bean.password.orEmpty()
+                this["password"] = password
+                text("mpw", bean.mpw)
                 this["udp"] = true
             }
             is VMessBean -> {
-                this["uuid"] = bean.uuid?.takeIf { it.isNotBlank() } ?: return false
+                val uuid = GroupYamlMarkers.x365(bean.uuid, explicit = bean.isX365)
+                    ?.takeIf { it.isNotBlank() } ?: return false
+                val x365 = uuid.endsWith("#x365", true)
+                this["uuid"] = uuid
                 this["udp"] = true
-                if (bean.isVLESS) {
+                if (bean.isVLESS || x365) {
                     this["type"] = "vless"
                     text("flow", bean.encryption?.takeUnless { it == "auto" })
                     text("encryption", bean.vlessEncryption?.takeUnless { it == "none" })
@@ -180,7 +188,10 @@ internal object GroupYamlExport {
                     this["alterId"] = bean.alterId?.takeIf { it >= 0 } ?: return false
                 }
                 when (bean.packetEncoding ?: 0) {
-                    0 -> if (bean.isVLESS) return false // Mihomo defaults VLESS to XUDP.
+                    0 -> when {
+                        x365 -> this["packet-encoding"] = "none" // Override the native Clash import's XUDP default.
+                        bean.isVLESS -> return false
+                    }
                     1 -> this["packet-encoding"] = "packetaddr"
                     2 -> this["packet-encoding"] = "xudp"
                     else -> return false
@@ -231,14 +242,43 @@ internal object GroupYamlExport {
                 this["grpc-opts"] = mapOf("grpc-service-name" to bean.path.orEmpty())
             }
             "xhttp", "splithttp" -> {
-                if (bean !is VMessBean || !bean.isVLESS || !bean.xhttpExtra.isNullOrBlank() ||
-                    !bean.vlessEncryption.isNullOrBlank() && bean.vlessEncryption != "none") return false
+                val x365 = (this["uuid"] as? String)?.endsWith("#x365", true) == true
+                if (bean !is VMessBean || this["type"] != "vless" || (!x365 &&
+                        (!bean.xhttpExtra.isNullOrBlank() ||
+                            !bean.vlessEncryption.isNullOrBlank() && bean.vlessEncryption != "none"))) return false
                 this["network"] = "xhttp"
                 this["xhttp-opts"] = linkedMapOf<String, Any>("path" to path, "mode" to (bean.xhttpMode?.takeIf { it.isNotBlank() } ?: "auto"))
-                    .apply { text("host", bean.host) }
+                    .apply {
+                        text("host", bean.host)
+                        if (x365) text("extra", bean.xhttpExtra)
+                    }
             }
             else -> return false
         }
+        return true
+    }
+
+    private fun MutableMap<String, Any>.standaloneXhttp(bean: XhttpBean): Boolean {
+        this["type"] = "xhttp"
+        text("password", bean.password)
+        text("sess", bean.sess)
+        text("auth", bean.auth)
+        text("uuid", bean.uuid)
+        text("padding-len", bean.paddingLen)
+        // A Clash node without a gateway historically uses server/port as both endpoints.
+        // An explicit empty landing endpoint keeps a native gateway-only node gateway-only.
+        val landing = bean.landingServer.orEmpty()
+        val landingPort = bean.landingPort ?: 0
+        if (landing.isNotBlank() && landingPort.validPort() != null) {
+            this["gateway-server"] = getValue("server")
+            this["gateway-port"] = getValue("port")
+            this["server"] = landing
+            this["port"] = landingPort
+        } else {
+            this["landing-server"] = landing
+            this["landing-port"] = landingPort
+        }
+        text("outbound-extra", bean.outboundExtraJson)
         return true
     }
 

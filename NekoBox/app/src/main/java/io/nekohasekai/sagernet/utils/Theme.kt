@@ -34,6 +34,11 @@ object Theme {
 
     private fun defaultTheme() = PINK_SSR
 
+    internal fun selectedColor(context: Context, selection: Int): Int = ThemeColor.customColor(selection)
+        ?: context.resources.getIntArray(R.array.material_colors).let { presets ->
+            presets[if (selection in 1..presets.size) selection - 1 else defaultTheme() - 1]
+        }
+
     fun apply(context: Context) {
         val selection = DataStore.appTheme
         val custom = ThemeColor.customColor(selection)

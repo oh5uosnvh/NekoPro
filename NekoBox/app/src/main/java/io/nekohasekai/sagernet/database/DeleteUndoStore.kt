@@ -64,6 +64,15 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
 
     private fun placeholders(size: Int) = List(size) { "?" }.joinToString()
 
+    fun nodeGroups(ids: Collection<Long>): Map<Long, Long> = buildMap {
+        for (chunk in ids.chunked(CHUNK)) {
+            query("SELECT id, groupId FROM proxy_entities WHERE id IN (${placeholders(chunk.size)})",
+                *chunk.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getLong(1))
+            }
+        }
+    }
+
     private fun archive(table: String, batchId: Long, where: String, args: List<Long>) {
         val fields = columns(table)
         db.execSQL(

@@ -42,6 +42,36 @@ class GroupAndUndoWiringTest {
         assertTrue(snackbar.contains("DurableDeleteManager.undo(batch.id)"))
     }
 
+    @Test fun configurationStagesEveryNodeDeletionBeforeCommitAndIgnoresReplacedSnackbars() {
+        val fragment = source("ui/ConfigurationFragment")
+        val stage = fragment.substringAfter("private suspend fun stageNodeDeletion(")
+            .substringBefore("private fun refreshStagedNodeDeletion()")
+        assertTrue(stage.contains("DurableDeleteManager.previewNodeDeletion("))
+        assertTrue(stage.contains("pendingNodeDeletion.undo()"))
+        assertTrue(stage.contains("if (nodeUndo !== transientBottomBar) return"))
+        assertTrue(stage.indexOf("nodeUndo = bar") in 0 until stage.indexOf("previous?.dismiss()"))
+        assertTrue(stage.contains("if (event != DISMISS_EVENT_ACTION) commitNodeDeletion()"))
+        assertFalse(fragment.contains("ProfileManager.deleteProfilesUndoable("))
+        assertFalse(fragment.contains("ProfileManager.applyCleanup("))
+        val database = source("database/DurableDeleteManager")
+        val preview = database.substringAfter("internal suspend fun previewNodeDeletion(")
+            .substringBefore("internal suspend fun commitNodeDeletion(")
+        assertFalse(preview.contains("store.removeNodes("))
+        assertTrue(fragment.contains("ids.filterNot { it in hidden }"))
+    }
+
+    @Test fun confirmedTabClearStagesAllNodesThroughTheSameAnimatedUndo() {
+        val actions = source("ui/ConfigurationGroupActions")
+        val clear = actions.substringAfter("fun clear(group:").substringBefore("fun delete(group:")
+        assertTrue(clear.contains("setPositiveButton(R.string.yes) { _, _ -> host.stageGroupClear(group.id) }"))
+        val fragment = source("ui/ConfigurationFragment")
+        val staging = fragment.substringAfter("internal fun stageGroupClear(").substringBefore("private suspend fun stageNodeDeletion(")
+        assertTrue(staging.contains("getIdsByGroup(groupId)"))
+        assertTrue(staging.contains("stageNodeDeletion(ids, groupId)"))
+        assertTrue(fragment.contains("membership.removals.asReversed().forEach { notifyItemRangeRemoved("))
+        assertTrue(fragment.contains("membership.insertions.forEach { notifyItemRangeInserted("))
+    }
+
     @Test fun routeToolbarReusesGroupIconAndOffersFourActionsInOrder() {
         fun resource(path: String) = File(app, "src/main/res/$path.xml").readText()
         val icon = "@drawable/ic_av_playlist_add"

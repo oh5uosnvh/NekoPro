@@ -42,6 +42,8 @@ internal object ClashDnsCandidates {
         val truncated: Boolean,
         val malformed: Boolean = false,
         val recommended: List<String> = auto,
+        val smart: List<String> = recommended,
+        val enabled: Boolean = true,
     )
 
     /**
@@ -103,7 +105,7 @@ internal object ClashDnsCandidates {
      * Parses Clash/Mihomo YAML, sing-box JSON, or Surge `.conf` profile text strictly for DNS
      * candidates without performing network requests or hostname resolution.
      */
-    fun parse(text: String, nodeAddresses: Collection<String>? = null): Profile {
+    fun parse(text: String, nodeAddresses: Collection<String>? = null, allowCachedFragment: Boolean = false): Profile {
         val cleaned = text.removePrefix("\uFEFF")
         if (surgeSectionRegex.containsMatchIn(cleaned) && !cleaned.trimStart().startsWith('{')) {
             return parseSurgeConfig(cleaned)
@@ -128,7 +130,9 @@ internal object ClashDnsCandidates {
 
         val isClashProfile = root["proxies"] is List<*> || root["proxy-providers"] is Map<*, *>
         val isSingBoxProfile = root["outbounds"] is List<*> || root["endpoints"] is List<*>
-        if (!isClashProfile && !isSingBoxProfile) return absent
+        val isCachedFragment = allowCachedFragment && !nodeAddresses.isNullOrEmpty() &&
+            root.keys.all { it == "dns" || it == "hosts" }
+        if (!isClashProfile && !isSingBoxProfile && !isCachedFragment) return absent
         if (!root.containsKey("dns")) return absent
         val dns = root["dns"] as? Map<*, *> ?: return malformed
 
@@ -138,7 +142,7 @@ internal object ClashDnsCandidates {
         val addresses = nodeAddresses ?: (root["proxies"] as? List<*>).orEmpty().mapNotNull {
             (it as? Map<*, *>)?.get("server") as? String
         }
-        return parseClashDns(dns, addresses)
+        return parseClashDns(dns, addresses, fullProfile = !isCachedFragment)
     }
 
     /**
@@ -173,7 +177,7 @@ internal object ClashDnsCandidates {
             GroupHosts.fromImportedFile(text, addresses).isNotEmpty())
     }
 
-    private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile {
+    private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>, fullProfile: Boolean): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }
         val preferH3 = dns["prefer-h3"] == true
         val rows = mutableListOf<Row>()
@@ -208,17 +212,30 @@ internal object ClashDnsCandidates {
             }
         }
 
-        val automatic = if (truncated || dns["enable"] != true) emptyList() else {
-            scopedResolvers(dns, nodeAddresses, listener, preferH3)
+        val enabled = !truncated && dns["enable"] == true
+        val domains = if (enabled) nodeAddresses.asSequence().map(String::trim).filterNot(GroupHosts::isIp)
+            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.toSet() else emptySet()
+        val automatic = if (domains.isEmpty()) emptyList() else {
+            scopedResolvers(dns, domains, listener, preferH3)
         }
         val recommended = automatic.ifEmpty {
-            if (truncated || dns["enable"] != true) emptyList() else {
+            if (!enabled) emptyList() else {
                 // A shared private chain can be suggested, but cannot silently replace node DNS.
                 val key = if (dns.containsKey(Category.NODE_POLICY.key)) Category.NODE_POLICY.key else Category.POLICY.key
                 commonPrivatePolicy(dns[key], listener, preferH3)
             }
         }
-        return Profile(rows, automatic, true, truncated, recommended = recommended)
+        val smart = automatic.ifEmpty {
+            // Interactive only: suggest the common chain of policies that match known nodes,
+            // including portable public resolvers. Never flatten conflicting per-node chains.
+            val key = if (dns.containsKey(Category.NODE_POLICY.key)) Category.NODE_POLICY.key else Category.POLICY.key
+            if (domains.isEmpty()) recommended else matchingPolicyResolvers(
+                dns[key], domains, listener, preferH3, automatic = false,
+            ).ifEmpty { recommended }
+        }
+        // An excerpt can support review with known group nodes, but cannot prove the full configuration.
+        return Profile(rows, if (fullProfile) automatic else emptyList(), true, truncated,
+            recommended = if (fullProfile) recommended else emptyList(), smart = smart, enabled = dns["enable"] != false)
     }
 
     private fun commonPrivatePolicy(value: Any?, listener: String?, preferH3: Boolean): List<String> {
@@ -240,12 +257,8 @@ internal object ClashDnsCandidates {
     }
 
     private fun scopedResolvers(
-        dns: Map<*, *>, nodeAddresses: Collection<String>, listener: String?, preferH3: Boolean,
+        dns: Map<*, *>, domains: Set<String>, listener: String?, preferH3: Boolean,
     ): List<String> {
-        val domains = nodeAddresses.asSequence().map(String::trim).filterNot(GroupHosts::isIp)
-            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.toSet()
-        if (domains.isEmpty()) return emptyList()
-
         val nodeResolvers = dns[Category.NODE.key] as? List<*>
         if (dns.containsKey(Category.NODE.key) && nodeResolvers == null) return emptyList()
         if (nodeResolvers != null && nodeResolvers.any { it !is String || !safeText(it) || it.isBlank() }) {
@@ -260,14 +273,24 @@ internal object ClashDnsCandidates {
             else -> return emptyList()
         }
         if (policyKey == Category.POLICY.key && dns["respect-rules"] == true) return emptyList()
-        val rawPolicy = dns[policyKey] as? Map<*, *> ?: return emptyList()
+        return matchingPolicyResolvers(dns[policyKey], domains, listener, preferH3, automatic = true)
+    }
+
+    private fun matchingPolicyResolvers(
+        raw: Any?, domains: Set<String>, listener: String?, preferH3: Boolean, automatic: Boolean,
+    ): List<String> {
+        val rawPolicy = raw as? Map<*, *> ?: return emptyList()
         val policies = linkedMapOf<String, Any?>()
+        var stoppedAtDynamicMatcher = false
         for ((key, value) in rawPolicy) {
             if (key !is String || !safeText(key)) return emptyList()
             // Mihomo searches its accumulated literal-domain trie before testing the
             // next dynamic matcher. Later rules cannot invalidate an earlier proven hit;
             // conversely we cannot prove an unmatched node skips a geosite/rule-set.
-            if (key.startsWith("geosite:", true) || key.startsWith("rule-set:", true)) break
+            if (key.startsWith("geosite:", true) || key.startsWith("rule-set:", true)) {
+                stoppedAtDynamicMatcher = true
+                break
+            }
             for (pattern in key.split(',')) {
                 val domain = runCatching { GroupHosts.pattern(pattern) }.getOrNull() ?: return emptyList()
                 // Reject catch-alls, dynamic rule selectors and ambiguous duplicate patterns.
@@ -284,18 +307,24 @@ internal object ClashDnsCandidates {
         val checked = mutableMapOf<String, List<String>>()
         var common: List<String>? = null
         for (domain in domains) {
-            val key = GroupHosts.bestMatch(policies, domain) ?: return emptyList()
+            val key = GroupHosts.bestMatch(policies, domain)
+            if (key == null) {
+                if (automatic || stoppedAtDynamicMatcher) return emptyList()
+                continue
+            }
             val endpoints = checked.getOrPut(key) {
                 val value = policies[key]
                 val entries = value as? List<*> ?: listOf(value)
                 if (entries.isEmpty() || entries.size > MAX_ROWS) return emptyList()
                 entries.map { entry ->
                     val endpoint = inspect(entry, listener, preferH3)
-                    if (endpoint.status != Status.SELECTABLE || !endpoint.privateDoh) return emptyList()
+                    if (endpoint.status != Status.SELECTABLE || endpoint.lossy || (automatic && !endpoint.privateDoh)) {
+                        return emptyList()
+                    }
                     checkNotNull(endpoint.label)
                 }.distinct()
             }
-            // The group has one resolver chain. It cannot reproduce different per-node policies.
+            // One ordered selection cannot reproduce different per-node policies.
             if (common != null && common != endpoints) return emptyList()
             common = endpoints
         }
@@ -421,6 +450,7 @@ internal object ClashDnsCandidates {
         val status: Status,
         val label: String? = null,
         val privateDoh: Boolean = false,
+        val lossy: Boolean = false,
     )
 
     private fun safeText(s: String): Boolean = s.length <= MAX_ENDPOINT_LENGTH &&
@@ -523,7 +553,7 @@ internal object ClashDnsCandidates {
         }
         val lossyFlags = input.substringAfter('#', "").split('&').any { it.trim().startsWith("ecs", ignoreCase = true) }
         return Endpoint(Status.SELECTABLE, normalized,
-            privateDoh = options.type in setOf("https", "h3") && !public && !lossyFlags)
+            privateDoh = options.type in setOf("https", "h3") && !public && !lossyFlags, lossy = lossyFlags)
     }
 
     private fun numericAddress(host: String): InetAddress? =

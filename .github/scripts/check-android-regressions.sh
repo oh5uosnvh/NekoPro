@@ -12,6 +12,7 @@ extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupDnsManagerSheetInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.ThemePickerInstrumentedTest
 extra+=,io.nekohasekai.sagernet.widget.NodeFeedbackMotionInstrumentedTest
+extra+=,io.nekohasekai.sagernet.database.DeleteUndoInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
 
 # The next Gradle invocation replaces connected test reports, including on failure.

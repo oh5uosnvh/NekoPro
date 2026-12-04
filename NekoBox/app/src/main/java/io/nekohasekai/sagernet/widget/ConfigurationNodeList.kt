@@ -1,5 +1,8 @@
 package io.nekohasekai.sagernet.widget
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -19,26 +22,51 @@ class ConfigurationNodeList @JvmOverloads constructor(
 ) : AccentScrollRecyclerView(context, attrs, defStyleAttr) {
     private val decoratedBounds = Rect()
     private var modePreDraw: OneShotPreDrawListener? = null
+    private var modeAnimator: ValueAnimator? = null
 
-    internal fun revealLayoutChange() {
+    internal fun transitionLayout(animate: Boolean = true, change: () -> Unit) {
         finishLayoutChange()
-        if (!canAnimateContent() || childCount == 0) return
-        // The layout manager and mode-dependent bindings change in the same traversal.
-        // Set the starting alpha before that traversal draws the new cards.
-        modePreDraw = OneShotPreDrawListener.add(this) {
-            modePreDraw = null
-            if (canAnimateContent() && childCount > 0) {
-                alpha = .6f
-                animate().alpha(1f).setDuration(180L).setInterpolator(ContentMotion.easing).start()
+        if (!animate || !canAnimateContent() || childCount == 0) {
+            change()
+            return
+        }
+        stopScroll()
+        animateLayout(1f, 0f, 140L) {
+            // Keep the outgoing layout mounted until its last frame. Keep the incoming
+            // layout hidden from the moment of the swap through its first layout pass.
+            modePreDraw = OneShotPreDrawListener.add(this) {
+                modePreDraw = null
+                if (canAnimateContent() && childCount > 0) animateLayout(0f, 1f, 200L) {}
+                else ContentMotion.apply(this, 1f)
             }
+            change()
         }
     }
 
-    private fun finishLayoutChange() {
+    private fun animateLayout(from: Float, to: Float, durationMs: Long, complete: () -> Unit) {
+        val animation = ValueAnimator.ofFloat(from, to).apply {
+            duration = durationMs
+            interpolator = ContentMotion.easing
+            addUpdateListener { ContentMotion.apply(this@ConfigurationNodeList, it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (modeAnimator !== animation) return
+                    modeAnimator = null
+                    complete()
+                }
+            })
+        }
+        modeAnimator = animation
+        animation.start()
+    }
+
+    internal fun finishLayoutChange() {
         modePreDraw?.removeListener()
         modePreDraw = null
-        animate().cancel()
-        alpha = 1f
+        val previous = modeAnimator
+        modeAnimator = null
+        previous?.cancel()
+        ContentMotion.apply(this, 1f)
     }
 
     override fun onDetachedFromWindow() {
@@ -102,6 +130,7 @@ class ConfigurationNodeList @JvmOverloads constructor(
 /** RecyclerView moves the neighbours. ItemTouchHelper alone translates the lifted card. */
 internal class NodeCardAnimator : DefaultItemAnimator() {
     private val touchOwned = mutableSetOf<RecyclerView.ViewHolder>()
+    private val scales = mutableMapOf<RecyclerView.ViewHolder, ValueAnimator>()
 
     fun takeForDrag(holder: RecyclerView.ViewHolder) {
         endAnimation(holder)
@@ -119,9 +148,44 @@ internal class NodeCardAnimator : DefaultItemAnimator() {
     }
 
     override fun animateAdd(holder: RecyclerView.ViewHolder): Boolean {
-        if (holder.itemView.context.motionEnabled()) return super.animateAdd(holder)
+        if (holder.itemView.context.motionEnabled()) {
+            val queued = super.animateAdd(holder)
+            if (queued) setScale(holder, ContentMotion.MIN_SCALE)
+            return queued
+        }
         dispatchAddFinished(holder)
         return false
+    }
+
+    override fun onRemoveStarting(item: RecyclerView.ViewHolder) {
+        animateScale(item, 1f, ContentMotion.MIN_SCALE, removeDuration)
+    }
+
+    override fun onAddStarting(item: RecyclerView.ViewHolder) {
+        animateScale(item, ContentMotion.MIN_SCALE, 1f, addDuration)
+    }
+
+    override fun onRemoveFinished(item: RecyclerView.ViewHolder) = resetScale(item)
+
+    override fun onAddFinished(item: RecyclerView.ViewHolder) = resetScale(item)
+
+    private fun animateScale(item: RecyclerView.ViewHolder, from: Float, to: Float, time: Long) {
+        scales.remove(item)?.cancel()
+        scales[item] = ValueAnimator.ofFloat(from, to).apply {
+            duration = time
+            interpolator = ContentMotion.easing
+            addUpdateListener { setScale(item, it.animatedValue as Float) }
+        }.also { it.start() }
+    }
+
+    private fun setScale(item: RecyclerView.ViewHolder, scale: Float) {
+        item.itemView.scaleX = scale
+        item.itemView.scaleY = scale
+    }
+
+    private fun resetScale(item: RecyclerView.ViewHolder) {
+        scales.remove(item)?.cancel()
+        setScale(item, 1f)
     }
 
     override fun animateMove(holder: RecyclerView.ViewHolder, fromX: Int, fromY: Int,

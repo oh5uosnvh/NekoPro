@@ -59,10 +59,11 @@ internal class ContentSwap(private val host: ViewGroup) : View.OnAttachStateChan
             BitmapDrawable(host.resources, bitmap)
         } else null
         update()
-        if (!eligible || to.visibility != View.VISIBLE) return
+        val enter = eligible && to.visibility == View.VISIBLE
+        if (!enter && outgoing == null) return
 
         val exit = if (outgoing != null) ContentMotion.EXIT_MS else 0L
-        val fullDuration = exit + ContentMotion.ENTER_MS
+        val fullDuration = exit + if (enter) ContentMotion.ENTER_MS else 0L
         val halfWidth = from.width / 2f
         val halfHeight = from.height / 2f
         val centerX = from.left + halfWidth
@@ -72,8 +73,10 @@ internal class ContentSwap(private val host: ViewGroup) : View.OnAttachStateChan
             host.overlay.add(outgoing)
             ghost = outgoing
         }
-        entering = to
-        ContentMotion.apply(to, 0f)
+        if (enter) {
+            entering = to
+            ContentMotion.apply(to, 0f)
+        }
         val motion = ValueAnimator.ofFloat(0f, fullDuration.toFloat()).apply {
             duration = fullDuration
             interpolator = android.view.animation.LinearInterpolator()
@@ -90,7 +93,7 @@ internal class ContentSwap(private val host: ViewGroup) : View.OnAttachStateChan
                 } else {
                     clearGhost()
                     val fraction = ((elapsed - exit) / ContentMotion.ENTER_MS).coerceIn(0f, 1f)
-                    ContentMotion.apply(to, ContentMotion.easing.getInterpolation(fraction))
+                    if (enter) ContentMotion.apply(to, ContentMotion.easing.getInterpolation(fraction))
                 }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {

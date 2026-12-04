@@ -1,5 +1,6 @@
 package moe.matsuri.nb4a.proxy.config
 
+import com.google.gson.JsonParser
 import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
 import java.net.URI
 import java.net.URLDecoder
@@ -35,8 +36,13 @@ object HeysocksImport {
             auth = str("auth")
             uuid = str("uuid")
             paddingLen = str("padding-len").ifBlank { "8-64" }
-            landingServer = str("server")
-            landingPort = str("port").toIntOrNull() ?: 0
+            landingServer = str(if (proxy.containsKey("landing-server")) "landing-server" else "server")
+            landingPort = str(if (proxy.containsKey("landing-port")) "landing-port" else "port").toIntOrNull() ?: 0
+            outboundExtraJson = str("outbound-extra").also {
+                require(it.isBlank() || runCatching { JsonParser.parseString(it).isJsonObject }.getOrDefault(false)) {
+                    "Invalid XHTTP outbound-extra object"
+                }
+            }
             initializeDefaultValues()
         }
     }

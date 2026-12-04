@@ -9,6 +9,10 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.view.doOnPreDraw
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
@@ -17,6 +21,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
@@ -127,6 +133,62 @@ class EditorScrollThumbInstrumentedTest {
             } finally {
                 held.recycle()
                 idle.recycle()
+            }
+        }
+    }
+
+    @Test fun editorAndLogThumbsFadeAndReturnAfterNativeScrolling() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var input: SheetEditText
+            lateinit var log: AccentScrollView
+            val laidOut = CountDownLatch(1)
+            val faded = CountDownLatch(1)
+            fun thumbVisible(host: View): Boolean {
+                val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
+                return try {
+                    val canvas = Canvas(bitmap)
+                    canvas.translate(-host.scrollX.toFloat(), -host.scrollY.toFloat())
+                    host.draw(canvas)
+                    val x = host.width - host.context.editorDp(8)
+                    (0 until host.height).any { bitmap.getPixel(x, it) != Color.TRANSPARENT }
+                } finally { bitmap.recycle() }
+            }
+            scenario.onActivity { activity ->
+                val context = ContextThemeWrapper(activity, R.style.Theme_SagerNet)
+                val text = List(100) { "Fixture line" }.joinToString("\n")
+                input = SheetEditText(context).apply {
+                    background = null
+                    setSingleLine(false)
+                    isVerticalScrollBarEnabled = false
+                    setPadding(0, 0, thumbInset, 0)
+                    setText(text)
+                }
+                log = AccentScrollView(context).apply {
+                    setPadding(0, 0, context.editorDp(20), 0)
+                    addView(TextView(context).apply { this.text = text })
+                }
+                activity.setContentView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(input, LinearLayout.LayoutParams(-1, context.editorDp(120)))
+                    addView(log, LinearLayout.LayoutParams(-1, context.editorDp(120)))
+                })
+                log.doOnPreDraw { laidOut.countDown() }
+            }
+            assertTrue(laidOut.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                for (view in listOf(input, log)) {
+                    view.scrollTo(0, 72)
+                    assertTrue("Thumb not visible after scroll", thumbVisible(view))
+                }
+                log.postDelayed({ faded.countDown() }, 1600L)
+            }
+            assertTrue(faded.await(5, TimeUnit.SECONDS))
+            scenario.onActivity {
+                for (view in listOf(input, log)) {
+                    assertFalse("Idle thumb still visible", thumbVisible(view))
+                    view.scrollTo(0, 144)
+                    assertTrue("Thumb did not redisplay", thumbVisible(view))
+                }
             }
         }
     }

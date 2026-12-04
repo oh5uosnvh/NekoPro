@@ -14,6 +14,32 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.representer.Representer
 
+/** Candidate inspection is broader than the full YAML editor, but never scans arbitrary URLs. */
+internal class GroupDnsSourceCandidates(
+    val doh: ClashDnsCandidates.Profile? = null,
+    val hosts: Map<String, List<String>> = emptyMap(),
+) {
+    fun hasOptions(forHosts: Boolean): Boolean = if (forHosts) hosts.isNotEmpty()
+        else doh?.rows?.any { it.selectable != null } == true
+
+    companion object {
+        fun inspect(
+            text: String?, subscription: Boolean, dnsNodes: List<String>, hostsNodes: List<String>,
+            source: LocalGroupDnsSource? = LocalGroupDnsSource.parse(text),
+        ): GroupDnsSourceCandidates = when {
+            source != null -> GroupDnsSourceCandidates(
+                doh = source.doh(dnsNodes.ifEmpty { source.inlineNodes }),
+                hosts = source.hosts(hostsNodes.ifEmpty { source.inlineNodes }),
+            )
+            subscription && text != null -> GroupDnsSourceCandidates(
+                doh = ClashDnsCandidates.parse(text, dnsNodes, allowCachedFragment = true),
+                hosts = GroupHosts.fromImportedFile(text, hostsNodes),
+            )
+            else -> GroupDnsSourceCandidates()
+        }
+    }
+}
+
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
 internal class LocalGroupDnsSource private constructor(private val text: String, val inlineNodes: List<String>) {
     fun doh(nodeAddresses: Collection<String>): ClashDnsCandidates.Profile = ClashDnsCandidates.parse(text, nodeAddresses)
@@ -22,12 +48,13 @@ internal class LocalGroupDnsSource private constructor(private val text: String,
         GroupHosts.fromImportedFile(text, nodeAddresses)
 
     fun hasMatchingSettings(dnsNodes: Collection<String>, hostsNodes: Collection<String>): Boolean =
-        doh(dnsNodes).let { profile ->
-            // Discovery must include the same reviewable policy the picker preselects.
-            // It is not proof of automatic adoption. Do not match a stale unrelated cache.
-            profile.auto.isNotEmpty() || (profile.recommended.isNotEmpty() && dnsNodes.isNotEmpty() &&
-                (inlineNodes.isEmpty() || dnsNodes.any { canonical(it) in inlineKeys }))
-        } || hosts(hostsNodes).isNotEmpty()
+        hasMatchingDoh(doh(dnsNodes), dnsNodes) || hosts(hostsNodes).isNotEmpty()
+
+    fun matchesNodeContext(nodes: Collection<String>): Boolean =
+        nodes.isNotEmpty() && (inlineNodes.isEmpty() || nodes.any { canonical(it) in inlineKeys })
+
+    fun hasMatchingDoh(profile: ClashDnsCandidates.Profile, nodes: Collection<String>): Boolean =
+        profile.auto.isNotEmpty() || (profile.smart.isNotEmpty() && matchesNodeContext(nodes))
 
     private fun canonical(host: String) = host.trim().trimEnd('.').lowercase()
     private val inlineKeys by lazy { inlineNodes.mapTo(hashSetOf(), ::canonical) }

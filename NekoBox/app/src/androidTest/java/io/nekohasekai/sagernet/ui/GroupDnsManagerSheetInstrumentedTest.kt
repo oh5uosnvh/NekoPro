@@ -1,7 +1,9 @@
 package io.nekohasekai.sagernet.ui
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
 import android.view.View
 import android.widget.CheckBox
@@ -19,6 +21,78 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupDnsManagerSheetInstrumentedTest {
+    @Test fun editorInputKeepsMonochromeStrokeWhenFocused() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                for ((mode, stroke) in listOf(Configuration.UI_MODE_NIGHT_NO to Color.BLACK,
+                    Configuration.UI_MODE_NIGHT_YES to Color.WHITE)) {
+                    val config = Configuration(host.resources.configuration).apply {
+                        uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                    }
+                    val context = host.createConfigurationContext(config)
+                    val outline = context.largeEditorInputOutline()
+                    val width = host.editorDp(160)
+                    val height = host.editorDp(120)
+                    outline.setBounds(0, 0, width, height)
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    for (state in listOf(intArrayOf(), intArrayOf(android.R.attr.state_focused))) {
+                        outline.state = state
+                        bitmap.eraseColor(Color.TRANSPARENT)
+                        outline.draw(Canvas(bitmap))
+                        assertEquals(stroke, bitmap.getPixel(width / 2, 0))
+                        assertEquals(stroke, bitmap.getPixel(width / 2, height - 1))
+                        assertEquals(Color.TRANSPARENT, bitmap.getPixel(width / 2, height / 2))
+                    }
+                    bitmap.recycle()
+                }
+            }
+        }
+    }
+
+    @Test fun allFourCandidateActionsUseEqualSlotsInA320dpWindow() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val choices = BottomChoiceSheet(host, R.string.group_dns_candidates_title, LinearLayout(host),
+                    confirmLabel = R.string.save, onClear = {}, onSmart = {})
+                val scroll = requireNotNull(choices.findViewById<View>(R.id.large_editor_candidate_list))
+                val panel = scroll.parent as LinearLayout
+                val actionBar = panel.getChildAt(panel.childCount - 1) as LinearLayout
+                val buttons = listOf(android.R.id.button2, R.id.dns_candidate_clear,
+                    R.id.dns_candidate_smart, android.R.id.button1).map { requireNotNull(choices.findViewById<TextView>(it)) }
+                fun layoutAt(width: Int) {
+                    actionBar.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    actionBar.layout(0, 0, width, actionBar.measuredHeight)
+                    buttons.forEach {
+                        assertTrue(it.isClickable)
+                        assertTrue(it.width >= host.editorDp(48))
+                        assertTrue(it.height >= host.editorDp(48))
+                        val textLayout = requireNotNull(it.layout)
+                        assertEquals(it.length(), textLayout.getLineEnd(textLayout.lineCount - 1))
+                        assertTrue((0 until textLayout.lineCount).all { line -> textLayout.getEllipsisCount(line) == 0 })
+                    }
+                    for ((row, views) in buttons.groupBy { it.parent as LinearLayout }) {
+                        assertEquals(View.VISIBLE, row.visibility)
+                        assertTrue(views.maxOf { it.width } - views.minOf { it.width } <= 1)
+                        assertEquals(row.width, views.sumOf { it.width })
+                        assertEquals(0, views.minOf { it.left })
+                        assertEquals(row.width, views.maxOf { it.right })
+                    }
+                }
+                val margin = host.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
+                layoutAt(host.editorDp(320) - 2 * margin)
+                val originalSize = buttons.map { it.textSize }
+                buttons.forEach { it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, it.textSize * 2f) }
+                layoutAt(host.editorDp(320) - 2 * margin)
+                assertEquals(listOf(2, 2), buttons.groupBy { it.parent }.values.map { it.size })
+                buttons.zip(originalSize).forEach { (view, size) -> view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size) }
+                layoutAt(host.editorDp(600) - 2 * margin)
+                assertEquals(1, buttons.map { it.parent }.distinct().size)
+                choices.dismiss()
+            }
+        }
+    }
+
     @Test fun managerTitleStaysCenteredAtBothWidths() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             scenario.onActivity { host ->
@@ -94,9 +168,9 @@ class GroupDnsManagerSheetInstrumentedTest {
             lateinit var preview: TextView
             lateinit var picker: BottomChoiceSheet
             var confirmed = 0
-            val endpoint = "https://fixture.example/dns-query"
+            val endpoint = "https://doh.pub/dns-query"
             val profile = ClashDnsCandidates.parse("""
-                proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]
+                proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}, {server: unmatched.example}]
                 dns:
                   enable: true
                   nameserver: [system]
@@ -108,7 +182,9 @@ class GroupDnsManagerSheetInstrumentedTest {
                 profile.rows.map { it.status },
             )
             assertEquals(listOf(endpoint), profile.rows.mapNotNull { it.selectable })
-            assertEquals(listOf(endpoint), profile.recommended)
+            assertEquals(emptyList<String>(), profile.auto)
+            assertEquals(emptyList<String>(), profile.recommended)
+            assertEquals(listOf(endpoint), profile.smart)
 
             scenario.onActivity { host ->
                 editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true)

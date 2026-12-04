@@ -35,6 +35,52 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
     @SdkSuppress(minSdkVersion = 26)
+    @Test fun storedLatencyShrinksBeforePendingDotsEnter() = withAnimationsEnabled {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var binding: CardLatencyBinding
+            lateinit var label: TextView
+            lateinit var spinner: LatencySpinnerView
+            val laidOut = CountDownLatch(1)
+            val done = CountDownLatch(1)
+            var sawExit = false
+            var sawEnter = false
+            scenario.onActivity { activity ->
+                val slot = FrameLayout(activity)
+                label = TextView(activity).apply { text = "42 ms" }
+                slot.addView(label, FrameLayout.LayoutParams(180, 48))
+                binding = CardLatencyBinding(label)
+                spinner = slot.getChildAt(1) as LatencySpinnerView
+                activity.setContentView(slot)
+                slot.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        slot.viewTreeObserver.removeOnPreDrawListener(this)
+                        laidOut.countDown()
+                        return true
+                    }
+                })
+            }
+            assertTrue(laidOut.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                binding.showPending(Color.WHITE)
+                assertEquals("42 ms", label.text.toString())
+                assertEquals(View.VISIBLE, label.visibility)
+                assertEquals(View.INVISIBLE, spinner.visibility)
+                fun observe(frame: Long) {
+                    if (label.visibility == View.VISIBLE && label.alpha in .01f.. .99f && label.scaleX < 1f) sawExit = true
+                    if (spinner.visibility == View.VISIBLE && spinner.alpha in .01f.. .99f && spinner.scaleX < 1f) {
+                        sawEnter = sawExit && label.visibility == View.INVISIBLE
+                    }
+                    if (frame > 0 && spinner.visibility == View.VISIBLE && spinner.alpha == 1f) done.countDown()
+                    else Choreographer.getInstance().postFrameCallback(::observe)
+                }
+                Choreographer.getInstance().postFrameCallback(::observe)
+            }
+            assertTrue(done.await(4, TimeUnit.SECONDS))
+            assertTrue("Old latency must shrink before the spinner grows", sawExit && sawEnter)
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 26)
     @Test fun latencyResultsRevealAndRetractAtTheCardBaseline() = withAnimationsEnabled {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var strip: LatencyTestStrip

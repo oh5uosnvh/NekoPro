@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- The toggle always uses the original night palette. -->
-    <color name="vpn_bar_button">#A4C8FF</color>
-    <color name="vpn_bar_button_ink">#00315D</color>
     <color name="vpn_bar_panel">#FFFFFF</color>
     <color name="vpn_bar_text">#191B20</color>
     <color name="vpn_bar_muted">#62656D</color>

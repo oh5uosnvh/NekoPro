@@ -9,6 +9,12 @@ internal object ThemeColor {
 
     fun customColor(selection: Int): Int? = selection.takeIf { it ushr 24 == 0xff }
 
+    fun readPalette(saved: String?): List<Int> = saved.orEmpty().split(',').mapNotNull { value ->
+        value.toIntOrNull()?.let(::customColor)
+    }.distinct()
+
+    fun writePalette(colors: List<Int>): String = colors.mapNotNull(::customColor).distinct().joinToString(",")
+
     fun contrastingInk(background: Int): Int =
         if (luminance(background) > 0.1791287847) 0xff000000.toInt() else 0xffffffff.toInt()
 

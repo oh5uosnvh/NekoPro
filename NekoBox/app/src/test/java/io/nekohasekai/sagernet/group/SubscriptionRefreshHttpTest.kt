@@ -69,6 +69,13 @@ class SubscriptionRefreshHttpTest {
         assertEquals("file-$ua", s.response.disposition)
     }
 
+    @Test fun paddedCleartextLinksStillRequireDisconnectedConfirmation() {
+        assertTrue(GroupUpdater.needsDisconnectedWarning(" \tHTTP://example.test/sub\n", false))
+        assertTrue(GroupUpdater.needsDisconnectedWarning("https://example.test/sub", true))
+        assertFalse(GroupUpdater.needsDisconnectedWarning(" https://example.test/sub ", false))
+        assertFalse(GroupUpdater.needsDisconnectedWarning("content://example.test/sub", false))
+    }
+
     @Test fun laterFullResponseWinsWithoutSplicing() = runBlocking {
         val good = nodes("winner.example") + policy("winner.example")
         // The middle response's DNS could only match a node from the FIRST response.
@@ -102,6 +109,21 @@ class SubscriptionRefreshHttpTest {
             winner(select(http), uas[2], full, "ok.example", listOf(resolver))
             requests(http, uas.take(3))
         }
+    }
+
+    @Test fun downloadErrorsMalformedBodiesAndEmptyProfilesAreDistinguished() = runBlocking {
+        val stages = mutableListOf<SubscriptionRefreshSelector.Stage>()
+        val result = SubscriptionRefreshSelector.select<String>(
+            listOf("network", "malformed", "empty"), autoAdoptDns = false, requireAdoptedDns = false,
+            fetch = { ua ->
+                if (ua == "network") throw java.io.IOException("Network fixture error")
+                SubscriptionRefreshSelector.Response(ua, "", "", "")
+            },
+            parse = { body -> if (body == "malformed") error("Malformed fixture") else emptyList() },
+            addresses = { listOf(it) }, onFailure = { stages.add(it) },
+        )
+        assertNull(result)
+        assertEquals(SubscriptionRefreshSelector.Stage.entries, stages)
     }
 
     @Test fun cancelledAfterSecondHttpReadNeverReturnsWinnerOrFallback() = runBlocking {

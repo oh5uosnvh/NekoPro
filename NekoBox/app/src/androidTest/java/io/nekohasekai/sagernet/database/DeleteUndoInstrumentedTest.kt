@@ -126,6 +126,42 @@ class DeleteUndoInstrumentedTest {
         }
     }
 
+    @Test fun nodeStagingLeavesDbUntouchedAndCommitRechecksAllGroupsInOneTransaction() {
+        open().use { db ->
+            val first = db.groupDao().createGroup(ProxyGroup(name = "first"))
+            val second = db.groupDao().createGroup(ProxyGroup(name = "second"))
+            val a = db.proxyDao().addProxy(profile(first, 1))
+            val b = db.proxyDao().addProxy(profile(second, 1))
+            val recovered = db.proxyDao().addProxy(profile(second, 2))
+            val guarded = db.proxyDao().addProxy(profile(first, 2))
+            val pending = io.nekohasekai.sagernet.ui.PendingNodeDeletion<NodeDeletionTarget>()
+            val initial = mapOf(a to NodeDeletionTarget(first), guarded to NodeDeletionTarget(first))
+            val later = mapOf(b to NodeDeletionTarget(second), recovered to NodeDeletionTarget(second, false))
+            fun stage(targets: Map<Long, NodeDeletionTarget>) = db.undo {
+                pending.stage(DurableDeleteManager.validatedNodeDeletion(db, this, targets, emptySet()))
+            }
+            stage(initial)
+            stage(later)
+            assertEquals(initial.keys + later.keys, pending.hiddenIds)
+            assertEquals(2L, db.proxyDao().countByGroup(first))
+            assertEquals(2L, db.proxyDao().countByGroup(second))
+            assertEquals(initial + later, pending.undo())
+            assertTrue(pending.beginCommit().isEmpty())
+            assertEquals(2L, db.proxyDao().countByGroup(first))
+            assertEquals(2L, db.proxyDao().countByGroup(second))
+
+            stage(initial)
+            stage(later)
+            db.proxyDao().updateProxy(requireNotNull(db.proxyDao().getById(recovered)).copy(status = 1))
+            val commit = pending.beginCommit()
+            db.undo {
+                assertEquals(setOf(a, b), DurableDeleteManager.applyNodeDeletion(db, this, commit, setOf(guarded)).keys)
+                assertEquals(listOf(guarded), db.proxyDao().getIdsByGroup(first))
+                assertEquals(listOf(recovered), db.proxyDao().getIdsByGroup(second))
+            }
+        }
+    }
+
     @Test fun builtinRouteDoesNotRegenerateAndUndoRestoresExactOrderAndCache() {
         val route = RuleEntity(name = "cached local name", enabled = true, userOrder = 17,
             builtinKey = DefaultRouteCatalog.items.first { it.remoteUrl != null }.key,

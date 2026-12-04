@@ -49,12 +49,14 @@ const ipvFuture = /^v[0-9a-fA-F]+\.[a-zA-Z0-9._~!$&'()*+,;=:-]+$/;
 const rawX365Marker = /^(vless:\/\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})#x365@([^/?#]+)(?=[/?#]|$)/i;
 const textFields = [
   'gateway', 'cipher', 'password', 'sess', 'auth', 'padding-len', 'uuid', 'servername',
+  'landing-server', 'outbound-extra',
 ];
 const flagFields = ['udp', 'tls', 'udp-over-tcp'];
 const optionFields = ['path', 'host', 'mode'];
 const blackstoneFields = new Set([
   ...textFields, ...flagFields, ...optionFields,
   'fp', 'fake-net-tcp', 'fake-net-udp', 'udp-over-tcp-version',
+  'landing-port',
 ]);
 
 function convertLink(link) {
@@ -107,7 +109,7 @@ function hasPrivateEnvelope(query) {
     const equals = pair.indexOf('=');
     const key = equals < 0 ? pair : pair.slice(0, equals);
     try {
-      if (decodeComponent(key, true) === '_clash_opts') return true;
+      if (['_clash_opts', 'custom_outbound', 'custom_config'].includes(decodeComponent(key, true))) return true;
     } catch (_) {
       // A bad key cannot be the envelope key. Dart validates the full query.
     }
@@ -233,6 +235,12 @@ function parseBlackstone(parts, kind) {
   // data, separate from the authority; the native core resolves precedence.
   if (hey) node.gateway = `${host.includes(':') ? `[${host}]` : host}:${port}`;
   for (const key of textFields) if (query.has(key)) node[key] = query.get(key);
+  if (query.has('landing-port')) node['landing-port'] = parseInteger(query.get('landing-port'));
+  // With no separate gateway in the URI, authority is the dial endpoint, not a landing endpoint.
+  if (!query.has('gateway')) {
+    if (!query.has('landing-server')) node['landing-server'] = '';
+    if (!query.has('landing-port')) node['landing-port'] = 0;
+  }
   if (query.has('fp')) node['client-fingerprint'] = query.get('fp');
   if (query.has('fake-net-tcp') || query.has('fake-net-udp')) {
     const fake = {};
@@ -261,8 +269,11 @@ function blackstoneQuery(raw, hey) {
     const value = equals < 0 ? '' : decodeComponent(pair.slice(equals + 1), true);
     if (seen.has(key)) throw new Error('Duplicate Blackstone option');
     seen.add(key);
-    const normalized = !hey ? key : key === 'sni' ? 'servername'
-      : key === 'client-fingerprint' ? 'fp' : key.replace(/_/g, '-');
+    const normalized = key === 'token' ? 'auth'
+      : ['padding_len', 'landing_server', 'landing_port', 'outbound_extra', 'fake_net_tcp'].includes(key)
+        ? key.replace(/_/g, '-')
+        : !hey ? key : key === 'sni' ? 'servername'
+          : key === 'client-fingerprint' ? 'fp' : key.replace(/_/g, '-');
     if (!blackstoneFields.has(normalized) || (hey && normalized === 'gateway') ||
         (query.has(normalized) && query.get(normalized) !== value)) {
       throw new Error('Invalid Blackstone option');

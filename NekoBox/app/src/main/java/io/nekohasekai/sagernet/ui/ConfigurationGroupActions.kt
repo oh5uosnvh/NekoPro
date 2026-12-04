@@ -186,21 +186,19 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     fun clear(group: ProxyGroup) {
         MaterialAlertDialogBuilder(host.requireContext()).setTitle(R.string.confirm)
             .setMessage(R.string.clear_profiles_message)
-            .setPositiveButton(R.string.yes) { _, _ -> mutate(group, delete = false) }
+            .setPositiveButton(R.string.yes) { _, _ -> host.stageGroupClear(group.id) }
             .setNegativeButton(android.R.string.cancel, null).show()
     }
-    fun delete(group: ProxyGroup) = mutate(group, delete = true)
-    private fun mutate(group: ProxyGroup, delete: Boolean) {
+    fun delete(group: ProxyGroup) {
         if (!busy.add(group.id)) return
         host.viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val batch = if (delete) GroupManager.deleteGroupUndoable(group.id)
-                    else GroupManager.clearGroupUndoable(group.id)
+                val batch = GroupManager.deleteGroupUndoable(group.id)
                 if (batch == null) {
                     host.snackbar(R.string.durable_delete_unavailable).show()
                     return@launch
                 }
-                val message = if (delete) host.getString(R.string.native_group_deleted, group.displayName()) else null
+                val message = host.getString(R.string.native_group_deleted, group.displayName())
                 if (undo == null) bindUndo()
                 // DurableDeleteManager dispatches groupRestored or postReload after committing undo.
                 undo?.show(batch, message)

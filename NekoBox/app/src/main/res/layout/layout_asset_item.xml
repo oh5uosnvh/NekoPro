@@ -93,7 +93,8 @@
                 android:textAllCaps="false"
                 android:textColor="@color/surge_text_primary"
                 android:textSize="12sp"
-                app:backgroundTint="@color/card_action_bg"
+                app:backgroundTint="@android:color/transparent"
+                app:rippleColor="@android:color/transparent"
                 app:cornerRadius="10dp"
                 app:strokeWidth="0dp" />
         </LinearLayout>

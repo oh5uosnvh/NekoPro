@@ -40,7 +40,6 @@ import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.useCardSurface
@@ -277,7 +276,8 @@ internal class BottomChoiceSheet(
 /** Keep all candidate actions reachable at 320dp and with larger system text. */
 private class CandidateActionBar(context: Context, private val actions: List<MaterialButton>) : LinearLayout(context) {
     private fun actionRow() = LinearLayout(context).apply {
-        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
     private val first = actionRow()
     private val second = actionRow()
@@ -291,27 +291,32 @@ private class CandidateActionBar(context: Context, private val actions: List<Mat
         actions.forEach { button ->
             button.minWidth = context.editorDp(48)
             button.minimumWidth = context.editorDp(48)
+            button.setSingleLine(false)
+            button.setHorizontallyScrolling(false)
+            button.minLines = 1
+            button.maxLines = Int.MAX_VALUE
+            button.ellipsize = null
             val padding = context.editorDp(6)
             button.setPaddingRelative(padding, button.paddingTop, padding, button.paddingBottom)
-            first.addView(button)
+            first.addView(button, LayoutParams(0, -2, 1f))
         }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-        val desired = actions.sumOf { button -> button.measure(free, free); button.measuredWidth }
+        val widest = actions.maxOf { button -> button.measure(free, free); button.measuredWidth }
+        // Each action gets an equal share. A long label can require stacking even if the sum fits.
         val wrap = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
-            desired > MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            widest * actions.size > MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
         if (wrap != stacked) {
             stacked = wrap
             val from = if (wrap) first else second
             val to = if (wrap) second else first
             actions.drop((actions.size + 1) / 2).forEach { button ->
                 from.removeView(button)
-                to.addView(button)
+                to.addView(button, LayoutParams(0, -2, 1f))
             }
             second.visibility = if (wrap) VISIBLE else GONE
-            actions.forEach { it.layoutParams = if (wrap) LayoutParams(0, -2, 1f) else LayoutParams(-2, -2) }
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
@@ -344,17 +349,9 @@ internal class LargeEditorSheet(
         gravity = Gravity.TOP or Gravity.START
         textSize = 18f
         setTextColor(ink)
-        val outline = MaterialColors.getColor(this, R.attr.colorOutline, ink)
-        val radius = activity.editorDp(16).toFloat()
-        background = android.graphics.drawable.StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), editorShape(Color.TRANSPARENT, radius).apply {
-                setStroke(activity.editorDp(2), accent)
-            })
-            addState(intArrayOf(), editorShape(Color.TRANSPARENT, radius).apply {
-                setStroke(activity.editorDp(1), outline)
-            })
-        }
+        background = activity.largeEditorInputOutline()
         supportBackgroundTintList = null
+        backgroundTintList = null
         // Keep only enough space for the thumb; the rest of the field is available for text.
         setPadding(activity.editorDp(10), activity.editorDp(12), thumbInset, activity.editorDp(12))
     }
@@ -457,6 +454,14 @@ internal class LargeEditorSheet(
     }
 }
 
+internal fun Context.largeEditorInputOutline() = android.graphics.drawable.StateListDrawable().apply {
+    val outline = editorColor(R.color.large_editor_input_outline)
+    val radius = editorDp(16).toFloat()
+    fun stroke(width: Int) = editorShape(Color.TRANSPARENT, radius).apply { setStroke(editorDp(width), outline) }
+    addState(intArrayOf(android.R.attr.state_focused), stroke(2))
+    addState(intArrayOf(), stroke(1))
+}
+
 /** Keep Android in charge of all text gestures. Only the thumb claims its own touch stream. */
 internal class SheetEditText(context: Context) : AppCompatEditText(context) {
     private val viewport get() = (height - compoundPaddingTop - compoundPaddingBottom).coerceAtLeast(0)
@@ -551,8 +556,13 @@ internal class SheetEditText(context: Context) : AppCompatEditText(context) {
     override fun onDetachedFromWindow() {
         resetVelocity()
         stopFling()
-        thumb.reset()
+        thumb.detach()
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) thumb.reset()
     }
 
     private fun resetVelocity() {

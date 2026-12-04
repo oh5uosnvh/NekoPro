@@ -23,8 +23,8 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
 
     private val edgeInset = dp(2)
     private val thumbWidth = dp(8)
-    private val edgeHitWidth = dp(16)
-    private val verticalHitSlop = dp(6)
+    private val edgeHitWidth = dp(20)
+    private val verticalHitSlop = dp(12)
     private val minThumb = dp(32)
     private val maxThumb = dp(52)
     private val paint by lazy {
@@ -65,7 +65,14 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private var ownsStream = false
     private var drag: Drag? = null
     private var finishBottomSeek = false
+    private var hasThumb = false
+    private val thumbFade = ScrollThumbFade(this)
     private val viewport get() = height - paddingTop - paddingBottom
+
+    private fun showThumb() {
+        if (!isAttachedToWindow) return
+        thumbFade.show(drag != null || scrollState != SCROLL_STATE_IDLE)
+    }
 
     private fun clearMeasurements() {
         finishBottomSeek = false
@@ -157,28 +164,33 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
 
     override fun draw(canvas: Canvas) {
         super.draw(canvas)
+        if (thumbFade.alpha == 0) return
         val active = drag
         val thumb = active?.thumb ?: currentThumb() ?: return
         val top = thumb.top(active?.fraction ?: thumb.fraction)
         val right = width - edgeInset
         val radius = thumbWidth / 2f
+        paint.alpha = thumbFade.alpha
         canvas.drawRoundRect(right - thumbWidth, top, right, top + thumb.size, radius, radius, paint)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             endStream()
-            val gutter = if (paddingRight > 0) edgeHitWidth.coerceAtMost(paddingRight.toFloat()) else edgeHitWidth
-            if (isEnabled && !isLayoutSuppressed && event.x in (width - gutter)..width.toFloat()) {
+            // Use the real gutter when one is reserved, without shrinking below the
+            // painted thumb itself. Don't steal taps intended for edge card actions.
+            val gutter = if (paddingRight > 0) minOf(edgeHitWidth, maxOf(paddingRight.toFloat(), edgeInset + thumbWidth))
+                else edgeHitWidth
+            if (thumbFade.alpha > 0 && isEnabled && !isLayoutSuppressed && event.x in (width - gutter)..width.toFloat()) {
                 val thumb = currentThumb()
                 if (thumb != null) {
                     val top = thumb.top(thumb.fraction)
                     if (event.y in (top - verticalHitSlop)..(top + thumb.size + verticalHitSlop)) {
-                        stopScroll()
                         ownsStream = true
                         drag = Drag(event.getPointerId(0), event.y - top, thumb)
+                        stopScroll()
                         parent?.requestDisallowInterceptTouchEvent(true)
-                        invalidate()
+                        showThumb()
                         return true
                     }
                 }
@@ -235,12 +247,23 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     override fun onScrolled(dx: Int, dy: Int) {
         super.onScrolled(dx, dy)
         drag?.let { if (it.pendingTarget == null) it.offset = (it.offset + dy).coerceIn(0L, it.thumb.range) }
+        if (dy != 0) showThumb()
         invalidate()
+    }
+
+    override fun onScrollStateChanged(state: Int) {
+        super.onScrollStateChanged(state)
+        if (hasThumb) showThumb()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        sampleRows()
+        // Use the same frozen geometry as draw() during a drag; a transient layout
+        // with no sampled rows shouldn't hide the thumb under the pointer.
+        val hasNewThumb = currentThumb() != null || drag != null
+        if (hasNewThumb && !hasThumb) showThumb()
+        if (!hasNewThumb && hasThumb) thumbFade.hide()
+        hasThumb = hasNewThumb
         // The finger can lift before RecyclerView lays out the requested final row.
         if (finishBottomSeek) scrollToLastRowEnd()
         val active = drag ?: return
@@ -260,7 +283,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private fun releasePointer() {
         if (drag == null) return
         drag = null
-        invalidate()
+        showThumb()
     }
 
     private fun endStream() {
@@ -272,6 +295,8 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         endStream()
+        thumbFade.hide()
+        hasThumb = false
         observedAdapter?.unregisterAdapterDataObserver(observer)
         observedAdapter = null
         clearMeasurements()

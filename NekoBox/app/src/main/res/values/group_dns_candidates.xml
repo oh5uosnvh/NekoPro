@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="subscription_refresh_download_failed">Subscription download failed. Check the link and network connection. Existing nodes and DNS were kept.</string>
+    <string name="subscription_refresh_proxy_download_failed">Subscription download through the proxy failed. Check that the current proxy can reach the subscription. No direct retry was made. Existing nodes and DNS were kept.</string>
+    <string name="subscription_refresh_parse_failed">Subscription parsing failed. Check the response format. Existing nodes and DNS were kept.</string>
     <string name="group_dns_candidates_title">Subscription DNS candidates</string>
     <string name="group_dns_candidates_summary">Read the original source and pick resolvers for this group only</string>
     <string name="group_dns_candidates_loading">Reading DNS settings from the subscription…</string>

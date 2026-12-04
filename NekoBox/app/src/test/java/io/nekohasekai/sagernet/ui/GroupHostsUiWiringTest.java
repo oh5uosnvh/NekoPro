@@ -26,7 +26,9 @@ public class GroupHostsUiWiringTest {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
         assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected.target)"));
-        assertTrue(helper.contains("hasMatchingCachedYaml(group)"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(loadTarget(group).target)"));
+        assertFalse(helper.contains("|| selected.canFetch"));
+        assertTrue(helper.contains("GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)"));
         assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
         assertTrue(helper.contains("candidates.chunked(2)"));
         assertTrue(helper.contains("val picker = BottomChoiceSheet("));

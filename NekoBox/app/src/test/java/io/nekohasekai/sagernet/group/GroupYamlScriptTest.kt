@@ -1,8 +1,14 @@
 package io.nekohasekai.sagernet.group
 
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
+import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
+import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
+import moe.matsuri.nb4a.proxy.xhttp.toUri
 import okio.ByteString.Companion.encodeUtf8
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -72,6 +78,55 @@ class GroupYamlScriptTest {
         assertEquals(1, result.omitted)
         assertEquals(listOf("duplicate", "duplicate 01", "duplicate 02"), proxies(result).map { it["name"] })
         assertEquals(listOf(null, "two.test", "one.test"), proxies(result).map { it["server"] })
+    }
+
+    @Test fun bundledScriptExportsNativeModesFromRawAndEncodedUserinfo() = runBlocking {
+        val uuid = "9a000001-0000-4000-8000-000000000001"
+        val blackstone = XhttpBean().apply {
+            initializeDefaultValues()
+            serverAddress = "xhttp.example.test"
+            serverPort = 8443
+            name = "Independent"
+            password = "fixture%23key:310203"
+            sess = "cd".repeat(68)
+            auth = "0203"
+            paddingLen = "12-61"
+            outboundExtraJson = """{"connect_timeout":"9s"}"""
+        }
+        val source = listOf(
+            "vless://$uuid#x365@vless.example.test:443?type=xhttp&mode=stream-up#First",
+            "x365://$uuid%23x365@vless.example.test:443#Second",
+            "ss://aes-128-gcm:fixture#viewTurbo@ss.example.test:1443#Third",
+            "ss://aes-128-gcm:fixture%23viewTurbo@ss.example.test:1443#Fourth",
+            "trojan://fixture#fastup@fast.example.test:2443?mpw=fixture-mpw#Fifth",
+            "fastup://fixture%23fastup@fast.example.test:2443?mpw=fixture-mpw#Sixth",
+            blackstone.toUri(),
+        ).joinToString("\n").encodeUtf8().base64()
+        val result = GroupYamlExport.fromSource(source, { error("local") }, { "mode: rule" }, { bundled }) {
+            parseConfigNodeLinks(it).singleOrNull()
+        }
+        assertEquals(0, result.omitted)
+        val nodes = checkNotNull(RawUpdater.parseRaw(checkNotNull(result.document)))
+        assertEquals(7, nodes.size)
+        assertTrue((nodes[0] as VMessBean).isX365)
+        assertEquals("stream-up", (nodes[0] as VMessBean).xhttpMode)
+        assertEquals("$uuid#x365", (nodes[1] as VMessBean).uuid)
+        for (index in 2..3) assertEquals("fixture#viewTurbo", (nodes[index] as ShadowsocksBean).password)
+        for (index in 4..5) {
+            val fastup = nodes[index] as TrojanBean
+            assertEquals("fixture#fastup", fastup.password)
+            assertEquals("fixture-mpw", fastup.mpw)
+        }
+        val standalone = nodes.last() as XhttpBean
+        assertEquals(blackstone.serverAddress, standalone.serverAddress)
+        assertEquals(blackstone.serverPort, standalone.serverPort)
+        assertEquals(blackstone.password, standalone.password)
+        assertEquals(blackstone.sess, standalone.sess)
+        assertEquals(blackstone.auth, standalone.auth)
+        assertEquals(blackstone.paddingLen, standalone.paddingLen)
+        assertEquals(blackstone.outboundExtraJson, standalone.outboundExtraJson)
+        assertEquals("", standalone.landingServer)
+        assertEquals(0, standalone.landingPort)
     }
 
     @Test fun localNodesUseNodesPhaseAndOriginalYamlBypassesAllTemplates() = runBlocking {

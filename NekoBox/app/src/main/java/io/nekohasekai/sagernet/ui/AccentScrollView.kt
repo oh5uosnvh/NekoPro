@@ -34,8 +34,13 @@ class AccentScrollView @JvmOverloads constructor(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
         thumb.onTouchEvent(event) || super.dispatchTouchEvent(event)
 
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) thumb.reset()
+    }
+
     override fun onDetachedFromWindow() {
-        thumb.reset()
+        thumb.detach()
         super.onDetachedFromWindow()
     }
 }

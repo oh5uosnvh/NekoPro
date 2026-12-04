@@ -1,9 +1,12 @@
 package io.nekohasekai.sagernet.widget
 
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -19,6 +22,7 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,16 +109,20 @@ class NodeFeedbackMotionInstrumentedTest {
         }
     }
 
-    @Test fun newColumnsUseEntranceAlphaOnTheirFirstFrameAndNeighboursAnimate() = withMotion {
+    @Test fun oldColumnsShrinkAndFadeBeforeNewColumnsGrowAndNeighboursAnimate() = withMotion {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var list: ConfigurationNodeList
             val adapter = Cards()
             val laidOut = CountDownLatch(1)
             val changed = CountDownLatch(1)
+            val animated = CountDownLatch(1)
             val removal = CountDownLatch(1)
             val insertion = CountDownLatch(1)
             var firstAlpha = 1f
+            var firstScale = 1f
             var left = -1
+            var outgoing = false
+            var incoming = false
             var removedMoved = false
             var insertedMoved = false
             scenario.onActivity { activity ->
@@ -128,16 +136,33 @@ class NodeFeedbackMotionInstrumentedTest {
             }
             assertTrue(laidOut.await(4, TimeUnit.SECONDS))
             scenario.onActivity {
-                list.revealLayoutChange()
-                list.layoutManager = GridLayoutManager(list.context, 2)
-                list.doOnPreDraw {
-                    firstAlpha = list.alpha
-                    left = list.findViewHolderForItemId(2)!!.itemView.left
-                    changed.countDown()
+                list.transitionLayout {
+                    assertEquals(0f, list.alpha, 0f)
+                    list.layoutManager = GridLayoutManager(list.context, 2)
+                    list.doOnPreDraw {
+                        firstAlpha = list.alpha
+                        firstScale = list.scaleX
+                        left = list.findViewHolderForItemId(2)!!.itemView.left
+                        changed.countDown()
+                    }
                 }
+                assertTrue(list.layoutManager !is GridLayoutManager)
+                fun observe(frame: Long) {
+                    val grid = list.layoutManager is GridLayoutManager
+                    if (list.alpha in .01f.. .99f && list.scaleX in ContentMotion.MIN_SCALE.. .99f) {
+                        if (grid) incoming = true else outgoing = true
+                    }
+                    if (grid && list.alpha == 1f && frame > 0L) animated.countDown()
+                    else Choreographer.getInstance().postFrameCallback(::observe)
+                }
+                Choreographer.getInstance().postFrameCallback(::observe)
             }
             assertTrue(changed.await(4, TimeUnit.SECONDS))
-            assertTrue(firstAlpha < 1f && firstAlpha > 0f && left > 0)
+            assertEquals(0f, firstAlpha, 0f)
+            assertEquals(ContentMotion.MIN_SCALE, firstScale, 0f)
+            assertTrue(left > 0)
+            assertTrue(animated.await(4, TimeUnit.SECONDS))
+            assertTrue(outgoing && incoming)
             scenario.onActivity {
                 adapter.ids.removeAt(0)
                 adapter.notifyItemRemoved(0)
@@ -153,6 +178,9 @@ class NodeFeedbackMotionInstrumentedTest {
                 adapter.ids.add(0, 1L)
                 adapter.notifyItemInserted(0)
                 list.doOnPreDraw {
+                    val restored = list.findViewHolderForItemId(1L)!!.itemView
+                    assertEquals(0f, restored.alpha, 0f)
+                    assertEquals(ContentMotion.MIN_SCALE, restored.scaleX, 0f)
                     val next = list.findViewHolderForItemId(2)!!.itemView
                     insertedMoved = list.itemAnimator?.isRunning == true && next.translationX < 0f
                     list.itemAnimator!!.isRunning { insertion.countDown() }
@@ -161,8 +189,101 @@ class NodeFeedbackMotionInstrumentedTest {
             assertTrue(insertion.await(4, TimeUnit.SECONDS))
             scenario.onActivity {
                 assertTrue(insertedMoved)
+                assertEquals(1f, list.findViewHolderForItemId(1L)!!.itemView.scaleX, 0f)
                 assertEquals(0f, list.findViewHolderForItemId(2)!!.itemView.translationX, 0f)
                 assertEquals(1f, list.alpha, 0f)
+                assertEquals(1f, list.scaleX, 0f)
+                // Reversing a pending switch should leave the current page in place.
+                list.transitionLayout { error("Cancelled mode change") }
+                list.finishLayoutChange()
+                assertEquals(1f, list.alpha, 0f)
+                assertEquals(1f, list.scaleX, 0f)
+            }
+        }
+    }
+
+    @Test fun expandedThumbHitAreaOwnsOnlyVisibleStreamsAndFadesAfterRelease() = withMotion {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var list: AccentScrollRecyclerView
+            lateinit var host: FrameLayout
+            var parentInterceptDisallowed = false
+            var contentTouches = 0
+            var density = 1f
+            var downTime = 0L
+            val laidOut = CountDownLatch(1)
+            val held = CountDownLatch(1)
+            val faded = CountDownLatch(1)
+            var trackTop = 0
+            val background = 0xff010203.toInt()
+            fun thumbVisible(): Boolean {
+                val bitmap = Bitmap.createBitmap(list.width, list.height, Bitmap.Config.ARGB_8888)
+                return try {
+                    list.draw(Canvas(bitmap))
+                    val x = (list.width - 6 * density).toInt()
+                    (0 until list.height).any { y -> bitmap.getPixel(x, y) != background }
+                } finally { bitmap.recycle() }
+            }
+            fun touch(action: Int, y: Float): Boolean {
+                val now = SystemClock.uptimeMillis()
+                if (action == MotionEvent.ACTION_DOWN) downTime = now
+                val event = MotionEvent.obtain(downTime, now, action, list.width - 11 * density, y, 0)
+                return try { host.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            scenario.onActivity { activity ->
+                density = activity.resources.displayMetrics.density
+                trackTop = (60 * density).toInt()
+                val gutter = (12 * density).toInt()
+                host = object : FrameLayout(activity) {
+                    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+                        parentInterceptDisallowed = disallowIntercept
+                        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+                    }
+                }
+                list = object : AccentScrollRecyclerView(activity) {
+                    override fun onTouchEvent(event: MotionEvent): Boolean {
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) contentTouches++
+                        return super.onTouchEvent(event)
+                    }
+                }.apply {
+                    setBackgroundColor(background)
+                    setPadding(gutter, trackTop, gutter, 0)
+                    layoutManager = LinearLayoutManager(activity)
+                    adapter = Cards()
+                }
+                host.addView(list, FrameLayout.LayoutParams(-1, (240 * density).toInt()))
+                activity.setContentView(host)
+                list.doOnPreDraw { laidOut.countDown() }
+            }
+            assertTrue(laidOut.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                // Reset the idle timer; synchronization after first pre-draw may be slow.
+                list.scrollBy(0, 1)
+                list.scrollBy(0, -1)
+                assertTrue("Thumb didn't redisplay after scrolling", thumbVisible())
+                val extendedY = trackTop - 9 * density
+                assertTrue(touch(MotionEvent.ACTION_DOWN, extendedY))
+                assertTrue("Expanded hit area must actually grab the thumb", parentInterceptDisallowed)
+                assertEquals(0, contentTouches)
+                list.postDelayed({ held.countDown() }, 1200L)
+            }
+            assertTrue(held.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                // A held thumb stays visible beyond the inactivity interval.
+                assertTrue("Thumb faded while held", thumbVisible())
+                assertTrue(touch(MotionEvent.ACTION_MOVE, trackTop + 12 * density))
+                assertTrue("Dragging must scroll the list", list.canScrollVertically(-1))
+                assertTrue(touch(MotionEvent.ACTION_CANCEL, trackTop + 12 * density))
+                assertFalse(parentInterceptDisallowed)
+                list.postDelayed({ faded.countDown() }, 1500L)
+            }
+            assertTrue(faded.await(5, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertFalse(thumbVisible())
+                touch(MotionEvent.ACTION_DOWN, trackTop + 24 * density)
+                touch(MotionEvent.ACTION_UP, trackTop + 24 * density)
+                assertEquals(1, contentTouches)
+                list.scrollBy(0, 100)
+                assertTrue(thumbVisible())
             }
         }
     }

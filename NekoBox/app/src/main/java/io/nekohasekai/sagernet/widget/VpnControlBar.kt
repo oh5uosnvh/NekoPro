@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.utils.ThemeColor
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -420,10 +421,8 @@ class VpnControlBar @JvmOverloads constructor(
 internal class VpnToggle(context: Context, private val preview: Boolean = false) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shape = Path()
-    private val customColor = if (preview) null else ThemeColor.customColor(DataStore.appTheme)
-    private var fill = customColor ?: ContextCompat.getColor(context, R.color.vpn_bar_button)
-    private var ink = customColor?.let(ThemeColor::contrastingInk)
-        ?: ContextCompat.getColor(context, R.color.vpn_bar_button_ink)
+    private var fill = Theme.selectedColor(context, DataStore.appTheme)
+    private var ink = ThemeColor.contrastingInk(fill)
 
     fun setPreviewColor(color: Int, glyphColor: Int) {
         fill = color

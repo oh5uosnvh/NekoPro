@@ -20,6 +20,9 @@ class ProfileCleanupPreview internal constructor(
     val count: Int get() = ids.size
 }
 
+/** IDs keep their original group and, for a cleanup, must still meet its predicate at commit. */
+internal data class NodeDeletionTarget(val groupId: Long, val duplicateCleanup: Boolean? = null)
+
 /** Entry points used by the profile, group and route screens. */
 object DurableDeleteManager {
     private fun <T> transaction(work: (SagerDatabase, DeleteUndoStore) -> T): T {
@@ -91,6 +94,69 @@ object DurableDeleteManager {
             }
             batch?.also { GroupManager.postMembershipChange(groupId) }
         }
+
+    internal suspend fun previewNodeDeletion(
+        ids: Collection<Long>, groupId: Long?, duplicateCleanup: Boolean?,
+    ): Map<Long, NodeDeletionTarget> = withContext(Dispatchers.IO) {
+        transaction { db, store ->
+            val targets = if (groupId != null) {
+                ids.associateWith { NodeDeletionTarget(groupId, duplicateCleanup) }
+            } else {
+                store.nodeGroups(ids).mapValues { (_, group) -> NodeDeletionTarget(group, duplicateCleanup) }
+            }
+            validatedNodeDeletion(db, store, targets)
+        }
+    }
+
+    internal fun validatedNodeDeletion(
+        db: SagerDatabase, store: DeleteUndoStore, targets: Map<Long, NodeDeletionTarget>,
+        active: Set<Long> = activeIds(),
+    ): Map<Long, NodeDeletionTarget> {
+        val existing = store.nodeGroups(targets.keys)
+        val result = mutableMapOf<Long, NodeDeletionTarget>()
+        for ((groupId, entries) in targets.entries.groupBy { it.value.groupId }) {
+            if (store.ids("SELECT id FROM proxy_groups WHERE id = ?", groupId).isEmpty()) continue
+            val cleanupIds = mutableMapOf<Boolean, Set<Long>>()
+            val candidates = entries.filter { (id, target) ->
+                existing[id] == groupId && (target.duplicateCleanup?.let { duplicate ->
+                    id in cleanupIds.getOrPut(duplicate) { cleanupCandidates(db, store, groupId, duplicate, active).ids.toSet() }
+                } ?: true)
+            }
+            // Keep the existing per-group reference policy; each archived group batch remains restorable.
+            val removable = eligible(db, store, candidates.map { it.key }, active)
+            candidates.forEach { if (it.key in removable) result[it.key] = it.value }
+        }
+        return result
+    }
+
+    /** Called only when the node Snackbar is dismissed without Undo, or its view is torn down. */
+    internal suspend fun commitNodeDeletion(targets: Map<Long, NodeDeletionTarget>): Set<Long> =
+        withContext(Dispatchers.IO + NonCancellable) {
+            val groups = targets.values.mapTo(sortedSetOf()) { it.groupId }
+            val locked = mutableSetOf<Long>()
+            val removed = try {
+                for (group in groups) if (GroupUpdater.updating.add(group)) locked.add(group)
+                transaction { db, store ->
+                    prune(store)
+                    applyNodeDeletion(db, store, targets.filterValues { it.groupId in locked })
+                }
+            } finally {
+                for (group in locked) GroupUpdater.updating.remove(group)
+            }
+            removed.values.map { it.groupId }.distinct().forEach { GroupManager.postMembershipChange(it) }
+            removed.keys
+        }
+
+    internal fun applyNodeDeletion(
+        db: SagerDatabase, store: DeleteUndoStore, targets: Map<Long, NodeDeletionTarget>,
+        active: Set<Long> = activeIds(),
+    ): Map<Long, NodeDeletionTarget> {
+        val valid = validatedNodeDeletion(db, store, targets, active)
+        for ((group, entries) in valid.entries.groupBy { it.value.groupId }) {
+            store.removeNodes(DeleteKind.NODES, group, entries.map { it.key })
+        }
+        return valid
+    }
 
     private fun removeNodesInTransaction(
         db: SagerDatabase, store: DeleteUndoStore, groupId: Long, ids: Collection<Long>?, cleanup: ProfileCleanupPreview?,

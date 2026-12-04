@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.View
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.widget.ScrollThumbFade
 import kotlin.math.roundToInt
 
 /** A right-edge thumb drawn in viewport coordinates, independent of the text widget's gestures. */
@@ -47,6 +48,10 @@ internal class EditorScrollThumb(
     private var ownsGesture = false
     private var pointer = MotionEvent.INVALID_POINTER_ID
     private var grabOffset = 0f
+    private val fade = ScrollThumbFade(host)
+    private var hadTrack = false
+    private var lastOffset = 0
+    private val isDragging get() = pointer != MotionEvent.INVALID_POINTER_ID
     private val left get() = host.width - edgeInset - thumbWidth
 
     private fun thumbHeight(viewport: Int, range: Int): Float =
@@ -58,14 +63,25 @@ internal class EditorScrollThumb(
     fun draw(canvas: Canvas, offsetX: Int = 0, offsetY: Int = 0) {
         val range = maxScroll()
         val height = viewport()
-        if (range <= 0 || height <= 1) return
+        if (range <= 0 || height <= 1) {
+            if (hadTrack) fade.hide()
+            hadTrack = false
+            return
+        }
+        // Draw sees native text scroll, IME/layout changes, and Sora's rendered offset.
+        val offset = scrollOffset().coerceIn(0, range)
+        if (!hadTrack || offset != lastOffset) fade.show(keepVisible = isDragging)
+        hadTrack = true
+        lastOffset = offset
+        if (fade.alpha == 0) return
         val fraction = scrollFraction(range)
         val size = thumbHeight(height, range)
         val x = left + offsetX
         val trackStart = trackTop() + offsetY
         val y = trackStart + (height - size) * fraction
+        thumbPaint.alpha = fade.alpha
         canvas.drawRoundRect(x, y, x + thumbWidth, y + size, thumbWidth / 2, thumbWidth / 2, thumbPaint)
-        if (pointer == MotionEvent.INVALID_POINTER_ID || !host.isEnabled) return
+        if (!isDragging || !host.isEnabled) return
         val ink = labelPaint ?: return
         val fill = badgePaint ?: return
         val label = lineLabel?.invoke(fraction)?.takeIf { it.isNotEmpty() } ?: return
@@ -81,7 +97,8 @@ internal class EditorScrollThumb(
     }
 
     fun hitTest(event: MotionEvent): Boolean {
-        if (!host.isEnabled || event.x !in (host.width - contentInset).toFloat()..host.width.toFloat()) return false
+        if (fade.alpha == 0 || !host.isEnabled ||
+            event.x !in (host.width - contentInset).toFloat()..host.width.toFloat()) return false
         val range = maxScroll()
         val height = viewport()
         if (range <= 0 || height <= 1) return false
@@ -104,22 +121,26 @@ internal class EditorScrollThumb(
             grabOffset = event.y - top
             host.parent?.requestDisallowInterceptTouchEvent(true)
             onGrab()
+            fade.show(keepVisible = true)
             host.invalidate()
         }
         if (!ownsGesture) return false
         val index = event.findPointerIndex(pointer)
         when (action) {
-            MotionEvent.ACTION_MOVE -> if (index >= 0 && host.isEnabled) {
-                val range = maxScroll()
-                val height = viewport()
-                if (range > 0 && height > 1) {
-                    val travel = height - thumbHeight(height, range)
-                    val fraction = (event.getY(index) - grabOffset - trackTop()) / travel
-                    scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
-                    host.invalidate()
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (index >= 0 && host.isEnabled) {
+                    val range = maxScroll()
+                    val height = viewport()
+                    if (range > 0 && height > 1) {
+                        val travel = height - thumbHeight(height, range)
+                        val fraction = (event.getY(index) - grabOffset - trackTop()) / travel
+                        scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
+                        host.invalidate()
+                    }
                 }
+                if (action == MotionEvent.ACTION_UP) reset()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> reset()
+            MotionEvent.ACTION_CANCEL -> reset()
             MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) release()
         }
         return true
@@ -132,8 +153,17 @@ internal class EditorScrollThumb(
         release()
     }
 
+    fun detach() {
+        reset()
+        hadTrack = false
+        fade.hide()
+    }
+
     private fun release() {
+        if (!isDragging) return
         pointer = MotionEvent.INVALID_POINTER_ID
+        if (maxScroll() > 0 && viewport() > 1) fade.show()
+        else fade.hide()
         host.invalidate()
     }
 }

@@ -25,8 +25,8 @@ import androidx.core.view.setPadding
 import androidx.core.widget.doAfterTextChanged
 import androidx.preference.Preference
 import androidx.preference.PreferenceViewHolder
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.utils.ThemeColor
@@ -48,8 +48,7 @@ class ColorPickerPreference @JvmOverloads constructor(
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         val frame = holder.findViewById(android.R.id.widget_frame) as LinearLayout
-        val color = ThemeColor.customColor(getPersistedInt(0))
-            ?: MaterialColors.getColor(context, R.attr.colorPrimary, Color.TRANSPARENT)
+        val color = Theme.selectedColor(context, getPersistedInt(0))
         frame.removeAllViews()
         frame.addView(FrameLayout(context).apply {
             addView(View(context).apply {
@@ -61,6 +60,8 @@ class ColorPickerPreference @JvmOverloads constructor(
     }
 
     override fun onClick() {
+        // Older versions stored only the active color. Keep it as a swatch before switching.
+        ThemeColor.customColor(getPersistedInt(0))?.let(::addCustomColor)
         showPalette()
     }
 
@@ -70,17 +71,29 @@ class ColorPickerPreference @JvmOverloads constructor(
         super.onDetached()
     }
 
-    private fun showPalette() {
-        val selected = getPersistedInt(0)
-        val custom = ThemeColor.customColor(selected)
+    private fun showPalette(initialSelection: Int = getPersistedInt(0)) {
+        var selected = initialSelection
         val panelColor = color(R.color.vpn_bar_panel)
         val panelInk = color(R.color.vpn_bar_text)
-        val body = dialogBody(preview(custom ?: color(R.color.vpn_bar_button),
-            custom?.let(ThemeColor::contrastingInk) ?: color(R.color.vpn_bar_button_ink)))
         val presets = context.resources.getIntArray(R.array.material_colors)
+        val selections = customColors() + (1..presets.size)
+        fun presetIndex() = selected.takeIf { it in 1..presets.size } ?: Theme.PINK_SSR
+        fun selectedColor() = ThemeColor.customColor(selected) ?: presets[presetIndex() - 1]
+        val preview = preview(selectedColor(), ThemeColor.contrastingInk(selectedColor()))
+        val body = dialogBody(preview)
         val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val activePreset = selected.takeIf { it in 1..presets.size } ?: Theme.PINK_SSR
-        val initialColor = custom ?: presets[activePreset - 1]
+        val swatches = mutableListOf<Pair<Int, View>>()
+        fun updateDraft() {
+            val active = ThemeColor.customColor(selected) ?: presetIndex()
+            swatches.forEach { (selection, swatch) ->
+                val fill = ThemeColor.customColor(selection) ?: presets[selection - 1]
+                val ink = ThemeColor.contrastingInk(fill)
+                swatch.isSelected = selection == active
+                swatch.background = swatchBackground(fill, ink, swatch.isSelected)
+            }
+            val fill = selectedColor()
+            preview.setPreviewColor(fill, ThemeColor.contrastingInk(fill))
+        }
         val add = AppCompatImageButton(context).apply {
             id = R.id.theme_color_add
             contentDescription = context.getString(R.string.custom_theme_color)
@@ -90,20 +103,26 @@ class ColorPickerPreference @JvmOverloads constructor(
             background = swatchBackground(panelColor, panelInk)
             setOnClickListener {
                 openDialog?.dismiss()
-                showSpectrum(initialColor)
+                showSpectrum(selectedColor()) { custom ->
+                    if (custom != null) addCustomColor(custom)
+                    showPalette(custom ?: selected)
+                }
             }
         }
-        for (row in (0..presets.size).chunked(4)) {
+        for (row in (listOf(0) + selections).chunked(4)) {
             grid.addView(LinearLayout(context).apply {
-                row.forEach { index ->
+                row.forEach { selection ->
                     addView(FrameLayout(context).apply {
-                        val swatch = if (index == 0) add else View(context).apply {
-                            val color = presets[index - 1]
-                            isSelected = index == activePreset
+                        val swatch = if (selection == 0) add else View(context).apply {
+                            val color = ThemeColor.customColor(selection) ?: presets[selection - 1]
+                            tag = selection
                             isFocusable = true
                             contentDescription = hex(color)
-                            background = swatchBackground(color, ThemeColor.contrastingInk(color), isSelected)
-                            setOnClickListener { saveSelection(index) }
+                            setOnClickListener {
+                                selected = selection
+                                updateDraft()
+                            }
+                            swatches += selection to this
                         }
                         addView(swatch, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
                     }, LinearLayout.LayoutParams(0, dp(50), 1f))
@@ -111,6 +130,7 @@ class ColorPickerPreference @JvmOverloads constructor(
                 repeat(4 - row.size) { addView(View(context), LinearLayout.LayoutParams(0, 0, 1f)) }
             }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        updateDraft()
         body.addView(PickerScrollView(context, dp(204)).apply {
             id = R.id.theme_palette_scroll
             background = ContextCompat.getDrawable(context, R.drawable.bg_pre26_inset_field)
@@ -118,11 +138,13 @@ class ColorPickerPreference @JvmOverloads constructor(
             setPadding(dp(4))
             addView(grid, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        showDialog(MaterialAlertDialogBuilder(context).setTitle(title).setView(body)
-            .setNegativeButton(android.R.string.cancel, null))
+        val dialog = showDialog(MaterialAlertDialogBuilder(context).setTitle(title).setView(body)
+            .setNeutralButton(android.R.string.cancel, null).setPositiveButton(R.string.save, null))
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { dialog.dismiss() }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { saveSelection(selected) }
     }
 
-    private fun showSpectrum(initialColor: Int) {
+    private fun showSpectrum(initialColor: Int, backToPalette: (Int?) -> Unit) {
         val preview = preview(initialColor, ThemeColor.contrastingInk(initialColor))
         val spectrum = ThemeSpectrumView(context, initialColor).apply { id = R.id.theme_color_spectrum }
         val hexInput = AppCompatEditText(context).apply {
@@ -163,12 +185,34 @@ class ColorPickerPreference @JvmOverloads constructor(
             }
         }
         val dialog = showDialog(MaterialAlertDialogBuilder(context).setTitle(R.string.custom_theme_color).setView(body)
-            .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.save, null))
+            .setNeutralButton(android.R.string.cancel, null).setPositiveButton(R.string.theme_color_add_action, null))
+        dialog.setOnCancelListener { backToPalette(null) }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            dialog.dismiss()
+            backToPalette(null)
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val color = parseHex(hexInput.text)
             if (color == null) hexInput.error = context.getString(R.string.theme_color_hex_error)
-            else saveSelection(ThemeColor.customSelection(color))
+            else {
+                dialog.dismiss()
+                backToPalette(color)
+            }
         }
+    }
+
+    private fun customColors(): List<Int> = ThemeColor.readPalette(
+        preferenceDataStore?.getString(Key.APP_THEME_PALETTE, null)
+            ?: sharedPreferences?.getString(Key.APP_THEME_PALETTE, null),
+    )
+
+    private fun addCustomColor(color: Int) {
+        val colors = customColors()
+        if (color in colors) return
+        val saved = ThemeColor.writePalette(colors + color)
+        val store = preferenceDataStore
+        if (store != null) store.putString(Key.APP_THEME_PALETTE, saved)
+        else sharedPreferences?.edit()?.putString(Key.APP_THEME_PALETTE, saved)?.apply()
     }
 
     private fun showDialog(builder: AlertDialog.Builder): AlertDialog = builder.create().withDialogBackdrop().apply {

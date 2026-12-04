@@ -73,7 +73,7 @@ internal class ConfigEditorPane(context: Context, attrs: AttributeSet) : FrameLa
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(refresh)
-        thumb.reset()
+        thumb.detach()
         super.onDetachedFromWindow()
     }
 

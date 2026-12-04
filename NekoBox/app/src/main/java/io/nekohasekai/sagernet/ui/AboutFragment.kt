@@ -76,7 +76,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                                 .text(R.string.app_version)
                                 .subText(SagerNet.appVersionNameForDisplay)
                                 .setOnClickAction {
-                                    openReleaseUrl(context ?: activityContext, AppUpdatePolicy.RELEASES_PAGE_URL)
+                                    openBrowser(context ?: activityContext, "https://github.com/Siu-Leung/NekoPro")
                                 }
                                 .build())
                         .addItem(
@@ -220,8 +220,12 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
             } else {
                 AppUpdatePolicy.RELEASES_PAGE_URL
             }
+            openBrowser(context, safeUrl)
+        }
+
+        private fun openBrowser(context: Context, url: String) {
             runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, safeUrl.toUri()))
+                context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
             }.onFailure {
                 Logs.w(it)
                 Toast.makeText(app, it.readableMessage, Toast.LENGTH_SHORT).show()
