@@ -10,6 +10,7 @@ internal object TemplateText {
 
     fun parse(kind: Kind, text: String): Any? = when (kind) {
         Kind.SCRIPT -> null // Text for the editor only. No scripting engine is involved.
+        Kind.FILTER -> null // Literal, case-insensitive node name keywords.
         Kind.CONFIG -> map(text).also { require(it.isNotEmpty()) }
         Kind.REGION -> map(text).mapValues { (_, value) -> strings(value) }
         Kind.FLAG -> map(text).mapValues { (_, value) ->

@@ -37,12 +37,12 @@ internal object NodeCardOrderStore {
     @Volatile private var tail: Job? = null
     val pendingWrite: Job? get() = tail
 
-    fun save(groupId: Long, order: Int, ids: List<Long>, onFailure: () -> Unit) {
+    fun save(groupId: Long, order: Int, ids: List<Long>, preserveHiddenSlots: Boolean = false, onFailure: () -> Unit) {
         val previous = tail
         tail = scope.launch(Dispatchers.IO) {
             previous?.join()
             val saved = try {
-                persist(SagerDatabase.instance, groupId, order, ids)
+                persist(SagerDatabase.instance, groupId, order, ids, preserveHiddenSlots)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -55,14 +55,17 @@ internal object NodeCardOrderStore {
 
     suspend fun awaitPending() = tail?.join()
 
-    internal fun persist(db: SagerDatabase, groupId: Long, order: Int, ids: List<Long>): Boolean =
+    internal fun persist(db: SagerDatabase, groupId: Long, order: Int, ids: List<Long>, preserveHiddenSlots: Boolean = false): Boolean =
         db.runInTransaction(Callable {
             val groups = db.groupDao()
             if (groups.getOrder(groupId) != order) return@Callable false
             val nodes = db.proxyDao()
             val current = nodes.getUserOrders(groupId)
             val ranks = current.associate { it.id to it.userOrder }
-            NodeCardOrder.reconcile(ids, current.map { it.id }).forEachIndexed { index, id ->
+            val currentIds = current.map { it.id }
+            val reordered = if (preserveHiddenSlots) GroupNameOrder.replaceVisibleSlots(currentIds, ids.filter { it in ranks })
+                else NodeCardOrder.reconcile(ids, currentIds)
+            reordered.forEachIndexed { index, id ->
                 val rank = index.toLong() + 1
                 if (ranks[id] != rank) nodes.updateUserOrder(groupId, id, rank)
             }

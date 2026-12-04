@@ -76,13 +76,14 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                                 .text(R.string.app_version)
                                 .subText(SagerNet.appVersionNameForDisplay)
                                 .setOnClickAction {
-                                    openBrowser(context ?: activityContext, "https://github.com/Siu-Leung/NekoPro")
+                                    openBrowser(context ?: activityContext, AppUpdatePolicy.REPOSITORY_URL)
                                 }
                                 .build())
                         .addItem(
                             MaterialAboutActionItem.Builder()
                                 .icon(R.drawable.ic_baseline_update_24)
                                 .text(R.string.check_update_release)
+                                .subText("${AppUpdatePolicy.REPOSITORY_OWNER}/${AppUpdatePolicy.REPOSITORY_NAME}")
                                 .setOnClickAction {
                                     checkUpdate()
                                 }
@@ -254,7 +255,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                     )
                     val haveUpdate = AppUpdatePolicy.isUpdateAvailable(
                         BuildConfig.VERSION_NAME,
-                        release.version,
+                        release,
                     )
                     runOnMainDispatcher {
                         if (!isAdded) return@runOnMainDispatcher

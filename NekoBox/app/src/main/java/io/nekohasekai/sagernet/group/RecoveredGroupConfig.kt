@@ -54,17 +54,13 @@ internal data class RecoveredGroupConfig(val content: String, val profileIds: Li
 
         private suspend fun roundTripLink(profile: ProxyEntity): String? {
             return try {
-                if (!profile.haveLink() || !profile.haveStandardLink()) return null
+                val link = SubscriptionEditorFormat.standardLink(profile) ?: return null
                 val bean = GroupHostMapping.forPublicExport(profile.requireBean())
-                val link = profile.toStdLink()
-                if (link.isBlank() || '\r' in link || '\n' in link || !link.contains("://") ||
-                    link.startsWith("sn://", ignoreCase = true)
-                ) return null
                 val parsed = parse(link) ?: return null
                 // Reconciliation preserves these two local overlays when it updates the same row.
                 parsed.customOutboundJson = bean.customOutboundJson
                 parsed.customConfigJson = bean.customConfigJson
-                if (bean == parsed && bean.name == parsed.name) link else null
+                link.takeIf { SubscriptionEditorFormat.sameNode(bean, parsed) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

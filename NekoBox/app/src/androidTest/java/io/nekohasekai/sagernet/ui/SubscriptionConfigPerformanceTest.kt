@@ -34,6 +34,8 @@ import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
+import io.nekohasekai.sagernet.template.BuiltInTemplates
+import org.yaml.snakeyaml.Yaml
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import java.util.Base64
@@ -115,8 +117,64 @@ class SubscriptionConfigPerformanceTest {
                 })
             })
             assertLocalEditor("uncached, stored node", "socks5://node.example:1080", editable = true, systemBack = true)
-            SubscriptionConfigStore.save(id, "dns: {nameserver: [https://example.test/dns-query]}", "legacy")
+            val fragment = "dns: {nameserver: [https://example.test/dns-query]}\nhosts: {node.example: '192.0.2.52'}"
+            SubscriptionConfigStore.save(id, fragment, "legacy")
             assertLocalEditor("legacy DNS fragment, stored node", "socks5://node.example:1080", editable = false)
+            // A row with an option the standard SOCKS URI cannot represent is excluded from recovery.
+            SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = id).putBean(SOCKSBean().apply {
+                name = "Excluded Node"
+                serverAddress = "excluded.example"
+                serverPort = 1080
+                sUoT = true
+                initializeDefaultValues()
+            }))
+            ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
+                lateinit var editor: CodeEditor
+                lateinit var toolbar: Toolbar
+                lateinit var meta: TextView
+                var initial = ""
+                fun saveEnabled() = editor.historyActionEnabled(R.id.action_apply)
+                frame(scenario, "read-only recovered preview", {
+                    !editor.isEditable && editor.text.toString().contains("socks5://node.example:1080")
+                }) { activity ->
+                    editor = activity.findViewById(R.id.editor)
+                    toolbar = activity.findViewById(R.id.toolbar)
+                    meta = activity.findViewById(R.id.subscription_config_meta)
+                }
+                scenario.onActivity { activity ->
+                    initial = editor.text.toString()
+                    assertFalse(initial.contains("excluded.example"))
+                    assertEquals(app.resources.getQuantityString(R.plurals.group_config_recovery_excluded, 1, 1), meta.text.toString())
+                    assertFalse(saveEnabled())
+                    val convert = activity.buildEditorOverflow(toolbar).findItem(R.id.action_config_convert)
+                    assertTrue(convert.isEnabled && activity.onOptionsItemSelected(convert))
+                }
+                frame(scenario, "converted preview without enabling save", {
+                    editor.historyActionEnabled(R.id.action_editor_undo)
+                }) { }
+                scenario.onActivity { activity ->
+                    assertFalse(editor.isEditable)
+                    assertFalse(saveEnabled())
+                    val rendered = Yaml().load<Map<String, Any?>>(editor.text.toString())
+                    val retained = Yaml().load<Map<String, Any?>>(fragment)
+                    assertEquals(retained["dns"], rendered["dns"])
+                    assertEquals(retained["hosts"], rendered["hosts"])
+                    assertTrue(rendered.containsKey("rule-providers"))
+                    assertTrue(activity.onOptionsItemSelected(toolbar.menu.findItem(R.id.action_editor_undo)))
+                    assertEquals(initial, editor.text.toString())
+                    assertFalse(saveEnabled())
+                }
+                frame(scenario, "redo remains available in read-only preview", {
+                    editor.historyActionEnabled(R.id.action_editor_redo)
+                }) { }
+                scenario.onActivity { activity ->
+                    assertTrue(activity.onOptionsItemSelected(toolbar.menu.findItem(R.id.action_editor_redo)))
+                    assertFalse(saveEnabled())
+                    activity.saveAndApplyEditedConfig()
+                }
+            }
+            assertEquals(fragment, SubscriptionConfigStore.read(id)?.content)
+            assertEquals(2L, SagerDatabase.proxyDao.countByGroup(id))
         } finally {
             SubscriptionConfigStore.delete(id)
             SagerDatabase.proxyDao.deleteByGroup(id)
@@ -212,7 +270,14 @@ class SubscriptionConfigPerformanceTest {
                     val finished = CountDownLatch(1)
                     scenario.onActivity { activity ->
                         expected = editor.text.toString()
-                        if (toYaml) assertTrue(expected.startsWith("proxies:"))
+                        if (toYaml) {
+                            val template = BuiltInTemplates.read(app, BuiltInTemplates.Kind.CONFIG)
+                            val root = Yaml().load<Map<String, Any?>>(expected)
+                            val templateRoot = Yaml().load<Map<String, Any?>>(template)
+                            assertEquals(templateRoot.keys, root.keys)
+                            assertEquals(templateRoot["rules"], root["rules"])
+                            assertEquals(templateRoot["rule-providers"], root["rule-providers"])
+                        }
                         activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_DESTROY && activity.isFinishing) finished.countDown()
                         })

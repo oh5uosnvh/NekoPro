@@ -67,8 +67,8 @@ object FlMenu {
 
     fun showReserved(anchor: View, menu: Menu, onItem: (MenuItem) -> Boolean,
         onBeforeItem: ((MenuItem) -> Boolean)?,
-        onCancelled: (() -> Unit)?): PopupWindow {
-        return FlMenuPopup(anchor, menu, onItem, onBeforeItem, onCancelled).also { it.show() }
+        onCancelled: (() -> Unit)?, keepOpen: Set<Int> = emptySet()): PopupWindow {
+        return FlMenuPopup(anchor, menu, onItem, onBeforeItem, onCancelled, keepOpen = keepOpen).also { it.show() }
     }
 }
 
@@ -80,6 +80,7 @@ internal class FlMenuPopup(
     private val onCancelled: (() -> Unit)?,
     private val navigation: Boolean = false,
     private val compact: Boolean = false,
+    private val keepOpen: Set<Int> = emptySet(),
 ) : PopupWindow(anchor.context) {
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
@@ -346,9 +347,22 @@ internal class FlMenuPopup(
         }
         if (title != null) rows.addView(backRow(title))
         var any = false
+        var previousGroup = 0
         for (i in 0 until level.size()) {
             val item = level.getItem(i)
             if (!item.isVisible) continue
+            if (any && item.groupId != previousGroup && item.groupId in setOf(R.id.group_layout_items, R.id.group_node_visibility)) {
+                rows.addView(View(context).apply {
+                    background = GradientDrawable().apply {
+                        setColor(Color.TRANSPARENT)
+                        setStroke(dp(1), hintColor, dp(4).toFloat(), dp(3).toFloat())
+                        alpha = 115
+                    }
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply {
+                    setMargins(dp(12), dp(3), dp(12), dp(3))
+                })
+            }
+            previousGroup = item.groupId
             any = true
             rows.addView(row(item), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -430,7 +444,7 @@ internal class FlMenuPopup(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             alpha = if (item.isEnabled) 1f else .45f
             background = StateListDrawable().apply {
-                if (item.isChecked) {
+                if (item.isCheckable) {
                     addState(intArrayOf(android.R.attr.state_selected),
                         SelectedMenuBackground.outline(context, dp(12).toFloat()))
                 }
@@ -473,6 +487,15 @@ internal class FlMenuPopup(
                 if (transitioning || exiting || !item.isEnabled || !item.isVisible) return@setOnClickListener
                 when {
                     hasChildren -> pushPage(item)
+                    item.itemId in keepOpen -> {
+                        dispatchItem(item)
+                        current?.menu?.let { level ->
+                            repeat(level.size()) { index ->
+                                val entry = level.getItem(index)
+                                current?.view?.findViewById<View>(entry.itemId)?.isSelected = entry.isChecked
+                            }
+                        }
+                    }
                     else -> {
                         // Reserve test requests NOW, before the visible 200ms exit,
                         // so a second popup cannot launch another test in that gap.

@@ -295,7 +295,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                     prepareConfigurationMenu(toolbar.menu)
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_misc)?.subMenu,
                         anchor, { onMenuItemClick(it) }, { reserveLatencyTestRequest(it) },
-                        { cancelLatencyTestReservation() })
+                        { cancelLatencyTestReservation() }, keepOpen = setOf(
+                            R.id.action_order_by_name, R.id.action_order_by_delay, R.id.action_layout_single,
+                            R.id.action_layout_double, R.id.action_order_custom, R.id.action_node_filter,
+                            R.id.action_hide_failed_nodes,
+                        ))
                 }
             })
         } else topBar.attachSelection(toolbar, titleRes)
@@ -565,6 +569,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         activeLatencyDialog?.cancel?.invoke()
         activeLatencyDialog = null
         cardLatencyResults = null
+        cardLatencyRenderQueue.clear()
         attachedLatencyCards.clear()
         latencyOverlay?.release()
         latencyOverlay = null
@@ -1171,7 +1176,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_order_custom -> {
+                item.isChecked = !item.isChecked
                 getCurrentGroupFragment()?.toggleCustomOrder()
+            }
+            R.id.action_node_filter -> BuiltInTemplatesFragment.showFilter(childFragmentManager)
+            R.id.action_hide_failed_nodes -> {
+                DataStore.hideFailedNodeCards = !DataStore.hideFailedNodeCards
+                item.isChecked = DataStore.hideFailedNodeCards
+                refreshTemplateOrdering()
             }
 
             R.id.action_edit_subscription_config -> {
@@ -1239,6 +1251,16 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun showTabGroupMenu(anchor: View, group: ProxyGroup) {
         val context = requireContext()
+
+        fun export(action: (LongArray?) -> Unit) {
+            if (searchQueryText.isBlank()) {
+                action(null)
+                return
+            }
+            val source = getCurrentGroupFragment()?.adapter
+            val matches = source?.exportMatches(group.id, searchQueryText, searchScope.current == SearchScopeController.Scope.GLOBAL)
+            if (matches == null) snackbar(R.string.node_export_search_pending).show() else action(matches)
+        }
 
         fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -1334,17 +1356,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         addRow { dashedDivider() }
         addRow {
             menuItem(getString(R.string.action_export_clipboard)) {
-                groupActions.toClipboard(group.id, group.displayName())
+                export { groupActions.toClipboard(group.id, group.displayName(), it) }
             }
         }
         addRow {
             menuItem(getString(R.string.action_export_file)) {
-                groupActions.toFile(group.id, group.displayName())
+                export { groupActions.toFile(group.id, group.displayName(), it) }
             }
         }
         addRow {
             menuItem(getString(R.string.group_export_yaml)) {
-                groupActions.toYaml(group.id, group.displayName())
+                export { groupActions.toYaml(group.id, group.displayName(), it) }
             }
         }
         addRow { dashedDivider() }
@@ -1464,7 +1486,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                 rows
             })
         }
-        if (changed > 0 && DataStore.isTestTokenActive(token)) GroupManager.postReload(groupId)
+        if (changed > 0 && DataStore.isTestTokenActive(token)) {
+            withContext(Dispatchers.Main.immediate) {
+                withTimeoutOrNull(1200L) {
+                    while (DataStore.isTestTokenActive(token)) {
+                        val list = getCurrentGroupFragment()?.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
+                        if (list?.canAnimateLatencyCards() != false) break
+                        kotlinx.coroutines.delay(60L)
+                    }
+                }
+            }
+            if (DataStore.isTestTokenActive(token)) GroupManager.postReload(groupId)
+        }
     }
 
     private class SupersededLatencyResults : kotlinx.coroutines.CancellationException()
@@ -1566,17 +1599,29 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var cardLatencyResults: CardLatencyResults<LatencyMeasurement>? = null
     private val attachedLatencyCards = HashMap<Long, MutableSet<GroupFragment.ConfigurationHolder>>()
 
-    private fun refreshCardLatency() {
-        attachedLatencyCards.values.forEach { holders -> holders.forEach { it.refreshLatency() } }
+    private val cardLatencyRenderQueue = CardLatencyRenderQueue<GroupFragment.ConfigurationHolder>(
+        postFrame = { view?.postOnAnimation(it) },
+        removeFrame = { view?.removeCallbacks(it) },
+    ) { holder, animate ->
+        traceLatency("NekoPro.latency.card") { holder.refreshLatency(animate = animate) }
     }
 
-    private fun renderLatencyChanges(changes: Map<Long, LatencyMeasurement>) {
-        // In a large burst, iterate the smaller of the dirty and attached ID sets.
+    private fun enqueueAttachedLatencyCards(animate: Boolean) {
+        if (view == null) return
+        attachedLatencyCards.values.forEach { holders ->
+            holders.forEach { cardLatencyRenderQueue.enqueue(it, animate) }
+        }
+    }
+
+    private fun enqueueLatencyChanges(changes: Map<Long, LatencyMeasurement>) {
+        // Late/offscreen cards read the current result at bind/attach; only attached cards need work.
         if (changes.size < attachedLatencyCards.size) {
-            changes.forEach { (id, result) -> attachedLatencyCards[id]?.forEach { it.refreshLatency(result = result) } }
+            changes.forEach { (id, result) ->
+                attachedLatencyCards[id]?.forEach { cardLatencyRenderQueue.enqueue(it, result.status == 1) }
+            }
         } else {
             attachedLatencyCards.forEach { (id, holders) ->
-                changes[id]?.let { result -> holders.forEach { it.refreshLatency(result = result) } }
+                changes[id]?.let { result -> holders.forEach { cardLatencyRenderQueue.enqueue(it, result.status == 1) } }
             }
         }
     }
@@ -1616,7 +1661,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     DataStore.isTestTokenActive(testToken)
                 ) {
                     traceLatency("NekoPro.latency.publish") {
-                        renderLatencyChanges(frame.changes)
+                        enqueueLatencyChanges(frame.changes)
                         renderProgress(frame.counts)
                     }
                 }
@@ -1625,17 +1670,32 @@ class ConfigurationFragment @JvmOverloads constructor(
             cards = live
             cardLatencyResults = live
             renderProgress(live.counts())
-            refreshCardLatency()
+            enqueueAttachedLatencyCards(animate = true)
             return live
         }
 
         fun stopCards() {
             val live = cards ?: return
-            if (live.stop() && cardLatencyResults === live) refreshCardLatency()
+            if (live.stop() && cardLatencyResults === live) enqueueAttachedLatencyCards(animate = false)
+        }
+
+        suspend fun awaitTerminalCardFrames() {
+            // Let the last results (or cancelled pending rows) settle in bounded UI batches
+            // before the single DAO reload invalidates the adapter. Never wait on a hidden window.
+            withTimeoutOrNull(300L) {
+                while (cards != null && cardLatencyResults === cards &&
+                    view?.isShown == true && view?.windowVisibility == View.VISIBLE &&
+                    cardLatencyRenderQueue.hasPending
+                ) awaitFrame()
+            }
         }
 
         fun releaseCards() {
-            if (cardLatencyResults === cards) cardLatencyResults = null
+            val live = cards ?: return
+            if (cardLatencyResults === live) {
+                cardLatencyRenderQueue.clear()
+                cardLatencyResults = null
+            }
             cards = null
         }
 
@@ -1653,7 +1713,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    internal data class LatencyMeasurement(val id: Long, val status: Int, val ping: Int, val error: String?)
+    internal data class LatencyMeasurement(val id: Long, val status: Int, val ping: Int, val error: String?) {
+        // Live measurements are constructed on probe workers, not during card rendering.
+        val failure = if (status > 1) LatencyFailure.fromSavedError(error) else null
+    }
 
     private fun showLatencyResult(test: TestDialog, interrupted: Boolean) {
         val counts = test.counts()
@@ -1677,6 +1740,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         activeTestHandle = null
                     }
                     test.notification = null
+                    test.awaitTerminalCardFrames()
                 }
                 persistLatencyResults(test, token, groupId)
             } catch (_: SupersededLatencyResults) {
@@ -1731,8 +1795,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         ) {
             try {
                 val isTcp = request.method == LatencyTestMethod.TCP
+                val blocked = nodeFilterKeywords(SagerNet.application)
                 val profiles = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) {
-                    !isTcp || it.requireBean().canTCPing()
+                    !NodeNameSearch.hidden(it.displayName(), blocked) && (!isTcp || it.requireBean().canTCPing())
                 }
                 if (profiles.isEmpty()) {
                     withContext(Dispatchers.Main.immediate) {
@@ -1746,7 +1811,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val concurrency = DataStore.connectionTestConcurrent
                 val tcp = if (isTcp) {
                     val group = SagerDatabase.groupDao.getById(request.groupId) ?: return@launch
-                    TcpLatencyTest(group.effectiveNodeDnsList(), group.requiresNodeDnsAdoption(), DataStore.connectionTestTimeoutMs)
+                    TcpLatencyTest(group, DataStore.connectionTestTimeoutMs)
                 } else null
                 val url = if (isTcp) null else UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
                 val live = withContext(Dispatchers.Main.immediate) {
@@ -2114,7 +2179,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         internal fun refreshTemplateOrdering() {
-            if (::proxyGroup.isInitialized && proxyGroup.order == GroupOrder.CUSTOM) adapter?.reloadProfiles()
+            if (::proxyGroup.isInitialized) adapter?.reloadProfiles()
         }
 
         internal fun toggleCustomOrder() = changeGroupOrder {
@@ -2143,9 +2208,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             val pf = requireParentFragment() as? ToolbarFragment ?: return
             val menu = pf.toolbar.menu
-            val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
+            menu.findItem(R.id.action_hide_failed_nodes)?.isChecked = DataStore.hideFailedNodeCards
             menu.findItem(R.id.action_order_custom)?.isChecked = NodeCardOrder.isCustom(proxyGroup.order)
             when (proxyGroup.order) {
                 GroupOrder.BY_NAME -> {
@@ -2156,14 +2221,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                     byDelay?.isChecked = true
                 }
 
-                GroupOrder.CUSTOM, GroupOrder.CUSTOM_MANUAL -> {
+                else -> {
                     // Exclusive submenu checks must all be cleared by turning off the current item.
                     menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, false)
-                    listOf(origin, byName, byDelay).forEach { it?.isChecked = false }
+                    listOf(byName, byDelay).forEach { it?.isChecked = false }
                     menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, true)
                 }
 
-                else -> origin?.isChecked = true
             }
 
             val layoutSingle = menu.findItem(R.id.action_layout_single)
@@ -2183,11 +2247,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            origin?.setOnMenuItemClickListener {
-                it.isChecked = true
-                setGroupOrder(GroupOrder.ORIGIN)
-                true
-            }
             byName?.setOnMenuItemClickListener {
                 it.isChecked = true
                 setGroupOrder(GroupOrder.BY_NAME)
@@ -2454,6 +2513,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             private var searchLoading: Job? = null
             private var appliedSearch: ProfileSearchGeneration.Request? = null
             private var membershipReloadPending = false
+            private var hasCustomFilter = false
+            fun exportMatches(id: Long, text: String, global: Boolean): LongArray? {
+                val query = pageQuery(text, global)
+                if (!hasCurrentSearchResult() || appliedSearch?.query != query) return null
+                if (!query.isGlobal && id != query.groupId) return LongArray(0)
+                return configurationIdList.toLongArray()
+            }
             fun hasCurrentSearchResult(): Boolean = appliedSearch?.let { searchGeneration.accepts(it) } == true
             fun cancelSearch() {
                 searchLoading?.cancel()
@@ -2494,15 +2560,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                         else -> dao.getIdsByGroup(query.groupId)
                     }
                     val hideAddress = DataStore.hideNodeAddress
+                    val hideFailed = DataStore.hideFailedNodeCards
+                    val blocked = nodeFilterKeywords(templateContext)
                     val liveIds = if (hidden.isEmpty()) ids else ids.filterNot { it in hidden }
-                    val lower = query.text.lowercase(java.util.Locale.ROOT)
-                    fun matches(entity: ProxyEntity): Boolean =
-                        if (hideAddress) {
-                            AddressRedactor.beanTitle(entity.requireBean(), true).lowercase().contains(lower) ||
-                                entity.displayType().lowercase().contains(lower)
-                        } else entity.displayName().lowercase().contains(lower) ||
-                            entity.displayType().lowercase().contains(lower) ||
-                            entity.displayAddress().lowercase().contains(lower)
+                    val matches = query.text.takeIf(String::isNotBlank)?.let(NodeNameSearch::compile)
                     val customKey = if (order == GroupOrder.CUSTOM) {
                         try {
                             BuiltInTemplates.ordering(templateContext)
@@ -2515,7 +2576,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                             null
                         }
                     } else null
-                    val ordered = if (lower.isBlank() && order != GroupOrder.BY_NAME && customKey == null) liveIds else {
+                    val ordered = if (matches == null && blocked.isEmpty() && !hideFailed &&
+                        order != GroupOrder.BY_NAME && customKey == null) liveIds else {
                         val labels = ArrayList<Pair<Long, String>>()
                         val customLabels = ArrayList<Pair<Long, BuiltInTemplates.SortKey>>()
                         for (page in liveIds.chunked(128)) {
@@ -2523,7 +2585,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                             val rows = dao.getEntities(page).associateBy { it.id }
                             for (id in page) {
                                 val row = rows[id] ?: continue
-                                if (lower.isNotBlank() && !matches(row)) continue
+                                if (hideFailed && NodeNameSearch.isFailed(row.status) ||
+                                    NodeNameSearch.hidden(row.displayName(), blocked)) continue
+                                if (matches != null) {
+                                    val fields = if (hideAddress) listOf(
+                                        AddressRedactor.beanTitle(row.requireBean(), true), row.displayType(),
+                                    ) else listOf(row.displayName(), row.displayType(), row.displayAddress())
+                                    if (!matches(fields)) continue
+                                }
                                 if (customKey != null) {
                                     customLabels.add(id to customKey(row.displayName(), row.displayType()))
                                     continue
@@ -2554,12 +2623,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val additions = ordered.subList(start, stage.visibleThrough)
                         val accepted = onMainDispatcher {
                             if (!isAdded || view == null || adapter !== this@ConfigurationAdapter ||
-                                !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress
+                                !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress ||
+                                hideFailed != DataStore.hideFailedNodeCards
                             ) return@onMainDispatcher false
                             val membership = changes?.takeIf { start == 0 && base === configurationIdList &&
                                 optimisticOrder == order }
                             if (start == 0) {
                                 optimisticOrder = order
+                                hasCustomFilter = blocked.isNotEmpty()
                                 pendingLoads.values.toList().forEach { it.cancel() }
                                 pendingLoads.clear()
                                 if (membership == null) configurationList.clear()
@@ -2641,7 +2712,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                     } else {
                         optimisticOrder = NodeCardOrder.afterDrag(moveOrder)
-                        NodeCardOrderStore.save(proxyGroup.id, moveOrder, configurationIdList.toList(), ::reloadProfiles)
+                        NodeCardOrderStore.save(proxyGroup.id, moveOrder, configurationIdList.toList(),
+                            preserveHiddenSlots = hasCustomFilter || DataStore.hideFailedNodeCards, onFailure = ::reloadProfiles)
                     }
                 }
                 deferredFilter?.let {
@@ -2657,7 +2729,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     if (view == null || adapter !== this@ConfigurationAdapter || profile.id in configurationIdList) return@post
                     if (profile.id in (parentFragment as? ConfigurationFragment)?.pendingNodeDeletion?.hiddenIds.orEmpty()) return@post
                     if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
-                    if (beforeMove != null || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
+                    if (hasCustomFilter || DataStore.hideFailedNodeCards || beforeMove != null || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
                         proxyGroup.order != GroupOrder.ORIGIN) {
                         reloadProfiles()
                         return@post
@@ -2673,7 +2745,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
                     if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
-                    if (!hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true) {
+                    if (hasCustomFilter || DataStore.hideFailedNodeCards || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true) {
                         reloadProfiles()
                         return@post
                     }
@@ -2933,15 +3005,15 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun detachLatency() {
                 latencyAttached = false
                 indexLatency(null)
-                cardLatency.reset()
-                renderedLatency = null
                 addressMotion.finish()
             }
 
             private fun indexLatency(id: Long?) {
                 if (id == indexedLatencyId) return
-                val cards = (parentFragment as? ConfigurationFragment)?.attachedLatencyCards
+                val parent = parentFragment as? ConfigurationFragment
+                val cards = parent?.attachedLatencyCards
                 indexedLatencyId?.let { old ->
+                    parent?.cardLatencyRenderQueue?.remove(this)
                     val holders = cards?.get(old)
                     if (holders != null && holders.remove(this) && holders.isEmpty()) cards.remove(old)
                 }
@@ -2949,17 +3021,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
             }
 
-            internal fun refreshLatency(force: Boolean = false, result: LatencyMeasurement? = null,
-                                        animate: Boolean = true) {
+            internal fun refreshLatency(force: Boolean = false, animate: Boolean = true) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
                 val live = pf.cardLatencyResults
-                if (result == null && live?.isPending(itemId) == true) {
-                    cardLatency.showPending(defaultStatusColors.defaultColor, animate && latencyAttached)
+                val canAnimate = animate && latencyAttached &&
+                    (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+                if (live?.isPending(itemId) == true) {
+                    cardLatency.showPending(defaultStatusColors.defaultColor, canAnimate)
                     return
                 }
-                val measurement = result ?: live?.result(itemId) ?: LatencyMeasurement(
+                val measurement = live?.result(itemId) ?: LatencyMeasurement(
                     proxyEntity.id, proxyEntity.status, proxyEntity.ping, proxyEntity.error,
                 )
                 val changed = renderedLatency != measurement
@@ -2970,7 +3043,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                     return
                 }
                 renderedLatency = measurement
-                cardLatency.showResult(animate && latencyAttached) { bindLatencyResult(pf, proxyEntity, measurement) }
+                cardLatency.showResult(canAnimate && measurement.status == 1) {
+                    bindLatencyResult(pf, proxyEntity, measurement)
+                }
             }
 
             private fun bindLatencyResult(pf: ConfigurationFragment, proxyEntity: ProxyEntity,
@@ -2979,17 +3054,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileStatus.isClickable = false
                 if (measurement.status == 1) {
                     val pingText = getString(R.string.available, measurement.ping)
-                    profileStatus.text = pingText
+                    if (!android.text.TextUtils.equals(profileStatus.text, pingText)) profileStatus.text = pingText
                     profileStatus.setTextColor(requireContext().getColour(R.color.surge_green))
                 } else if (measurement.status > 1) {
                     profileStatus.setTextColor(requireContext().getColour(R.color.surge_red))
                     val rawError = measurement.error.orEmpty()
-                    val label = when (LatencyFailure.fromSavedError(rawError)) {
+                    val label = when (measurement.failure) {
                         LatencyFailure.TIMEOUT -> R.string.connection_test_timeout
-                        LatencyFailure.UNAVAILABLE -> R.string.unavailable
                         LatencyFailure.CONNECTION_RESET -> R.string.connection_test_reset
+                        else -> R.string.unavailable
                     }
-                    profileStatus.setText(label)
+                    val text = getText(label)
+                    if (!android.text.TextUtils.equals(profileStatus.text, text)) profileStatus.text = text
                     if (rawError.isNotBlank()) {
                         profileStatus.setOnClickListener {
                             val ctx = context ?: return@setOnClickListener
@@ -3012,7 +3088,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                     }
                 } else {
-                    profileStatus.text = ""
+                    if (profileStatus.text.isNotEmpty()) profileStatus.text = ""
                     profileStatus.setTextColor(defaultStatusColors)
                 }
             }

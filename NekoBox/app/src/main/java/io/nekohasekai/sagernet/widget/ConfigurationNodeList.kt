@@ -23,6 +23,16 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private val decoratedBounds = Rect()
     private var modePreDraw: OneShotPreDrawListener? = null
     private var modeAnimator: ValueAnimator? = null
+    private var lastVerticalScroll = -100L
+
+    // Thumb seeks/scrollBy can move content without changing RecyclerView's scroll state.
+    internal fun canAnimateLatencyCards(): Boolean = scrollState == SCROLL_STATE_IDLE &&
+        android.os.SystemClock.uptimeMillis() - lastVerticalScroll >= 100L
+
+    override fun onScrolled(dx: Int, dy: Int) {
+        super.onScrolled(dx, dy)
+        if (dy != 0) lastVerticalScroll = android.os.SystemClock.uptimeMillis()
+    }
 
     internal fun transitionLayout(animate: Boolean = true, change: () -> Unit) {
         finishLayoutChange()

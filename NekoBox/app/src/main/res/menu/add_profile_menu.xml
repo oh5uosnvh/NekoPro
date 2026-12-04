@@ -60,7 +60,6 @@
             <item android:id="@+id/action_order" android:title="@string/compact_sort_appearance">
                 <menu>
                     <group android:id="@+id/group_order_items" android:checkableBehavior="single">
-                        <item android:id="@+id/action_order_origin" android:title="@string/group_order_origin" />
                         <item android:id="@+id/action_order_by_name" android:title="@string/group_order_by_name" />
                         <item android:id="@+id/action_order_by_delay" android:title="@string/group_order_by_delay" />
                     </group>
@@ -68,9 +67,17 @@
                         <item android:id="@+id/action_layout_single" android:title="@string/layout_single" />
                         <item android:id="@+id/action_layout_double" android:title="@string/layout_double" />
                     </group>
+                    <group android:id="@+id/group_node_visibility">
+                        <item android:id="@+id/action_hide_failed_nodes" android:title="@string/node_hide_failed" android:checkable="true" />
+                    </group>
                 </menu>
             </item>
-            <item android:id="@+id/action_order_custom" android:title="@string/group_order_custom" android:checkable="true" />
+            <item android:id="@+id/action_node_custom" android:title="@string/node_custom_menu">
+                <menu>
+                    <item android:id="@+id/action_order_custom" android:title="@string/group_order_custom" android:checkable="true" />
+                    <item android:id="@+id/action_node_filter" android:title="@string/node_custom_filter" />
+                </menu>
+            </item>
         </menu>
     </item>
 </menu>

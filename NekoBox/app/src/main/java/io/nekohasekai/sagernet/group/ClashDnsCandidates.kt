@@ -44,7 +44,21 @@ internal object ClashDnsCandidates {
         val recommended: List<String> = auto,
         val smart: List<String> = recommended,
         val enabled: Boolean = true,
-    )
+        val privatePolicy: GroupDnsPolicy = GroupDnsPolicy.Empty,
+        val matchesPrivateNode: Boolean = false,
+    ) {
+        /** A concrete private rule must apply to a node; ordinary/default DNS is not a candidate. */
+        fun privateCandidates(): Profile? {
+            if (!matchesPrivateNode) return null
+            fun rows(category: Category, rules: Map<String, List<String>>) = rules.flatMap { (pattern, servers) ->
+                servers.map { Row(category, pattern, it, Status.SELECTABLE) }
+            }
+            val choices = rows(Category.NODE_POLICY, privatePolicy.serverRules) + rows(Category.POLICY, privatePolicy.rules)
+            return Profile(choices, emptyList(), true, false,
+                smart = choices.mapNotNull(Row::selectable).distinct(), privatePolicy = privatePolicy,
+                matchesPrivateNode = true)
+        }
+    }
 
     /**
      * Default inspection clients, most likely to return a complete profile first.
@@ -233,9 +247,63 @@ internal object ClashDnsCandidates {
                 dns[key], domains, listener, preferH3, automatic = false,
             ).ifEmpty { recommended }
         }
+        val (policy, privatePatterns) = if (truncated || dns["enable"] == false) {
+            GroupDnsPolicy.Empty to emptySet()
+        } else privatePolicy(dns, listener, preferH3)
+        val matchesPrivateNode = nodeAddresses.asSequence().filterNot(GroupHosts::isIp)
+            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.any { node ->
+                val nodeRule = GroupHosts.bestMatch(policy.serverRules, node)
+                if (nodeRule != null) Category.NODE_POLICY to nodeRule in privatePatterns else
+                    GroupHosts.bestMatch(policy.rules, node)?.let { Category.POLICY to it in privatePatterns } == true
+            }
         // An excerpt can support review with known group nodes, but cannot prove the full configuration.
         return Profile(rows, if (fullProfile) automatic else emptyList(), true, truncated,
-            recommended = if (fullProfile) recommended else emptyList(), smart = smart, enabled = dns["enable"] != false)
+            recommended = if (fullProfile) recommended else emptyList(), smart = smart, enabled = dns["enable"] != false,
+            privatePolicy = policy, matchesPrivateNode = matchesPrivateNode)
+    }
+
+    /**
+     * pre26 imports concrete domain selectors and omits dynamic geosite/rule-set/regexp selectors.
+     * Only explicit domain scope can distinguish a subscription policy from ordinary public defaults.
+     * Keep public DoT/DoH fallbacks in a real private chain and keep public-only overrides where they
+     * intersect it (e.g. an exact public exception inside a private suffix).
+     */
+    private fun privatePolicy(dns: Map<*, *>, listener: String?, preferH3: Boolean):
+        Pair<GroupDnsPolicy, Set<Pair<Category, String>>> {
+        val privatePatterns = mutableSetOf<Pair<Category, String>>()
+        fun rules(category: Category): Map<String, List<String>> = linkedMapOf<String, List<String>>().apply {
+            for ((rawKey, rawValue) in (dns[category.key] as? Map<*, *>).orEmpty()) {
+                val selector = (rawKey as? String)?.trim()?.takeIf(::safeText) ?: continue
+                if (selector.substringBefore(':').lowercase() in setOf("geosite", "rule-set", "regexp") && ':' in selector) continue
+                val patterns = selector.split(',').map { key ->
+                    val raw = key.trim()
+                    val domain = when {
+                        raw.startsWith("domain:", true) -> raw.substring(7)
+                        raw.startsWith("domain-suffix:", true) -> "+." + raw.substring(14)
+                        else -> raw
+                    }
+                    runCatching { GroupHosts.pattern(domain) }.getOrNull()
+                }
+                if (patterns.any { it == null } || patterns.size > MAX_ROWS || size + patterns.size > MAX_ROWS) continue
+                val keys = patterns.filterNotNull()
+                if (keys.distinct().size != keys.size || keys.any { it in this }) throw IllegalArgumentException()
+                val values = rawValue as? List<*> ?: listOf(rawValue)
+                if (values.size !in 1..GroupDnsPolicy.MAX_SERVERS) continue
+                val chain = values.map { inspect(it, listener, preferH3) }
+                if (chain.any { it.status != Status.SELECTABLE || it.lossy }) continue
+                if (chain.any { it.privateDoh }) keys.forEach { privatePatterns.add(category to it) }
+                keys.forEach { put(it, chain.map { server -> checkNotNull(server.label) }.distinct()) }
+            }
+        }
+        return try {
+            val general = rules(Category.POLICY)
+            val server = rules(Category.NODE_POLICY)
+            if (privatePatterns.isEmpty()) GroupDnsPolicy.Empty to emptySet()
+            else GroupDnsPolicy(general, server) to privatePatterns
+        } catch (_: IllegalArgumentException) {
+            // Ambiguous normalized selectors must not broaden a private policy.
+            GroupDnsPolicy.Empty to emptySet()
+        }
     }
 
     private fun commonPrivatePolicy(value: Any?, listener: String?, preferH3: Boolean): List<String> {

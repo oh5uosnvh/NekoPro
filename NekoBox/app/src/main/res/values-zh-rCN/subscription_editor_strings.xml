@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_config_recovery_complete">已从当前节点恢复</string>
+    <plurals name="group_config_recovery_excluded">
+        <item quantity="other">已恢复 · %d 个节点未纳入草稿</item>
+    </plurals>
+    <plurals name="group_config_recovery_none">
+        <item quantity="other">无法恢复 %d 个节点</item>
+    </plurals>
+    <plurals name="subscription_config_convert_unsupported">
+        <item quantity="other">有 %d 个节点无法无损转换为标准链接，草稿未更改。</item>
+    </plurals>
+</resources>

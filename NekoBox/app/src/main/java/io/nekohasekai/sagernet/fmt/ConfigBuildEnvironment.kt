@@ -1,10 +1,14 @@
 package io.nekohasekai.sagernet.fmt
 
+import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupHostMapping
 import moe.matsuri.nb4a.SingBoxOptionsUtil
 
 /** Platform inputs only. Tests still execute the complete production ConfigBuilder and merges. */
@@ -17,6 +21,7 @@ interface ConfigBuildEnvironment {
             else ""
         }
     fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList()
+    fun groupDohSource(group: ProxyGroup): String? = null
     fun profiles(ids: List<Long>): List<ProxyEntity> = SagerDatabase.proxyDao.getEntities(ids)
     fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
     fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)
@@ -44,18 +49,28 @@ interface ConfigBuildEnvironment {
     val globalAllowInsecure get() = DataStore.globalAllowInsecure
 }
 
+internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy = group.effectiveDohPolicy {
+    if (group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
+        group.subscription?.autoAdoptNodeDns != true)) return@effectiveDohPolicy GroupDnsPolicy.Empty
+    val source = groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty
+    val nodes = groupProfiles(group.id).flatMap { GroupHostMapping.entryAddresses(it.requireBean()) }
+    ClashDnsCandidates.parse(source, nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
+        .privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+}
+
+internal fun ConfigBuildEnvironment.unscopedNodeDns(group: ProxyGroup, policy: GroupDnsPolicy): List<String> =
+    // A legacy adopted list is a projection of the policy, not a default resolver.
+    if (!policy.isEmpty && group.dohOverride == null && group.manualNodeDns() == null) emptyList()
+    else groupNodeDns(group)
+
 internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
     override fun groupHosts(group: ProxyGroup): Map<String, List<String>> =
         if (group.type == io.nekohasekai.sagernet.GroupType.SUBSCRIPTION || group.hostsOverride != null)
             super.groupHosts(group) // preserve subscription Hosts used by application lookups, too
         else io.nekohasekai.sagernet.group.GroupDnsManagement.inheritedHosts(group)
 
-    override fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList {
-        val source = io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText
-        if (source == null) emptyList() else io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(
-            source, io.nekohasekai.sagernet.group.GroupDnsManagement.nodeAddresses(group.id),
-        ).auto
-    }
+    override fun groupDohSource(group: ProxyGroup): String? =
+        io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText
 
     override fun rules(): List<RuleEntity> =
         io.nekohasekai.sagernet.database.DefaultRouteStore.enabledRules(SagerDatabase.instance)

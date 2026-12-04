@@ -12,7 +12,8 @@ import java.io.InputStream
 
 object BuiltInTemplates {
     enum class Kind(internal val fileName: String) {
-        CONFIG("config.yaml"), REGION("region.yaml"), FLAG("flag.yaml"), ORDER("order.yaml"), SCRIPT("conversion.txt"),
+        CONFIG("config.yaml"), REGION("region.yaml"), FLAG("flag.yaml"), ORDER("order.yaml"),
+        FILTER("filter.txt"), SCRIPT("conversion.txt"),
     }
 
     class TemplateException internal constructor(val kind: Kind, private val error: Error) :

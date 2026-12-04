@@ -74,6 +74,11 @@ class AppUpdatePolicyTest {
         )
     }
 
+    @Test(expected = IllegalStateException::class)
+    fun parseLatestReleaseRejectsPreview() {
+        AppUpdatePolicy.parseLatestRelease("""{"tag_name":"1.15.0-mg.5","prerelease":true}""")
+    }
+
     @Test
     fun allowedReleaseUrlRejectsSchemesAndForeignRepos() {
         assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/Siu-Leung/NekoPro/releases/tag/v1.5.0"))
@@ -83,6 +88,28 @@ class AppUpdatePolicyTest {
         assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("intent://github.com/oh5uosnvh/NekoPro/releases/tag/v1.2.2"))
         assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/oh5uosnvh/NekoPro/releases/../../../attacker/evil/releases/tag/v1"))
         assertFalse(AppUpdatePolicy.isAllowedReleaseUrl("https://github.com/oh5uosnvh/NekoPro/releases/%2e%2e/%2e%2e/attacker/evil"))
+    }
+
+    @Test
+    fun mgReleaseUsesThePublishedApkBuildInsteadOfThePublicTag() {
+        assertEquals("https://github.com/oh5uosnvh/NekoPro", AppUpdatePolicy.REPOSITORY_URL)
+        assertEquals("https://api.github.com/repos/oh5uosnvh/NekoPro/releases/latest", AppUpdatePolicy.LATEST_RELEASE_API_URL)
+        val mg4 = AppUpdatePolicy.parseLatestRelease("""{
+            "tag_name":"1.15.0-mg.4",
+            "html_url":"https://github.com/oh5uosnvh/NekoPro/releases/tag/1.15.0-mg.4",
+            "assets":[
+              {"name":"NekoBox-Neko-Pro-1.5.0-mg-cardstyle.29-arm64-v8a.apk"},
+              {"name":"NekoBox-Neko-Pro-1.5.0-mg-cardstyle.29-x86_64.apk"},
+              {"name":"SHA256SUMS.txt"}
+            ]
+        }""")
+        assertEquals("Neko-Pro-1.5.0-mg-cardstyle.29", mg4.apkVersionName)
+        assertTrue(AppUpdatePolicy.isUpdateAvailable("Neko-Pro-1.5.0-mg-cardstyle.28", mg4))
+        assertFalse(AppUpdatePolicy.isUpdateAvailable("Neko-Pro-1.5.0-mg-cardstyle.29", mg4))
+        assertFalse(AppUpdatePolicy.isUpdateAvailable("Neko-Pro-1.5.0-mg-cardstyle.30", mg4))
+        assertFalse(AppUpdatePolicy.isUpdateAvailable("Neko-Pro-1.5.0-mg-cardstyle.30", mg4.copy(apkVersionName = null)))
+        assertTrue(AppUpdatePolicy.isUpdateAvailable("Neko-Pro-1.5.0-mg-cardstyle.30",
+            mg4.copy(apkVersionName = "Neko-Pro-1.5.0-mg-cardstyle.31")))
     }
 
     @Test

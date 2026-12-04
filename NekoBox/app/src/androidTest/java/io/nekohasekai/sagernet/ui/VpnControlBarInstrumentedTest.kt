@@ -234,6 +234,39 @@ class VpnControlBarInstrumentedTest {
         }
     }
 
+    @Test fun stoppedReadoutsConsumeTouchBeforeItReachesTheNodeCard() {
+        var nodeClicks = 0
+        var starts = 0
+        var tests = 0
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var root: android.widget.FrameLayout
+            lateinit var bar: VpnControlBar
+            scenario.onActivity { host ->
+                root = android.widget.FrameLayout(host)
+                bar = VpnControlBar(host)
+                root.addView(View(host).apply { setOnClickListener { nodeClicks++ } },
+                    android.widget.FrameLayout.LayoutParams(-1, -1))
+                root.addView(bar, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+                bar.onTest { tests++ }
+                bar.onToggle { starts++ }
+                bar.renderState(BaseService.State.Stopped)
+                host.setContentView(root)
+            }
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            for (id in listOf(R.id.vpn_bar_up_arrow, R.id.vpn_bar_status, R.id.vpn_bar_toggle)) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity {
+                    assertTrue(bar.isLaidOut)
+                    tap(root, bar.findViewById(id))
+                }
+            }
+            instrumentation.waitForIdleSync()
+        }
+        assertEquals(0, nodeClicks)
+        assertEquals(0, tests)
+        assertEquals(1, starts)
+    }
+
     private fun runOnMain(test: (VpnControlBar) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
@@ -258,7 +291,7 @@ class VpnControlBarInstrumentedTest {
     private fun topOf(child: View, root: View): Int =
         if (child === root) 0 else child.top + topOf(child.parent as View, root)
 
-    private fun tap(bar: VpnControlBar, child: View) {
+    private fun tap(bar: View, child: View) {
         val t = SystemClock.uptimeMillis()
         val x = leftOf(child, bar) + child.width / 2f
         val y = topOf(child, bar) + child.height / 2f

@@ -15,13 +15,15 @@ internal class GroupSearchAnimator(
     private val isCard: (RecyclerView.ViewHolder) -> Boolean,
 ) : SimpleItemAnimator() {
     private enum class Kind { ADD, REMOVE, MOVE, REVEAL }
-    private data class Pose(val alpha: Float = 1f, val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
-        fun apply(holder: RecyclerView.ViewHolder) = with(holder.itemView) {
-            this.alpha = this@Pose.alpha
-            scaleX = scale
-            scaleY = scale
-            translationX = x
-            translationY = y
+    private data class Pose(val alpha: Float = 1f, val scale: Float = 1f, val offsetY: Float = 0f) {
+        fun apply(holder: RecyclerView.ViewHolder) {
+            val view = holder.itemView
+            view.alpha = alpha
+            view.scaleX = scale
+            view.scaleY = scale
+            // This is a vertical list. View.x/y are layout position + translation, not offsets.
+            view.translationX = 0f
+            view.translationY = offsetY
         }
     }
     private data class Motion(val kind: Kind, val from: Pose, val to: Pose, var animator: ValueAnimator? = null)
@@ -45,6 +47,11 @@ internal class GroupSearchAnimator(
 
     fun releaseFromTouch(holder: RecyclerView.ViewHolder) {
         touchOwned.remove(holder)
+    }
+
+    /** Do not dispatch RecyclerView animation callbacks from a bind or clobber an active owner. */
+    fun resetIfUnowned(holder: RecyclerView.ViewHolder) {
+        if (holder !in touchOwned && holder !in pending && holder !in running) rest.apply(holder)
     }
 
     override fun recordPreLayoutInformation(state: RecyclerView.State, viewHolder: RecyclerView.ViewHolder,
@@ -71,28 +78,28 @@ internal class GroupSearchAnimator(
     }
 
     private fun reveal(holder: RecyclerView.ViewHolder): Boolean =
-        queue(holder, Motion(Kind.REVEAL, currentPose(holder), Pose()))
+        queue(holder, Motion(Kind.REVEAL, currentPose(holder), rest))
 
     override fun animateAdd(holder: RecyclerView.ViewHolder): Boolean =
-        queue(holder, Motion(Kind.ADD, hidden, Pose()))
+        queue(holder, Motion(Kind.ADD, hidden, rest))
 
     override fun animateAppearance(holder: RecyclerView.ViewHolder, pre: ItemHolderInfo?, post: ItemHolderInfo): Boolean =
         if ((pre as? PreLayout)?.reveal == true) animateAdd(holder)
         else super.animateAppearance(holder, pre, post)
 
     private fun currentPose(holder: RecyclerView.ViewHolder): Pose = with(holder.itemView) {
-        Pose(alpha, scaleX, translationX, translationY)
+        Pose(alpha, scaleX, translationY)
     }
 
     override fun animateRemove(holder: RecyclerView.ViewHolder): Boolean {
         val from = currentPose(holder)
-        return queue(holder, Motion(Kind.REMOVE, from, hidden.copy(x = from.x, y = from.y)))
+        return queue(holder, Motion(Kind.REMOVE, from, hidden.copy(offsetY = from.offsetY)))
     }
 
     override fun animateMove(holder: RecyclerView.ViewHolder, fromX: Int, fromY: Int, toX: Int, toY: Int): Boolean {
-        val view = holder.itemView
-        val from = Pose(view.alpha, view.scaleX, fromX - toX + view.translationX, fromY - toY + view.translationY)
-        return queue(holder, Motion(Kind.MOVE, from, Pose()))
+        val current = currentPose(holder)
+        val from = current.copy(offsetY = fromY - toY + current.offsetY)
+        return queue(holder, Motion(Kind.MOVE, from, rest))
     }
 
     private fun queue(holder: RecyclerView.ViewHolder, motion: Motion): Boolean {
@@ -113,7 +120,7 @@ internal class GroupSearchAnimator(
         running.putAll(batch)
         val afterExit = if (batch.values.any { it.kind == Kind.REMOVE || it.kind == Kind.REVEAL }) removeDuration else 0L
         val movingCards = if (searching()) batch.entries.filter { (holder, motion) ->
-            isCard(holder) && motion.kind == Kind.MOVE && motion.from.y != 0f
+            isCard(holder) && motion.kind == Kind.MOVE && motion.from.offsetY > 0f
         }.sortedBy { it.key.itemView.top }.mapIndexed { index, entry ->
             entry.key to GroupNameOrder.retainedMoveDelay(index)
         }.toMap() else emptyMap()
@@ -133,6 +140,7 @@ internal class GroupSearchAnimator(
                 }
                 interpolator = LinearInterpolator()
                 addUpdateListener {
+                    if (running[holder] !== motion) return@addUpdateListener
                     val fraction = it.animatedValue as Float
                     val cut = removeDuration.toFloat() / (removeDuration + addDuration)
                     val (from, to, progress) = when {
@@ -143,7 +151,7 @@ internal class GroupSearchAnimator(
                     val eased = ContentMotion.easing.getInterpolation(progress)
                     fun between(start: Float, end: Float) = start + (end - start) * eased
                     Pose(between(from.alpha, to.alpha), between(from.scale, to.scale),
-                        between(from.x, to.x), between(from.y, to.y)).apply(holder)
+                        between(from.offsetY, to.offsetY)).apply(holder)
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
@@ -156,10 +164,14 @@ internal class GroupSearchAnimator(
     }
 
     override fun endAnimation(item: RecyclerView.ViewHolder) {
-        val motion = pending.remove(item) ?: running.remove(item) ?: return
-        motion.animator?.removeAllListeners()
-        motion.animator?.cancel()
-        Pose().apply(item)
+        val motion = pending.remove(item) ?: running.remove(item)
+        motion?.animator?.apply {
+            removeAllUpdateListeners()
+            removeAllListeners()
+            cancel()
+        }
+        if (item !in touchOwned) rest.apply(item)
+        if (motion == null) return
         dispatchEnd(item, motion.kind)
         if (!isRunning) dispatchAnimationsFinished()
     }
@@ -179,6 +191,7 @@ internal class GroupSearchAnimator(
 
     companion object {
         val RevealPayload = Any()
+        private val rest = Pose()
         private val hidden = Pose(alpha = 0f, scale = ContentMotion.MIN_SCALE)
     }
 }

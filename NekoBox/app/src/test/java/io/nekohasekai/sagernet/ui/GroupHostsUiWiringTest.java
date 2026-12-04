@@ -25,14 +25,17 @@ public class GroupHostsUiWiringTest {
     @Test public void unifiedManagerKeepsBothTabsAndActionsWired() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected.target)"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(loadTarget(group).target)"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected.target, forHosts = true.takeIf { hosts })"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(loadTarget(group).target, forHosts)"));
+        assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses)"));
+        assertTrue(helper.contains("draft.doh.autofill(privateCandidates.privatePolicy.toEditorText())"));
+        assertTrue(helper.contains("mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)"));
         assertFalse(helper.contains("|| selected.canFetch"));
         assertTrue(helper.contains("GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)"));
         assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
         assertTrue(helper.contains("candidates.chunked(2)"));
         assertTrue(helper.contains("val picker = BottomChoiceSheet("));
-        assertTrue(helper.contains("picker = candidateSheet(activity, R.string.group_dns_candidates_title"));
+        assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_candidates_title"));
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_manager_hosts_candidates"));
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
@@ -78,7 +81,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(screen.contains("inflater.inflate(R.layout.layout_appbar, this, false)"));
         assertTrue(screen.contains("toolbar.setTitle(R.string.built_in_templates_title)"));
         assertTrue(screen.contains("showNavigationPopup(anchor)"));
-        assertTrue(screen.contains("listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.SCRIPT)"));
+        assertTrue(screen.contains("listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.FILTER, Kind.SCRIPT)"));
         assertTrue(screen.contains("ActivityResultContracts.OpenDocument()"));
         assertTrue(screen.contains("BuiltInTemplates.read(app, kind)"));
         assertTrue(screen.contains("BuiltInTemplates.save(app, kind, text)"));

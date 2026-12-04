@@ -1,6 +1,35 @@
 package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+
+internal fun selectedPolicyEndpoints(current: String): String {
+    if (!GroupDnsPolicy.isYaml(current)) return ""
+    val policy = runCatching { GroupDnsPolicy.parse(current) }.getOrNull() ?: return ""
+    return (policy.serverRules.values + policy.rules.values).flatten().distinct().joinToString("\n")
+}
+
+/** Keep each source rule and its own fallback order; never save a scoped URL as a group default. */
+internal fun mergeDetectedPolicy(current: String, source: GroupDnsPolicy, selected: Set<String>): String {
+    val existing = when {
+        GroupDnsPolicy.isYaml(current) -> GroupDnsPolicy.parse(current)
+        current.isBlank() -> GroupDnsPolicy.Empty
+        else -> GroupDnsPolicy(servers = current.lineSequence().map(String::trim)
+            .filter(String::isNotEmpty).distinct().toList())
+    }
+    fun merge(
+        saved: Map<String, List<String>>, candidates: Map<String, List<String>>,
+    ): Map<String, List<String>> = saved.toMutableMap().apply {
+        for ((pattern, chain) in candidates) {
+            val chosen = chain.filter { it in selected }
+            val merged = mergeDetectedDoh(saved[pattern].orEmpty().joinToString("\n"),
+                chosen.joinToString("\n"), chain.toSet()).lineSequence().filter(String::isNotEmpty).toList()
+            if (merged.isEmpty()) remove(pattern) else put(pattern, merged)
+        }
+    }
+    return GroupDnsPolicy(merge(existing.rules, source.rules), merge(existing.serverRules, source.serverRules),
+        existing.servers, existing.bootstrap.ifEmpty { source.bootstrap }).toEditorText()
+}
 
 /** Only the validated, node-scoped resolver chain can fill DoH automatically. */
 internal fun detectedDohDraft(profile: ClashDnsCandidates.Profile): String = profile.auto.joinToString("\n")

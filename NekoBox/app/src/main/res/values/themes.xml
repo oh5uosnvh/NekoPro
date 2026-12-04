@@ -1,6 +1,8 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme (Surge-inspired neutral canvas + elevated surfaces). -->
     <style name="Theme.SagerNet" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:editTextStyle">@style/Widget.NekoPro.EditText.Platform</item>
+        <item name="editTextStyle">@style/Widget.NekoPro.EditText</item>
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Activity</item>
         <item name="preferenceTheme">@style/ThemeOverlay.UiUnified.Preferences</item>
         <item name="actionBarStyle">@style/Widget.MaterialComponents.ActionBar.Solid</item>
@@ -59,6 +61,8 @@
     </style>
 
     <style name="Theme.SagerNet.Dialog" parent="Theme.MaterialComponents.DayNight.Dialog.Alert">
+        <item name="android:editTextStyle">@style/Widget.NekoPro.EditText.Platform</item>
+        <item name="editTextStyle">@style/Widget.NekoPro.EditText</item>
         <item name="android:windowAnimationStyle">@style/Animation.UiUnified.Activity</item>
         <item name="preferenceTheme">@style/ThemeOverlay.UiUnified.Preferences</item>
         <item name="actionBarStyle">@style/Widget.MaterialComponents.ActionBar.Solid</item>
@@ -170,6 +174,13 @@
     <style name="ShapeAppearance.SagerNet.Dialog" parent="ShapeAppearance.MaterialComponents.MediumComponent">
         <item name="cornerFamily">rounded</item>
         <item name="cornerSize">@dimen/ui_unified_popup_radius</item>
+    </style>
+
+    <style name="Widget.NekoPro.EditText.Platform" parent="android:Widget.Material.EditText">
+        <item name="android:textCursorDrawable">@drawable/nekopro_text_cursor</item>
+    </style>
+    <style name="Widget.NekoPro.EditText" parent="Widget.AppCompat.EditText">
+        <item name="android:textCursorDrawable">@drawable/nekopro_text_cursor</item>
     </style>
 
     <style name="Widget.NekoPro.InsetInput" parent="Widget.MaterialComponents.TextInputLayout.OutlinedBox">

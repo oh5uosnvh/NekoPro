@@ -3,9 +3,12 @@ package io.nekohasekai.sagernet.group
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.toUniversalLink
+import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
+import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.StringReader
 import kotlinx.coroutines.CancellationException
+import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okio.ByteString.Companion.decodeBase64
@@ -136,17 +139,21 @@ internal object SubscriptionEditorFormat {
             hasFlowProxies(text.removePrefix("\uFEFF"))
         ) return Draft(text, Format.YAML)
         val nodes = RawUpdater.validateEditableConfig(text, preserveJsonGraph = preserveJsonGraph)
-        return Draft(writeLinks(nodes), Format.LINKS)
+        // Loading an old raw import is not a request for pure links. Preserve its local
+        // editor envelope if the native graph or connection options have no standard URI.
+        return Draft(writeLinks(nodes, allowLocalEnvelope = true), Format.LINKS, yamlContext)
     }
 
-    suspend fun convert(draft: Draft): Draft = when (draft.format) {
+    internal class UnsupportedConversion(val count: Int) : IllegalArgumentException("No lossless standard link for node(s)")
+
+    suspend fun convert(draft: Draft, readTemplate: () -> String): Draft = when (draft.format) {
         Format.YAML -> {
             val source = readYaml(draft.text)
             Draft(writeLinks(source.nodes), Format.LINKS, draft.text)
         }
         Format.LINKS -> {
             val nodes = readLinks(draft.text)
-            Draft(writeYaml(nodes, draft.yamlContext), Format.YAML)
+            Draft(writeYaml(nodes, draft.yamlContext, readTemplate), Format.YAML)
         }
     }
 
@@ -173,56 +180,100 @@ internal object SubscriptionEditorFormat {
         val nodes = RawUpdater.validateEditableConfig(text)
         // The subscription importer tolerates some explicitly unsupported YAML types. An editor
         // conversion must instead leave the document intact rather than silently omit those nodes.
-        check(rows.size == nodes.size) { "YAML contains nodes that cannot be converted" }
+        if (rows.size != nodes.size) throw UnsupportedConversion(rows.size - nodes.size)
         return YamlSource(root, rows, nodes)
     }
 
-    private fun sameNode(a: AbstractBean, b: AbstractBean) = a.name == b.name && a == b
+    private fun normalizeAlpn(text: String?) = text.orEmpty().split(',', '\n', '\r')
+        .map(String::trim).filter(String::isNotEmpty).joinToString(",")
 
-    private suspend fun writeLinks(nodes: List<AbstractBean>): String = buildString {
+    private fun AbstractBean.normalizedForComparison(): AbstractBean = when (this) {
+        is AnyTLSBean -> (clone() as AnyTLSBean).apply {
+            alpn = normalizeAlpn(alpn)
+            // Both represent the same default handshake in the AnyTLS outbound.
+            utlsFingerprint = utlsFingerprint?.trim().orEmpty().ifEmpty { "chrome" }
+        }
+        is StandardV2RayBean -> (clone() as StandardV2RayBean).apply {
+            alpn = normalizeAlpn(alpn)
+            if (this is VMessBean && isVLESS && vlessEncryption.isNullOrEmpty()) vlessEncryption = "none"
+        }
+        else -> this
+    }
+
+    internal fun sameNode(a: AbstractBean, b: AbstractBean): Boolean = a.name == b.name &&
+        (a == b || a.javaClass == b.javaClass && a.normalizedForComparison() == b.normalizedForComparison())
+
+    internal fun standardLink(entity: ProxyEntity): String? {
+        if (!entity.haveLink() || !entity.haveStandardLink()) return null
+        // Same encoder as the node's standard clipboard action. This editor is offline and
+        // intentionally does not replace a hostname with a resolved IP.
+        return entity.exportLink(universal = false).takeIf {
+            startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
+                !it.startsWith("sn://", ignoreCase = true)
+        }
+    }
+
+    private suspend fun writeLinks(nodes: List<AbstractBean>, allowLocalEnvelope: Boolean = false): String = buildString {
         var bytes = 0L
+        var unsupported = 0
         for (node in nodes) {
             currentCoroutineContext().ensureActive()
-            val entity = ProxyEntity().apply { putBean(node) }
             val standard = try {
-                if (!entity.haveStandardLink()) null else entity.toStdLink().takeIf {
-                    it.isNotBlank() && '\r' !in it && '\n' !in it &&
-                        parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
+                val entity = ProxyEntity().apply { putBean(node) }
+                standardLink(entity)?.takeIf {
+                    parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
-            val link = standard ?: node.toUniversalLink().also {
-                val parsed = parseConfigNodeLinks(it).single()
-                check(sameNode(node, parsed)) { "Node is not round-trippable" }
+            val link = standard ?: if (allowLocalEnvelope) {
+                node.toUniversalLink().also {
+                    val parsed = parseConfigNodeLinks(it).single()
+                    check(sameNode(node, parsed)) { "Node is not round-trippable" }
+                }
+            } else {
+                unsupported++
+                continue
             }
-            bytes += link.encodeToByteArray().size + 1L
+            bytes += link.utf8Size() + 1L
             require(bytes <= limit)
             appendLine(link)
         }
+        if (unsupported != 0) throw UnsupportedConversion(unsupported)
     }
 
-    private suspend fun writeYaml(nodes: List<AbstractBean>, retained: String?): String {
-        val previous = retained?.let { readYaml(it) }
-        if (previous != null && previous.nodes.size == nodes.size &&
+    private suspend fun writeYaml(nodes: List<AbstractBean>, retained: String?, readTemplate: (() -> String)? = null): String {
+        val retainedRoot = retained?.let {
+            bounded(it)
+            yaml().load<Any?>(it.removePrefix("\uFEFF")) as? Map<*, *> ?: error("Expected retained YAML mapping")
+        }
+        val fragment = retainedRoot?.takeIf { it.isNotEmpty() && it.keys.all { key -> key == "dns" || key == "hosts" } }
+        val previous = if (retained != null && fragment == null) readYaml(retained) else null
+        if (retained != null && previous != null && previous.nodes.size == nodes.size &&
             previous.nodes.indices.all { sameNode(previous.nodes[it], nodes[it]) }
         ) return retained
 
         // Keep provider-specific YAML options on unchanged nodes, even after reordering the links.
         val oldRows = mutableMapOf<Pair<String?, AbstractBean>, ArrayDeque<Any?>>()
         previous?.nodes?.forEachIndexed { index, node ->
-            oldRows.getOrPut(node.name to node) { ArrayDeque() }.addLast(previous.rows[index])
+            currentCoroutineContext().ensureActive()
+            oldRows.getOrPut(node.name to node.normalizedForComparison()) { ArrayDeque() }.addLast(previous.rows[index])
         }
         val proxies = nodes.map { node ->
             currentCoroutineContext().ensureActive()
-            oldRows[node.name to node]?.removeFirstOrNull() ?: yamlRow(node)
+            @Suppress("UNCHECKED_CAST") // All retained rows passed the strict Clash importer.
+            (oldRows[node.name to node.normalizedForComparison()]?.removeFirstOrNull() as? Map<String, Any?>)
+                ?: yamlRow(node)
         }
-        // Put proxies first so the strict importer sees the declaration even for a flow source.
-        val root = linkedMapOf<Any?, Any?>("proxies" to proxies)
-        previous?.root?.forEach { (key, value) -> if (key != "proxies") root[key] = value }
-        val result = bounded(yaml().dump(root))
+        val result = bounded(if (previous == null && readTemplate != null) {
+            GroupYamlDocument.render(readTemplate(), proxies, editor = true, retainedFields = fragment.orEmpty())
+        } else {
+            val root = linkedMapOf<Any?, Any?>("proxies" to proxies)
+            retainedRoot?.forEach { (key, value) -> if (key != "proxies") root[key] = value }
+            yaml().dump(root)
+        })
         val roundTrip = readYaml(result).nodes
         check(nodes.size == roundTrip.size && nodes.indices.all { sameNode(nodes[it], roundTrip[it]) }) {
             "Nodes changed during YAML conversion"

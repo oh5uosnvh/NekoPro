@@ -15,6 +15,8 @@ import android.view.Window
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -23,6 +25,7 @@ import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.LatencySpinnerView
 import io.nekohasekai.sagernet.widget.LatencyTestStrip
+import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.useCardSurface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +37,120 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class CardLatencyBindingInstrumentedTest {
+    @Test fun timeoutWavesStayBoundedWhileRecyclerViewScrollsAndReusesCards() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            val count = 96
+            val start = CountDownLatch(1)
+            val done = CountDownLatch(1)
+            var error: Throwable? = null
+            scenario.onActivity { activity ->
+                val list = ConfigurationNodeList(activity).apply {
+                    layoutManager = LinearLayoutManager(activity)
+                }
+                val failures = HashMap<Int, String>()
+                val drawn = HashSet<Int>()
+                var scrolledFrames = 0
+                var frameTime = Long.MIN_VALUE
+                var updatesThisFrame = 0
+                var maxPerFrame = 0
+                class Holder(val label: TextView, item: FrameLayout) : RecyclerView.ViewHolder(item) {
+                    val latency = CardLatencyBinding(label)
+                    var key = -1
+                    fun update(error: String) {
+                        latency.showResult(animate = false) { label.text = error }
+                        check(label.alpha == 1f && label.scaleX == 1f && label.scaleY == 1f)
+                        drawn.add(key)
+                    }
+                }
+                val choreographer = Choreographer.getInstance()
+                val callbacks = HashMap<Runnable, Choreographer.FrameCallback>()
+                val queue = CardLatencyRenderQueue<Holder>({ task ->
+                    val callback = Choreographer.FrameCallback { now ->
+                        callbacks.remove(task)
+                        if (now != frameTime) {
+                            frameTime = now
+                            updatesThisFrame = 0
+                        }
+                        task.run()
+                    }
+                    callbacks[task] = callback
+                    choreographer.postFrameCallback(callback)
+                }, { callbacks.remove(it)?.let(choreographer::removeFrameCallback) }) { holder, _ ->
+                    failures[holder.key]?.let { holder.update(it) }
+                    updatesThisFrame++
+                    maxPerFrame = maxOf(maxPerFrame, updatesThisFrame)
+                }
+                list.adapter = object : RecyclerView.Adapter<Holder>() {
+                    override fun getItemCount() = count
+                    override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): Holder {
+                        val row = FrameLayout(activity).apply {
+                            layoutParams = RecyclerView.LayoutParams(-1, (56 * resources.displayMetrics.density).toInt())
+                        }
+                        val label = TextView(activity)
+                        row.addView(label, FrameLayout.LayoutParams(-2, -1, android.view.Gravity.END))
+                        return Holder(label, row)
+                    }
+                    override fun onBindViewHolder(holder: Holder, position: Int) {
+                        queue.remove(holder)
+                        if (holder.key != position) holder.latency.reset()
+                        holder.key = position
+                        failures[position]?.let { holder.update(it) } ?: holder.latency.showPending(Color.WHITE, false)
+                    }
+                    override fun onViewDetachedFromWindow(holder: Holder) = queue.remove(holder)
+                }
+                val handler = Handler(activity.mainLooper)
+                val results = CardLatencyResults<String>((0 until count).map { it.toLong() }.toSet(),
+                    { task, delay -> handler.postDelayed(task, delay) }, { handler.removeCallbacks(it) }) { published ->
+                    for ((id, label) in published.changes) failures[id.toInt()] = label
+                    for (i in 0 until list.childCount) {
+                        val holder = list.getChildViewHolder(list.getChildAt(i)) as Holder
+                        if (holder.key.toLong() in published.changes) queue.enqueue(holder, animate = false)
+                    }
+                }
+                activity.setContentView(list)
+                list.post {
+                    start.countDown()
+                    var frames = 0
+                    var direction = 1
+                    fun tick() {
+                        try {
+                            if (frames % 12 == 0 && frames < 48) {
+                                val first = (frames / 12) * 24
+                                for (id in first until first + 24) results.complete(id.toLong(), "timeout", false)
+                            }
+                            if (!list.canScrollVertically(direction)) direction *= -1
+                            val before = list.computeVerticalScrollOffset()
+                            list.scrollBy(0, direction * 135)
+                            if (before != list.computeVerticalScrollOffset()) {
+                                scrolledFrames++
+                                check(!list.canAnimateLatencyCards())
+                            }
+                            frames++
+                            if (frames < 64) list.postOnAnimation(::tick)
+                            else {
+                                check(results.counts().failed == count && failures.size == count)
+                                check(scrolledFrames > 30 && drawn.size > 12)
+                                check(maxPerFrame in 1..CardLatencyRenderQueue.MAX_CARDS_PER_FRAME)
+                                queue.clear()
+                                results.stop()
+                                done.countDown()
+                            }
+                        } catch (e: Throwable) {
+                            error = e
+                            queue.clear()
+                            results.stop()
+                            done.countDown()
+                        }
+                    }
+                    list.postOnAnimation(::tick)
+                }
+            }
+            assertTrue(start.await(4, TimeUnit.SECONDS))
+            assertTrue("scroll/timeout regression did not finish", done.await(10, TimeUnit.SECONDS))
+            error?.let { throw it }
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 26)
     @Test fun storedLatencyShrinksBeforePendingDotsEnter() = withAnimationsEnabled {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->

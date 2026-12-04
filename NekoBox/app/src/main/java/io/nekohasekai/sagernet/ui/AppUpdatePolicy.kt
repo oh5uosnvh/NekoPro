@@ -60,12 +60,14 @@ data class AppReleaseInfo(
     val displayName: String,
     val releaseUrl: String,
     val version: SemVer,
+    val apkVersionName: String? = null,
 )
 
 object AppUpdatePolicy {
     const val REPOSITORY_OWNER = "oh5uosnvh"
     const val REPOSITORY_NAME = "NekoPro"
-    const val RELEASES_PAGE_URL = "https://github.com/$REPOSITORY_OWNER/$REPOSITORY_NAME/releases"
+    const val REPOSITORY_URL = "https://github.com/$REPOSITORY_OWNER/$REPOSITORY_NAME"
+    const val RELEASES_PAGE_URL = "$REPOSITORY_URL/releases"
     const val LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/$REPOSITORY_OWNER/$REPOSITORY_NAME/releases/latest"
 
@@ -73,6 +75,10 @@ object AppUpdatePolicy {
     private const val ALLOWED_RELEASE_PATH_PREFIX = "/$REPOSITORY_OWNER/$REPOSITORY_NAME/releases/"
     private val ALLOWED_ASSET_HOST_SUFFIXES = listOf(".github.com", ".githubusercontent.com")
     private val ENCODED_TRAVERSAL_REGEX = Regex("""%(?:2[eEfF]|5[cC])""")
+    private val MG_BUILD = Regex("""(?:Neko-Pro-)?(\d+\.\d+\.\d+)-mg-(?:cardstyle|unified)\.(\d+)""")
+    private val MG_APK = Regex("""NekoBox-(Neko-Pro-\d+\.\d+\.\d+-mg-(?:cardstyle|unified)\.\d+)-(?:arm64-v8a|armeabi-v7a|x86_64|x86)\.apk""")
+
+    private fun mgBuild(raw: String): Int? = MG_BUILD.matchEntire(raw)?.groupValues?.get(2)?.toIntOrNull()
 
     /**
      * Checks whether [rawPath] contains literal or percent-encoded path traversal segments.
@@ -133,20 +139,37 @@ object AppUpdatePolicy {
             val apiMessage = root.stringOrEmpty("message")
             error(apiMessage.ifEmpty { "Release response missing version info" })
         }
-        if (root.booleanOrFalse("draft")) {
-            error("Latest release is a draft")
+        if (root.booleanOrFalse("draft") || root.booleanOrFalse("prerelease")) {
+            error("Latest release is not a stable release")
         }
         val displayName = name.ifEmpty { tagName }
         val version = SemVer.parseOrNull(tagName) ?: SemVer.parseOrNull(name)
             ?: error("Unable to parse release version: $displayName")
         val rawUrl = root.stringOrEmpty("html_url")
         val releaseUrl = if (isAllowedReleaseUrl(rawUrl)) rawUrl else RELEASES_PAGE_URL
+        val assetVersions = (root.get("assets") as? com.google.gson.JsonArray).orEmptyVersions()
         return AppReleaseInfo(
             tagName = tagName.ifEmpty { displayName },
             displayName = displayName,
             releaseUrl = releaseUrl,
             version = version,
+            apkVersionName = assetVersions.distinct().singleOrNull(),
         )
+    }
+
+    private fun com.google.gson.JsonArray?.orEmptyVersions(): List<String> = this?.mapNotNull { element ->
+        val asset = element as? JsonObject ?: return@mapNotNull null
+        MG_APK.matchEntire(asset.stringOrEmpty("name"))?.groupValues?.get(1)
+    }.orEmpty()
+
+    fun isUpdateAvailable(currentVersionRaw: String, release: AppReleaseInfo): Boolean {
+        // GitHub's public MG tag and the embedded APK version use different numbering.
+        val installedBuild = mgBuild(currentVersionRaw)
+        if (installedBuild != null) {
+            val releasedBuild = release.apkVersionName?.let(::mgBuild) ?: return false
+            return releasedBuild > installedBuild
+        }
+        return isUpdateAvailable(currentVersionRaw, release.version)
     }
 
     fun isUpdateAvailable(currentVersionRaw: String, remoteVersion: SemVer): Boolean {

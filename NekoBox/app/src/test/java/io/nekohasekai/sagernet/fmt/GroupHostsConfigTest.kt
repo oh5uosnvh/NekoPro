@@ -115,4 +115,43 @@ class GroupHostsConfigTest {
         assertFalse(root.toString().contains("private.internal"))
         assertFalse(root.toString().contains("neko-policy"))
     }
+
+    @Test fun savedDomainPolicyReachesConnectionAndBothLatencyPaths() {
+        val saved = """
+            nameserver-policy: { '+.web.example': 'https://general.example/dns-query' }
+            proxy-server-nameserver-policy:
+              node.example: [https://primary.example/dns-query, tls://backup.example:853]
+              '*.hop.example': https://wild.example/dns-query
+        """.trimIndent()
+        val group = KryoConverters.deserialize(ProxyGroup(),
+            KryoConverters.serialize(ProxyGroup(id = 34, dohOverride = saved)))
+        assertEquals(saved, group.dohOverride)
+        fun servers(root: JsonObject) = root.getAsJsonObject("dns").getAsJsonArray("servers")
+            .map { it.asJsonObject }.associateBy { it["tag"].asString }
+        fun endpoints(root: JsonObject): List<String> {
+            val servers = servers(root)
+            val rule = servers.getValue("dns-group-34").getAsJsonArray("server_rules").map { it.asJsonObject }
+                .single { it["pattern"].asString == "node.example" }
+            return rule.getAsJsonArray("servers").map { servers.getValue(it.asString)["server"].asString }
+        }
+        for (test in listOf(false, true)) {
+            val root = build(group, bean(), test)
+            assertEquals("dns-group-34", outbound(root)["domain_resolver"].asString)
+            assertEquals(listOf("primary.example", "backup.example"), endpoints(root))
+            val general = servers(root).getValue("dns-group-hosts-general")
+            assertFalse(general.has("server_rules"))
+            assertEquals("+.web.example", general.getAsJsonArray("rules").single().asJsonObject["pattern"].asString)
+        }
+        val tcp = TcpEntryDnsConfig.load(group, Environment(group))
+        val tcpConfig = JsonParser.parseString(requireNotNull(tcp.forHost("node.example"))).asJsonObject
+        assertEquals(tcp.resolverTag, tcpConfig.getAsJsonObject("dns")["final"].asString)
+        assertEquals(listOf("primary.example", "backup.example"), endpoints(tcpConfig))
+        assertNotNull(tcp.forHost("one.hop.example"))
+        assertNull(tcp.forHost("two.one.hop.example"))
+        assertNull(tcp.forHost("hop.example"))
+        assertFalse(build(group, bean(), false, true).toString().contains("primary.example"))
+        group.dohEnabled = false
+        assertNull(TcpEntryDnsConfig.load(group, Environment(group)).forHost("node.example"))
+        assertFalse("dns-group-34" in servers(build(group, bean(), false)))
+    }
 }

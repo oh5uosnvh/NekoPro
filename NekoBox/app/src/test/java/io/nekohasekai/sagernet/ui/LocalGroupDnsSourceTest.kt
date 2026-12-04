@@ -51,7 +51,9 @@ class LocalGroupDnsSourceTest {
         assertTrue(source.hasMatchingSettings(nodes, unrelated))
         assertTrue(source.hasMatchingSettings(unrelated, nodes))
         assertFalse(source.hasMatchingSettings(unrelated, unrelated))
-        assertEquals(listOf("https://private.example/dns-query"), source.doh(nodes).auto)
+        val policy = requireNotNull(source.doh(nodes).privateCandidates()).privatePolicy
+        assertEquals(mapOf("node.example" to listOf("https://private.example/dns-query")), policy.rules)
+        assertNull(source.doh(unrelated).privateCandidates())
         assertEquals(mapOf("node.example" to listOf("192.0.2.1")), source.hosts(nodes))
     }
 
@@ -69,7 +71,7 @@ class LocalGroupDnsSourceTest {
 
     @Test fun cachedSubscriptionCanHaveCandidatesWithoutARecognizedFullClashDocument() {
         val names = listOf("node.example")
-        val endpoint = "https://doh.pub/dns-query"
+        val endpoint = "https://private.example/dns-query"
         val clashFragment = """
             dns:
               enable: true
@@ -81,21 +83,23 @@ class LocalGroupDnsSourceTest {
         for (body in listOf(clashFragment, singBox, surge)) {
             assertNull(LocalGroupDnsSource.parse(body))
             assertFalse(GroupDnsSourceCandidates.inspect(body, false, names, names).hasOptions(false))
-            val detected = GroupDnsSourceCandidates.inspect(body, true, names, names)
-            assertTrue(detected.hasOptions(false))
-            assertTrue(GroupDnsTargetPolicy.hasSubscriptionCandidates(detected.doh, hasNodeContext = true))
-            assertFalse(GroupDnsTargetPolicy.hasSubscriptionCandidates(detected.doh, hasNodeContext = false))
-            assertTrue(detected.doh!!.auto.isEmpty())
+        }
+        for (body in listOf(singBox, surge, clashFragment.replace(endpoint, "https://doh.pub/dns-query"))) {
+            assertFalse(GroupDnsSourceCandidates.inspect(body, true, names, names).hasOptions(false))
         }
         val result = GroupDnsSourceCandidates.inspect(clashFragment, true, names, names)
-        assertEquals(listOf(endpoint), result.doh!!.smart)
+        assertTrue(result.hasOptions(false))
+        assertTrue(result.hasOptions(true))
+        assertTrue(GroupDnsTargetPolicy.hasSubscriptionCandidates(result.doh, hasNodeContext = true))
+        assertFalse(GroupDnsTargetPolicy.hasSubscriptionCandidates(result.doh, hasNodeContext = false))
+        val profile = requireNotNull(result.doh)
+        assertTrue(profile.auto.isEmpty())
+        assertTrue(profile.recommended.isEmpty())
+        assertEquals(mapOf("node.example" to listOf(endpoint)), profile.privateCandidates()?.privatePolicy?.rules)
         assertEquals(mapOf("node.example" to listOf("192.0.2.1")), result.hosts)
-        val privateFragment = GroupDnsSourceCandidates.inspect(
-            clashFragment.replace(endpoint, "https://private.example/dns-query"), true, names, names,
-        ).doh!!
-        assertTrue(privateFragment.auto.isEmpty())
-        assertTrue(privateFragment.recommended.isEmpty())
-        assertEquals(listOf("https://private.example/dns-query"), privateFragment.smart)
+        val unrelated = GroupDnsSourceCandidates.inspect(clashFragment, true, listOf("other.example"), listOf("other.example"))
+        assertFalse(unrelated.hasOptions(false))
+        assertFalse(unrelated.hasOptions(true))
         val noNodes = GroupDnsSourceCandidates.inspect(clashFragment, true, emptyList(), emptyList())
         assertFalse(noNodes.hasOptions(false))
         assertFalse(noNodes.hasOptions(true))

@@ -595,7 +595,12 @@ object IpInfoStore {
                     }
                 )
             }
-            val configJson = moe.matsuri.nb4a.utils.JavaUtil.gson.toJson(options.asMap())
+            resolveScopedEntry(name, moe.matsuri.nb4a.utils.JavaUtil.gson.toJson(options.asMap()), "dns-group", timeoutMs)
+        }
+
+    internal suspend fun resolveScopedEntry(host: String, configJson: String, tag: String, timeoutMs: Int?): String? =
+        withContext(Dispatchers.IO) {
+            val name = dnsName(host) ?: return@withContext null
             var testBox: libcore.BoxInstance? = null
             try {
                 testBox = libcore.Libcore.newTestSingBoxInstance(
@@ -604,17 +609,16 @@ object IpInfoStore {
                 )
                 testBox.start()
                 val box = testBox
-                val resolved = if (timeoutMs == null) box.lookupDomainWithTag(name, "dns-group", 6000) else {
+                val resolved = if (timeoutMs == null) box.lookupDomainWithTag(name, tag, 6000) else {
                     val cancel = libcore.Libcore.newLatencyCancellation()
                     latencyBlocking(cancel::cancel) {
-                        box.lookupDomainWithTagCancellable(name, "dns-group", timeoutMs, cancel)
+                        box.lookupDomainWithTagCancellable(name, tag, timeoutMs, cancel)
                     }
                 }
                 literal(resolved)?.takeIf(::isUsableEntryIp)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                null
                 null
             } finally {
                 runCatching { testBox?.close() }

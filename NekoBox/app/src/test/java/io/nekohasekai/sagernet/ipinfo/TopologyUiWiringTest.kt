@@ -58,7 +58,7 @@ class TopologyUiWiringTest {
         assertEquals("uniform", views.getValue("profile_type").getAttribute("app:autoSizeTextType"))
         assertEquals("1", views.getValue("profile_type").getAttribute("android:maxLines"))
         assertTrue(source.contains("profileType.contentDescription = fullProtocol"))
-        assertEquals("?attr/colorPrimary", views.getValue("profile_type").getAttribute("android:textColor"))
+        assertEquals("@color/node_protocol_ink", views.getValue("profile_type").getAttribute("android:textColor"))
         assertEquals("1", views.getValue("profile_type").getAttribute("android:layout_weight"))
         assertEquals("56dp", views.getValue("profile_status").getAttribute("android:minWidth"))
         assertEquals("io.nekohasekai.sagernet.widget.EndpointTextView", views.getValue("profile_address").tagName)

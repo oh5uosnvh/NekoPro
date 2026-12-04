@@ -58,6 +58,7 @@ import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
+import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.FlMenu
@@ -217,9 +218,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
             props.enableRoundTextBackground = true
             props.roundTextBackgroundFactor = 0.22f
             setColorScheme(scheme)
-            setCursorWidth(1.5f * dpUnit)
+            setCursorWidth(dpUnit)
             setCursorAnimationEnabled(false)
-            setCursorBlinkPeriod(0)
+            setCursorBlinkPeriod(CodeEditor.DEFAULT_CURSOR_BLINK_PERIOD)
             setSelectionHandleStyle(ConfigEditorHandle(dpUnit))
             styleTextActions(this)
             subscribeAlways(ContentChangeEvent::class.java) { change ->
@@ -229,7 +230,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT && !change.isCausedByUndoManager) {
                     nextDocuments.clear()
                 }
-                if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
+                if (canSaveGroup && change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
                 invalidateOptionsMenu()
             }
             subscribeAlways(ScrollEvent::class.java) { event ->
@@ -318,9 +319,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun replay(undo: Boolean) {
         if (isBusy || !ready) return
         val editor = binding.editor
-        if (!editor.isEditable) return
-        if (undo && editor.canUndo()) editor.undo()
-        else if (!undo && editor.canRedo()) editor.redo()
+        if (editor.isEditable && undo && editor.canUndo()) editor.undo()
+        else if (editor.isEditable && !undo && editor.canRedo()) editor.redo()
         else {
             val source = if (undo) previousDocuments else nextDocuments
             val destination = if (undo) nextDocuments else previousDocuments
@@ -329,7 +329,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             editorFormat = document.format
             editorYamlContext = document.yamlContext
             installDocument(document.content)
-            hasUnsavedEdits = document.content !== originalDocument || editor.canUndo()
+            hasUnsavedEdits = canSaveGroup && (document.content !== originalDocument || editor.canUndo())
         }
         invalidateOptionsMenu()
     }
@@ -350,7 +350,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             editorYamlContext = conversion.yamlContext
         }
         installDocument(document)
-        hasUnsavedEdits = true
+        hasUnsavedEdits = canSaveGroup
         invalidateOptionsMenu()
     }
 
@@ -739,15 +739,26 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val recoveredContent: String? = null,
         val canSave: Boolean = true,
         val recoveredSubscriptionRevision: Long? = null,
+        val excludedProfiles: Int = 0,
+        val retainedYaml: String? = null,
     )
 
     private suspend fun readLocalGroupDocument(): LocalGroupDocument? {
         val (group, stored) = RawUpdater.loadEditableGroupConfig(groupId)
         if (group == null || (group.type != GroupType.BASIC && group.type != GroupType.SUBSCRIPTION)) return null
-        if (stored != null && !GroupConfigSource.isDnsFragment(stored.content)) return LocalGroupDocument(group, stored)
+        if (stored != null && !GroupConfigSource.isDnsFragment(stored.content)) {
+            val excluded = if (stored.updatedAtMs < 0L) {
+                (SagerDatabase.proxyDao.countByGroup(groupId).toInt() - stored.ownedProfileIds.size).coerceAtLeast(0)
+            } else 0
+            return LocalGroupDocument(group, stored, excludedProfiles = excluded)
+        }
         // Keep the existing Basic recovery/ownership contract. Subscription saves replace all rows.
         val hasSourceFiles = SubscriptionConfigStore.hasSourceFiles(groupId)
-        if (group.type == GroupType.BASIC && !hasSourceFiles) return LocalGroupDocument(group, null, canSave = false)
+        if (group.type == GroupType.BASIC && !hasSourceFiles) {
+            // RawUpdater already tried to recover a Basic draft; no rows could be displayed.
+            return LocalGroupDocument(group, null, canSave = false,
+                excludedProfiles = SagerDatabase.proxyDao.countByGroup(groupId).toInt())
+        }
         val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
         val recovered = RecoveredGroupConfig.from(profiles)
         // Never overwrite an unreadable or fragment-only legacy cache using a fallback draft.
@@ -757,6 +768,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return LocalGroupDocument(
             group, null, recovered?.content, canSave,
             recoveredSubscriptionRevision = if (canSave) RecoveredGroupConfig.revision(group, profiles) else null,
+            excludedProfiles = profiles.size - (recovered?.profileIds?.size ?: 0),
+            // A fragment-only cache must not be overwritten, but still belongs in the preview.
+            retainedYaml = stored?.configurationText,
         )
     }
 
@@ -774,13 +788,22 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 snapshotAtMs = local.snapshot?.updatedAtMs ?: 0L
                 recoveredSubscriptionRevision = local.recoveredSubscriptionRevision
                 updateMetaBanner(local.snapshot?.takeIf { it.updatedAtMs >= 0L })
-                if (snapshotAtMs < 0L || local.recoveredContent != null) {
-                    binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
+                if (local.excludedProfiles > 0) {
+                    val message = if (snapshotAtMs < 0L || local.recoveredContent != null) {
+                        R.plurals.group_config_recovery_excluded
+                    } else R.plurals.group_config_recovery_none
+                    binding.subscriptionConfigMeta.text = resources.getQuantityString(
+                        message, local.excludedProfiles, local.excludedProfiles,
+                    )
+                } else if (snapshotAtMs < 0L || local.recoveredContent != null) {
+                    binding.subscriptionConfigMeta.setText(R.string.group_config_recovery_complete)
                 }
                 val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
                 val (draft, document) = try {
                     withContext(Dispatchers.Default) {
-                        val opened = SubscriptionEditorFormat.open(source, local.snapshot?.editorYaml, preserveJsonGraph = basicGroup)
+                        val opened = SubscriptionEditorFormat.open(
+                            source, local.retainedYaml ?: local.snapshot?.editorYaml, preserveJsonGraph = basicGroup,
+                        )
                         opened to Content(opened.text, true)
                     }
                 } catch (e: CancellationException) {
@@ -914,11 +937,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
             MenuItemCompat.setIconTintList(item, ColorStateList.valueOf(color))
         }
         menu.findItem(R.id.action_editor_undo)?.apply {
-            isEnabled = ready && !isBusy && binding.editor.isEditable && (binding.editor.canUndo() || previousDocuments.isNotEmpty())
+            isEnabled = ready && !isBusy && (previousDocuments.isNotEmpty() ||
+                (binding.editor.isEditable && binding.editor.canUndo()))
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_editor_redo)?.apply {
-            isEnabled = ready && !isBusy && binding.editor.isEditable && (binding.editor.canRedo() || nextDocuments.isNotEmpty())
+            isEnabled = ready && !isBusy && (nextDocuments.isNotEmpty() ||
+                (binding.editor.isEditable && binding.editor.canRedo()))
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_apply)?.apply {
@@ -934,7 +959,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         menu.findItem(R.id.action_config_search).isEnabled = ready && !isBusy
         menu.findItem(R.id.action_config_convert).apply {
             isVisible = jsonProfileId == null
-            isEnabled = ready && !isBusy && canSaveGroup && binding.editor.text.length > 0
+            isEnabled = canConvertDocument()
             setTitle(if (conversionSourceFormat() == Format.YAML) R.string.subscription_config_convert_links
                 else R.string.subscription_config_convert_yaml)
         }
@@ -994,8 +1019,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return editorFormat
     }
 
+    private fun canConvertDocument(): Boolean =
+        jsonProfileId == null && ready && !isBusy && binding.editor.text.length > 0
+
     private fun convertEditorDocument() {
-        if (jsonProfileId != null || !ready || isBusy || !canSaveGroup || binding.editor.text.length == 0) return
+        if (!canConvertDocument()) return
         val document = currentEditorDocument()
         if (binding.searchPanel.isVisible) showSearchPanel(false)
         else (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
@@ -1014,12 +1042,17 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 delay(120L)
                 val converted = withContext(Dispatchers.Default) {
                     val input = SubscriptionEditorFormat.edited(document.content.toString(), document.format, document.yamlContext)
-                    val draft = SubscriptionEditorFormat.convert(input)
+                    val draft = SubscriptionEditorFormat.convert(input) {
+                        BuiltInTemplates.read(applicationContext, BuiltInTemplates.Kind.CONFIG)
+                    }
                     ConvertedDocument(Content(draft.text, true), draft)
                 }
                 replaceDocument(converted.content, converted.draft)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: SubscriptionEditorFormat.UnsupportedConversion) {
+                val message = resources.getQuantityString(R.plurals.subscription_config_convert_unsupported, e.count, e.count)
+                Toast.makeText(this@SubscriptionConfigActivity, message, Toast.LENGTH_LONG).show()
             } catch (_: Exception) {
                 Toast.makeText(this@SubscriptionConfigActivity, R.string.subscription_config_convert_failed, Toast.LENGTH_LONG).show()
             } finally {

@@ -221,7 +221,7 @@
     <string name="route_profile">选择配置…</string>
     <string name="empty_route">空路由</string>
     <string name="empty_route_notice">在保存前设置一些规则</string>
-    <string name="route_warn">规则模式按顺序匹配，均未命中时走当前代理。中转站需要走代理时，请为它的 API 域名添加代理规则，并放在中国域名和 IP 直连规则之前。</string>
+    <string name="route_warn">在添加自定义规则之前，请确保您已经阅读了文档，否则您将可能无法连接到互联网。</string>
     <string name="route_bypass_domain">%s 域名规则</string>
     <string name="route_bypass_ip">%s IP 规则</string>
     <string name="no_proxies_found_in_file">未在此文件内找到服务器配置</string>
@@ -241,7 +241,12 @@
     <string name="transproxy_mode">透明代理模式</string>
     <string name="port_transproxy">透明代理端口</string>
     <string name="connection_test_url">连接测试链接</string>
-    <string name="latency_group_inherit">自定义链接（留空则使用全局设置）</string>
+    <string name="latency_group_inherit">自定义链接</string>
+    <string name="node_custom_menu">自定义</string>
+    <string name="node_custom_filter">自定义过滤</string>
+    <string name="node_custom_filter_hint">关键词以逗号或换行分隔。命中名称的节点会隐藏，且跳过延迟测试。</string>
+    <string name="node_hide_failed">隐藏超时</string>
+    <string name="node_export_search_pending">请等待当前搜索完成再导出。</string>
     <string name="latency_group_inherited">继承全局：%1$s</string>
     <string name="connection_test_available_http">连接成功: HTTP 握手耗时 %dms</string>
     <string name="certificates">证书 (链)</string>

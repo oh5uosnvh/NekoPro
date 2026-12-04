@@ -106,6 +106,14 @@ object GroupDnsManagement {
     }
 
     internal fun validateDoh(doh: String?) {
+        if (doh != null && GroupDnsPolicy.isYaml(doh)) {
+            try {
+                GroupDnsPolicy.parse(doh)
+            } catch (_: IllegalArgumentException) {
+                throw InvalidDns(doh.lineSequence().indexOfFirst { it.isNotBlank() } + 1)
+            }
+            return
+        }
         doh?.lineSequence()?.forEachIndexed { index, line ->
             val endpoint = line.trim()
             if (endpoint.isEmpty()) return@forEachIndexed

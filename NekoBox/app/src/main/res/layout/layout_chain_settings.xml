@@ -14,10 +14,35 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content" />
 
+    <LinearLayout
+        android:id="@+id/chain_actions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="8dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/chain_add_server"
+            style="@style/Widget.NekoPro.ChainAction"
+            android:layout_marginEnd="4dp"
+            android:text="@string/chain_add_server" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/chain_test_exit"
+            style="@style/Widget.NekoPro.ChainAction"
+            android:layout_marginStart="4dp"
+            android:text="@string/chain_test_exit" />
+    </LinearLayout>
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/configuration_list"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
         android:background="@color/surge_canvas"
         android:clipToPadding="false"
         android:overScrollMode="never"

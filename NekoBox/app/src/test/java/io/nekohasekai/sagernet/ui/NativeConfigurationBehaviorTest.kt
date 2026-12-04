@@ -82,8 +82,13 @@ class NativeConfigurationBehaviorTest {
             "action_connection_tcp_ping", "action_connection_url_test",
             "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
             "action_always_show_address", "action_group_private_dns",
-            "action_order", "action_order_custom",
+            "action_order", "action_node_custom",
         ), children("action_misc"))
+        assertEquals(listOf("action_order_custom", "action_node_filter"), children("action_node_custom"))
+        val order = items.getValue("action_order").getElementsByTagName("item")
+        assertEquals(listOf("action_order_by_name", "action_order_by_delay", "action_layout_single",
+            "action_layout_double", "action_hide_failed_nodes"),
+            (0 until order.length).map { id(order.item(it) as Element) })
         assertEquals("true", items.getValue("action_always_show_address").getAttribute("android:checkable"))
         assertFalse(items.containsKey("action_route_mode"))
         assertFalse(items.containsKey("action_edit_subscription_config"))

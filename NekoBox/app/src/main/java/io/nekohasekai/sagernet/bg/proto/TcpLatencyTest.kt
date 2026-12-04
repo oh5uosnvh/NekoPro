@@ -2,6 +2,9 @@ package io.nekohasekai.sagernet.bg.proto
 
 import android.os.SystemClock
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
+import io.nekohasekai.sagernet.fmt.TcpEntryDnsConfig
 import io.nekohasekai.sagernet.ipinfo.IpInfoStore
 import io.nekohasekai.sagernet.ktx.isIpAddress
 import kotlinx.coroutines.withTimeoutOrNull
@@ -9,16 +12,25 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 
-internal class TcpLatencyTest(private val groupDns: List<String>, private val requireNodeDns: Boolean, private val timeoutMs: Int) {
+internal class TcpLatencyTest(group: ProxyGroup, private val timeoutMs: Int) {
+    private val dns = TcpEntryDnsConfig.load(group, AndroidConfigBuildEnvironment)
+    private val requireNodeDns = group.requiresNodeDnsAdoption() && !dns.hasScopedPolicy
+
     class NameNotResolved : Exception()
 
     suspend fun doTest(host: String, port: Int): Int {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         return withTimeoutOrNull(timeoutMs.toLong()) {
-            val address = when {
-                host.isIpAddress() -> host
-                groupDns.isNotEmpty() || !requireNodeDns -> IpInfoStore.resolveEntry(host, groupDns, timeoutMs)
-                else -> null
+            val address = if (host.isIpAddress()) host else {
+                val scoped = dns.forHost(host)
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0) throw SocketTimeoutException()
+                when {
+                    scoped != null -> IpInfoStore.resolveScopedEntry(host, scoped, dns.resolverTag, remaining.toInt())
+                    dns.legacyResolvers.isNotEmpty() || !requireNodeDns ->
+                        IpInfoStore.resolveEntry(host, dns.legacyResolvers, remaining.toInt())
+                    else -> null
+                }
             } ?: throw NameNotResolved()
 
             val socket = SagerNet.underlyingNetwork?.socketFactory?.createSocket() ?: Socket()

@@ -3,7 +3,8 @@ package io.nekohasekai.sagernet.ui
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
-import io.nekohasekai.sagernet.group.ClashDnsCandidates.Category
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupHosts
 
 /** The manager shortcut targets groups that already have DoH or Hosts content. */
 internal object GroupDnsTargetPolicy {
@@ -12,25 +13,30 @@ internal object GroupDnsTargetPolicy {
         val doh: String,
         val hosts: String,
         val detectedDoh: String = "",
-        val hasCandidates: Boolean = false,
+        val hasDnsCandidates: Boolean = false,
+        val hasMatchingHosts: Boolean = false,
     )
 
     fun eligible(group: ProxyGroup): Boolean = group.type == GroupType.BASIC || group.type == GroupType.SUBSCRIPTION
 
-    fun candidates(targets: List<Target>): List<Target> = targets.filter(::hasContent)
+    /** null is the unified toolbar entry; a specific picker only shows its own matches. */
+    fun hasContent(target: Target, forHosts: Boolean? = null): Boolean {
+        if (!eligible(target.group)) return false
+        val doh = target.hasDnsCandidates || when {
+            target.doh.isBlank() -> false
+            GroupDnsPolicy.isYaml(target.doh) ->
+                runCatching { !GroupDnsPolicy.parse(target.doh).isEmpty }.getOrDefault(false)
+            else -> true // An explicit user-set legacy resolver is not subscription detection.
+        }
+        return when (forHosts) {
+            true -> target.hasMatchingHosts
+            false -> doh
+            null -> doh || target.hasMatchingHosts
+        }
+    }
 
-    fun hasContent(target: Target): Boolean =
-        eligible(target.group) && (target.doh.isNotBlank() || hasHosts(target.hosts) || target.hasCandidates)
-
-    /** A subscription may have reviewable DNS without an automatically adoptable node chain. */
     fun hasSubscriptionCandidates(profile: ClashDnsCandidates.Profile?, hasNodeContext: Boolean): Boolean =
-        hasNodeContext && profile?.enabled == true && (profile.smart.isNotEmpty() || profile.rows.any {
-            it.selectable != null && it.category in subscriptionResolverCategories
-        })
+        hasNodeContext && profile?.privateCandidates() != null
 
-    private val subscriptionResolverCategories = setOf(Category.NODE, Category.DEFAULT, Category.SING_BOX, Category.SURGE)
-
-    fun hasHosts(hosts: String): Boolean = hosts.isNotBlank() && !EMPTY_HOSTS.matches(hosts.trim())
-
-    private val EMPTY_HOSTS = Regex("(?:hosts:\\s*)?\\{\\s*\\}")
+    fun hasHosts(hosts: String): Boolean = runCatching { GroupHosts.parseHosts(hosts).isNotEmpty() }.getOrDefault(false)
 }

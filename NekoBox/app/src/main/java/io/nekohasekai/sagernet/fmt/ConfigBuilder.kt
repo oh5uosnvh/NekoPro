@@ -5,6 +5,7 @@ import io.nekohasekai.sagernet.*
 import io.nekohasekai.sagernet.bg.VpnService
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_CONFIG
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.ConfigBuildResult.IndexEntity
@@ -29,6 +30,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.buildSingBoxOutboundStandardV2RayBean
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
 import io.nekohasekai.sagernet.fmt.wireguard.buildSingBoxEndpointWireGuardBean
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
 import io.nekohasekai.sagernet.group.GroupHostMapping
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
@@ -104,6 +106,9 @@ fun buildConfig(
     val groupNodeDnsPlan = GroupNodeDnsPlan(Logs::w)
     val groupHostsCache = HashMap<Long, Map<String, List<String>>>()
     val groupDnsCache = HashMap<Long, List<String>>()
+    val groupDohCache = HashMap<Long, GroupDnsPolicy>()
+    fun effectiveGroupDoh(group: ProxyGroup): GroupDnsPolicy = if (forExport) GroupDnsPolicy.Empty else
+        groupDohCache.getOrPut(group.id) { environment.scopedDoh(group) }
     val selectorNames = ArrayList<String>()
     val group = environment.group(proxy.groupId)
 
@@ -359,11 +364,13 @@ fun buildConfig(
                 // needGlobal: can only contain one?
                 var needGlobal = false
 
+                val groupDoh = entityGroup?.let(::effectiveGroupDoh) ?: GroupDnsPolicy.Empty
                 val groupNodeDnsList = entityGroup?.let {
-                    groupDnsCache.getOrPut(it.id) { environment.groupNodeDns(it) }
+                    groupDnsCache.getOrPut(it.id) { environment.unscopedNodeDns(it, groupDoh) }
                 }.orEmpty()
-                val hasGroupResolver = groupNodeDnsList.isNotEmpty() || groupHosts.isNotEmpty()
                 val entryHosts = GroupHostMapping.entryAddresses(bean)
+                val hasGroupResolver = groupNodeDnsList.isNotEmpty() || groupHosts.isNotEmpty() ||
+                    entryHosts.any(groupDoh::matchesNode)
                 val entryHost = entryHosts.firstOrNull().orEmpty()
                 val entryDomainHosts = entryHosts.filter { !SingBoxDnsServerParser.isIpLiteral(it) }
                 val entryIsDomain = entryDomainHosts.isNotEmpty()
@@ -524,6 +531,7 @@ fun buildConfig(
                                 entryDomainHosts.firstOrNull() ?: entryHost,
                                 forExport = forExport,
                                 hosts = groupHosts,
+                                policy = groupDoh,
                             )
                             entryDomainHosts.drop(1).forEach { extraHost ->
                                 groupNodeDnsPlan.bind(
@@ -532,6 +540,7 @@ fun buildConfig(
                                     extraHost,
                                     forExport = forExport,
                                     hosts = groupHosts,
+                                    policy = groupDoh,
                                 )
                             }
                             primaryTag
@@ -562,6 +571,7 @@ fun buildConfig(
                             entryDomainHosts.firstOrNull() ?: entryHost,
                             forExport = forExport,
                             hosts = groupHosts,
+                            policy = groupDoh,
                         )
                     } catch (_: IllegalArgumentException) {
                         throw IllegalArgumentException(app.getString(R.string.group_node_dns_invalid))
@@ -958,30 +968,15 @@ fun buildConfig(
         dns.servers.addAll(remoteDnsServers)
 
         dns.servers.addAll(groupNodeDnsPlan.servers)
-        // As in pre26, only the selected group's hosts apply to application DNS.
-        val generalHosts = if (forExport || group == null) emptyMap() else
-            groupHostsCache.getOrPut(group.id) { environment.groupHosts(group) }
-        val generalHostsRules = if (generalHosts.isEmpty()) emptyList() else {
-            dns.servers.add(DNSServerOptions().apply {
-                type = "neko-policy"
-                tag = "dns-group-hosts-general"
-                _hack_config_map["fallback"] = listOf(if (forTest) "dns-direct" else "dns-remote")
-                _hack_config_map["hosts"] = generalHosts
-            })
-            listOf(DNSRule_DefaultOptions().apply {
-                server = "dns-group-hosts-general"
-                domain_regex = generalHosts.keys.map { key ->
-                    val prefix = when {
-                        key.startsWith("+.") -> "(?:.+\\.)?"
-                        key.startsWith("*.") -> "[^.]+\\."
-                        key.startsWith(".") -> ".+\\."
-                        else -> ""
-                    }
-                    val domain = key.removePrefix("+.").removePrefix("*.").removePrefix(".")
-                    "(?i)^" + prefix + domain.replace(".", "\\.") + "\\.?$"
-                }
-            })
+        // As in pre26, only matching ordinary rules from the selected group affect applications.
+        val (generalPolicyServers, generalPolicyRules) = if (forExport || group == null) {
+            emptyList<DNSServerOptions>() to emptyList<DNSRule_DefaultOptions>()
+        } else {
+            groupNodeDnsPlan.general(effectiveGroupDoh(group),
+                groupHostsCache.getOrPut(group.id) { environment.groupHosts(group) },
+                fallback = if (forTest) "dns-direct" else "dns-remote")
         }
+        dns.servers.addAll(generalPolicyServers)
 
         dns.strategy = autoDnsDomainStrategy(
             environment.domainStrategy(if (forTest) "dns-direct" else "dns-remote")
@@ -1005,7 +1000,7 @@ fun buildConfig(
                     server = "dns-direct"
                 })
             }
-            dns.rules.addAll(0, generalHostsRules)
+            dns.rules.addAll(0, generalPolicyRules)
             dns.rules.addAll(0, groupNodeDnsRules)
         } else {
             // built-in DNS rules (insert after sniff so protocol=["dns"] can match sniffed DNS)
@@ -1055,8 +1050,8 @@ fun buildConfig(
                     server = "dns-direct"
                 })
             }
-            // Only exact node-hostname requests are covered. Normal website and FakeIP rules stay intact.
-            dns.rules.addAll(0, generalHostsRules)
+            // Exact node-hostname rules win; unmatched application traffic keeps normal DNS and FakeIP.
+            dns.rules.addAll(0, generalPolicyRules)
             dns.rules.addAll(0, groupNodeDnsRules)
         }
 

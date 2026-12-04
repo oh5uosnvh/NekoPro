@@ -103,7 +103,12 @@
     <string name="require_transproxy">Enable Transproxy Inbound</string>
     <string name="transproxy_mode">Transproxy Mode</string>
     <string name="connection_test_url">Connection Test URL</string>
-    <string name="latency_group_inherit">Custom URL (leave blank to use global settings)</string>
+    <string name="latency_group_inherit">Custom URL</string>
+    <string name="node_custom_menu">Custom</string>
+    <string name="node_custom_filter">Custom filter</string>
+    <string name="node_custom_filter_hint">Enter keywords separated by commas or newlines. Matching node names are hidden and skipped by latency tests.</string>
+    <string name="node_hide_failed">Hide timeouts</string>
+    <string name="node_export_search_pending">Wait for the current search results, then try again.</string>
     <string name="latency_group_inherited">Global: %1$s</string>
     <!-- proxy category -->
     <string name="profile_name">Profile Name</string>
@@ -308,7 +313,8 @@
     <string name="apply">Apply</string>
     <string name="need_reload">Reload proxy service to apply changes</string>
     <string name="license">License</string>
-    <string name="route_warn">Rule mode checks rules in order. Unmatched traffic uses the current proxy. For a relay that requires a proxy, put a rule for its API hostname above the China domain and IP bypass rules.</string>
+    <string name="route_warn">Make sure you have read the documentation before adding custom rules,
+        otherwise you may not be able to connect to the Internet.</string>
     <string name="lines">%d Lines</string>
     <string name="night_mode">Night Mode</string>
     <string name="follow_system">Follow System</string>

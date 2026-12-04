@@ -1,12 +1,15 @@
 package io.nekohasekai.sagernet.group
 
 import com.google.gson.JsonParser
+import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
+import java.io.File
 import kotlinx.coroutines.runBlocking
+import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import moe.matsuri.nb4a.proxy.xhttp.XhttpBean
 import okio.ByteString.Companion.encodeUtf8
@@ -18,6 +21,14 @@ import org.yaml.snakeyaml.Yaml
 
 class SubscriptionEditorFormatTest {
     @get:Rule val temp = TemporaryFolder()
+    private val bundledTemplate by lazy {
+        listOf(File("src/main/assets"), File("NekoBox/app/src/main/assets"), File("app/src/main/assets"))
+            .map { File(it, "built-in-templates/config.yaml") }.first(File::isFile).readText()
+    }
+
+    private suspend fun convert(draft: SubscriptionEditorFormat.Draft) =
+        SubscriptionEditorFormat.convert(draft) { bundledTemplate }
+
     private val socks = "socks5://node.example:1080#First\n"
     private val extra = "socks5://other.example:1080#Extra\n"
     private val doh = "https://resolver.example/dns-query"
@@ -38,10 +49,10 @@ class SubscriptionEditorFormatTest {
             assertEquals(Format.LINKS, opened.format)
             assertEquals(raw, opened.text)
             assertEquals(opened, SubscriptionEditorFormat.edited(wrapper, Format.YAML, null))
-            val out = SubscriptionEditorFormat.convert(opened)
+            val out = convert(opened)
             assertEquals(Format.YAML, out.format)
             assertEquals("socks5", proxyRows(out.text).single()["type"])
-            assertEquals("First", parseConfigNodeLinks(SubscriptionEditorFormat.convert(out).text).single().name)
+            assertEquals("First", parseConfigNodeLinks(convert(out).text).single().name)
         }
         assertTrue(runCatching { SubscriptionEditorFormat.open("////") }.isFailure)
     }
@@ -60,10 +71,10 @@ class SubscriptionEditorFormatTest {
     @Test fun savesAndReopensEitherRepresentationWhileKeepingDnsAndHosts() = runBlocking {
         val store = SubscriptionConfigFileStore(temp.newFolder("editor"))
         val opened = SubscriptionEditorFormat.open(yaml)
-        val links = SubscriptionEditorFormat.convert(opened)
+        val links = convert(opened)
         assertEquals(Format.LINKS, links.format)
         assertTrue(links.text.lineSequence().filter(String::isNotBlank).all { "://" in it })
-        assertEquals(yaml, SubscriptionEditorFormat.convert(links).text)
+        assertEquals(yaml, convert(links).text)
 
         val edited = SubscriptionEditorFormat.prepare(links.copy(text = extra + links.text))
         store.save(1, edited.text, SubscriptionConfigFileStore.LOCAL_EDIT_USER_AGENT,
@@ -74,7 +85,7 @@ class SubscriptionEditorFormatTest {
         assertEquals(listOf(doh), RawUpdater.extractClashProxyServerNameservers(stored.configurationText,
             parseConfigNodeLinks(stored.content)))
         assertEquals(listOf("192.0.2.10"), GroupHosts.fromSubscription(stored.configurationText)["node.example"])
-        val convertedBack = SubscriptionEditorFormat.convert(edited)
+        val convertedBack = convert(edited)
         val rows = proxyRows(convertedBack.text)
         assertEquals(listOf("Extra", "First"), rows.map { it["name"] })
         assertEquals("Keep", rows[1]["vendor-option"])
@@ -88,7 +99,7 @@ class SubscriptionEditorFormatTest {
         assertEquals(stored.editorYaml, store.read(1)?.editorYaml)
     }
 
-    @Test fun keepsFourProtocolFieldsWithoutDependingOnTheOriginalYaml() = runBlocking {
+    @Test fun privateProtocolOptionsAreNeverSilentlyLost() = runBlocking {
         val source = """
             proxies:
               - {name: X365, type: vless, server: a.example, port: 443, uuid: '9a000001-0000-4000-8000-000000000001%23X365',
@@ -101,12 +112,22 @@ class SubscriptionEditorFormatTest {
                  uuid: decoy, password: 'key%23keep:310102', auth: '0203', fake-net: {tcp: example},
                  padding-len: '12-61', outbound-extra: '{"connect_timeout":"9s"}'}
         """.trimIndent()
-        val links = SubscriptionEditorFormat.convert(SubscriptionEditorFormat.open(source))
-        val standaloneYaml = SubscriptionEditorFormat.convert(links.copy(yamlContext = null))
+        val opened = SubscriptionEditorFormat.open(source)
         val before = RawUpdater.validateEditableConfig(source)
-        val after = RawUpdater.validateEditableConfig(standaloneYaml.text)
-        assertEquals(before.map { it.name }, after.map { it.name })
-        assertEquals(before, after)
+        // A private node may use a local envelope when opening or pasting existing links,
+        // but an explicit conversion to standard links must either preserve all four or fail.
+        val result = runCatching { convert(opened) }
+        val after = result.getOrNull()?.let { links ->
+            assertFalse(links.text.contains("sn://"))
+            parseConfigNodeLinks(links.text).also { nodes ->
+                assertEquals(before.size, nodes.size)
+                assertTrue(before.zip(nodes).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+            }
+        } ?: run {
+            assertTrue(result.exceptionOrNull() is SubscriptionEditorFormat.UnsupportedConversion)
+            assertEquals(source, opened.text)
+            RawUpdater.validateEditableConfig(SubscriptionEditorFormat.prepare(opened).text)
+        }
         assertTrue((after[0] as VMessBean).isX365)
         assertEquals("key%2Bkeep#viewTurbo", (after[1] as ShadowsocksBean).password)
         assertEquals("separate", (after[2] as TrojanBean).mpw)
@@ -117,27 +138,141 @@ class SubscriptionEditorFormatTest {
         val flow = "# comment\n---\n{dns: {enable: true}, proxies: [{type: socks5, server: node.example, port: 1080}]}"
         val opened = SubscriptionEditorFormat.open(flow)
         assertEquals(Format.YAML, opened.format)
-        assertEquals(flow, SubscriptionEditorFormat.convert(SubscriptionEditorFormat.convert(opened)).text)
+        assertEquals(flow, convert(convert(opened)).text)
         val oppa = SubscriptionEditorFormat.edited("oppa://key@node.example:443?pre-connect=3#Oppa\n", Format.LINKS, null)
-        val yamlDraft = SubscriptionEditorFormat.convert(oppa)
+        val yamlDraft = convert(oppa)
         assertEquals("nekopro", proxyRows(yamlDraft.text).single()["type"])
         val node = RawUpdater.validateEditableConfig(yamlDraft.text).single() as ConfigBean
         assertEquals(3, JsonParser.parseString(node.config).asJsonObject["pre_connect"].asInt)
         assertTrue(runCatching { RawUpdater.parseSubscription(yamlDraft.text) }.isFailure)
-        assertEquals(node, parseConfigNodeLinks(SubscriptionEditorFormat.convert(yamlDraft).text).single())
+        assertEquals(node, parseConfigNodeLinks(oppa.text).single())
+        val failure = runCatching { convert(yamlDraft) }.exceptionOrNull()
+        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
+        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
     }
 
     @Test fun rejectsPartialInputsRatherThanDeletingNodes() = runBlocking {
         val incomplete = "$yaml\n".replace("rules:", "  - {type: direct, name: unsupported}\nrules:")
         val mixed = SubscriptionEditorFormat.edited(socks + "not a node\n", Format.LINKS, null)
-        assertTrue(runCatching { SubscriptionEditorFormat.convert(mixed) }.isFailure)
+        assertTrue(runCatching { convert(mixed) }.isFailure)
         val badYaml = SubscriptionEditorFormat.open(incomplete)
-        assertTrue(runCatching { SubscriptionEditorFormat.convert(badYaml) }.isFailure)
+        val failure = runCatching { convert(badYaml) }.exceptionOrNull()
+        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
+        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
+        val onlyUnsupported = SubscriptionEditorFormat.open("proxies: [{type: direct, name: NotANode}]")
+        assertEquals(1, (runCatching { convert(onlyUnsupported) }.exceptionOrNull()
+            as SubscriptionEditorFormat.UnsupportedConversion).count)
         assertTrue(runCatching { SubscriptionEditorFormat.prepare(badYaml) }.isFailure)
         val rawJson = SubscriptionEditorFormat.edited("""{"outbounds":[]}""", Format.YAML, null)
         assertTrue(runCatching { SubscriptionEditorFormat.prepare(rawJson) }.isFailure)
     }
 
-    private fun proxyRows(text: String): List<Map<String, Any>> =
-        Yaml().load<Map<String, List<Map<String, Any>>>>(text).getValue("proxies")
+    @Test fun standardAnyTlsVMessAndVlessSurviveBothDirections() = runBlocking {
+        val source = """
+            proxies:
+              - name: 'AnyTLS 中文 #1'
+                type: anytls
+                server: anytls.example
+                port: 443
+                password: 'p:a@ss+#%'
+                sni: anytls-tls.example
+                alpn: [h2, http/1.1]
+                skip-cert-verify: true
+              - name: 'VMess 中文 #2'
+                type: vmess
+                server: vmess.example
+                port: 443
+                uuid: '9a000001-0000-4000-8000-000000000001'
+                alterId: 0
+                cipher: auto
+                tls: true
+                servername: vmess-tls.example
+                client-fingerprint: chrome
+                alpn: [h2, http/1.1]
+                network: ws
+                ws-opts: {path: '/ws%2Fpath', headers: {Host: ws.example}}
+              - name: 'VLESS 中文 #3'
+                type: vless
+                server: vless.example
+                port: 443
+                uuid: '9a000002-0000-4000-8000-000000000002'
+                flow: xtls-rprx-vision
+                tls: true
+                servername: vless-tls.example
+                packet-encoding: xudp
+                client-fingerprint: firefox
+                reality-opts: {public-key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', short-id: '01ab'}
+        """.trimIndent()
+        val before = RawUpdater.validateEditableConfig(source)
+        val links = SubscriptionEditorFormat.convert(SubscriptionEditorFormat.open(source)) {
+            error("YAML to links does not use a template")
+        }
+        val lines = links.text.lineSequence().filter(String::isNotBlank).toList()
+        assertEquals(listOf("anytls", "vmess", "vless"), lines.map { it.substringBefore("://") })
+        assertEquals(before.map { ProxyEntity().putBean(it).exportLink(universal = false) }, lines)
+        val fromLinks = parseConfigNodeLinks(links.text)
+        assertEquals(before.map { it.name }, fromLinks.map { it.name })
+        assertTrue(before.zip(fromLinks).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+        assertEquals("p:a@ss+#%", (fromLinks[0] as AnyTLSBean).password)
+        assertEquals("/ws%2Fpath", (fromLinks[1] as VMessBean).path)
+        assertEquals("01ab", (fromLinks[2] as VMessBean).realityShortId)
+        assertEquals(source, SubscriptionEditorFormat.convert(links) { error("Reuse the original YAML") }.text)
+
+        val standaloneYaml = convert(links.copy(yamlContext = null))
+        assertEquals(listOf("anytls", "vmess", "vless"), proxyRows(standaloneYaml.text).map { it["type"] })
+        val roundTrip = parseConfigNodeLinks(convert(standaloneYaml).text)
+        assertEquals(fromLinks.size, roundTrip.size)
+        assertTrue(fromLinks.zip(roundTrip).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+    }
+
+    @Test fun fullTemplateAndDnsHostsSidecarKeepTheirSettings() = runBlocking {
+        val nameWithCollision = "socks5://one.example:1080#DIRECT\nsocks5://two.example:1080#DIRECT\n"
+        val links = SubscriptionEditorFormat.open(nameWithCollision)
+        val template = root(bundledTemplate)
+        val full = convert(links)
+        val rendered = root(full.text)
+        assertEquals(template.keys, rendered.keys)
+        for (key in template.keys - setOf("proxies", "proxy-groups")) assertEquals(template[key], rendered[key])
+        assertTrue((rendered["rules"] as List<*>).size > 100)
+        assertTrue((rendered["rule-providers"] as Map<*, *>).isNotEmpty())
+        val expectedGroups = (template["proxy-groups"] as List<*>).map { it as Map<*, *> }
+        val renderedGroups = (rendered["proxy-groups"] as List<*>).map { it as Map<*, *> }
+        assertEquals(expectedGroups.first()["name"], renderedGroups.first()["name"])
+        assertEquals(true, renderedGroups.first()["include-all-proxies"])
+        assertEquals(expectedGroups.drop(1), renderedGroups.drop(1))
+        assertEquals(listOf("DIRECT", "DIRECT"), proxyRows(full.text).map { it["name"] })
+        assertEquals("mixed-port", rendered.keys.first())
+
+        val fragment = "dns: {nameserver: ['$doh']}\nhosts: {node.example: '192.0.2.10'}\n"
+        val recovered = SubscriptionEditorFormat.open(socks, fragment)
+        val fromRecovery = convert(recovered)
+        val restored = root(fromRecovery.text)
+        assertEquals(root(fragment)["dns"], restored["dns"])
+        assertEquals(root(fragment)["hosts"], restored["hosts"])
+        assertEquals(rendered["rules"], restored["rules"])
+        assertEquals(rendered["rule-providers"], restored["rule-providers"])
+        assertEquals(fromRecovery.text, convert(convert(fromRecovery)).text)
+        assertTrue(runCatching {
+            SubscriptionEditorFormat.convert(links) { "proxies: [{type: socks5, name: foreign}]" }
+        }.isFailure)
+    }
+
+    @Test fun anyTlsCertificatePinRejectsTheWholeStandardLinkConversion() = runBlocking {
+        val pinned = """
+            proxies:
+              - {type: socks5, name: First, server: node.example, port: 1080}
+              - {type: anytls, name: Pinned, server: pin.example, port: 443, password: pass,
+                 fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'}
+        """.trimIndent()
+        val draft = SubscriptionEditorFormat.open(pinned)
+        val failure = runCatching { convert(draft) }.exceptionOrNull()
+        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
+        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
+        assertEquals(pinned, SubscriptionEditorFormat.prepare(draft).text)
+    }
+
+    private fun root(text: String): Map<String, Any?> = Yaml().load(text)
+
+    @Suppress("UNCHECKED_CAST")
+    private fun proxyRows(text: String): List<Map<String, Any>> = root(text).getValue("proxies") as List<Map<String, Any>>
 }

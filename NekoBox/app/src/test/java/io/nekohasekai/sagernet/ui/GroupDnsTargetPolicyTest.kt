@@ -2,50 +2,58 @@ package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
-import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsTargetPolicyTest {
-    @Test fun shortcutTargetsConfiguredBasicAndSubscriptionGroupsInDisplayOrder() {
+    @Test fun pickerFiltersByOwnContentAndPreservesDisplayOrder() {
         val empty = GroupDnsTargetPolicy.Target(ProxyGroup(id = 1), " \n", "hosts: { }\n")
-        val hosts = GroupDnsTargetPolicy.Target(ProxyGroup(id = 2), "", "node.example: 192.0.2.1")
+        val hosts = GroupDnsTargetPolicy.Target(ProxyGroup(id = 2), "", "node.example: 192.0.2.1", hasMatchingHosts = true)
         val doh = GroupDnsTargetPolicy.Target(
             ProxyGroup(id = 3, type = GroupType.SUBSCRIPTION, dohEnabled = false),
-            "https://dns.example/dns-query", "",
+            "node.example: https://private.example/dns-query", "",
         )
-        val unsupported = GroupDnsTargetPolicy.Target(ProxyGroup(id = 4, type = -999), doh.doh, hosts.hosts)
-        assertFalse(GroupDnsTargetPolicy.hasContent(empty))
-        assertFalse(GroupDnsTargetPolicy.hasContent(unsupported))
-        assertTrue(GroupDnsTargetPolicy.hasContent(hosts))
-        assertTrue(GroupDnsTargetPolicy.hasContent(doh))
-        assertEquals(listOf(hosts, doh), GroupDnsTargetPolicy.candidates(listOf(empty, hosts, unsupported, doh)))
-        assertTrue(GroupDnsTargetPolicy.candidates(emptyList()).isEmpty())
+        val unrelatedHosts = GroupDnsTargetPolicy.Target(ProxyGroup(id = 4), "", hosts.hosts)
+        val unsupported = GroupDnsTargetPolicy.Target(ProxyGroup(id = 5, type = -999), doh.doh, hosts.hosts,
+            hasMatchingHosts = true)
+        val targets = listOf(empty, hosts, unsupported, unrelatedHosts, doh)
+        assertEquals(listOf(hosts, doh), targets.filter { GroupDnsTargetPolicy.hasContent(it) })
+        assertEquals(listOf(hosts), targets.filter { GroupDnsTargetPolicy.hasContent(it, forHosts = true) })
+        assertEquals(listOf(doh), targets.filter { GroupDnsTargetPolicy.hasContent(it, forHosts = false) })
+        fun hasSaved(text: String) = GroupDnsTargetPolicy.hasContent(GroupDnsTargetPolicy.Target(doh.group, text, ""))
+        assertFalse(hasSaved("{}"))
+        assertFalse(hasSaved("node.example: {}"))
+        assertTrue(hasSaved("https://private.example/dns-query"))
     }
 
-    @Test fun subscriptionLinkAloneIsNotATargetButUsableCachedCandidatesAre() {
-        val group = ProxyGroup(id = 5, type = GroupType.SUBSCRIPTION, subscription = SubscriptionBean().apply {
-            link = "https://fixture.example/subscription"
-        })
-        val empty = GroupDnsTargetPolicy.Target(group, "", "")
-        assertFalse(GroupDnsTargetPolicy.hasContent(empty))
-        val nodes = listOf("node.example")
-        val text = "proxies: [{server: node.example}]\ndns:\n  enable: true\n"
-        val resolver = "https://doh.pub/dns-query"
-        fun hasCandidates(body: String) = GroupDnsTargetPolicy.hasSubscriptionCandidates(
-            ClashDnsCandidates.parse(text + body, nodes), hasNodeContext = true,
-        )
-        assertFalse(hasCandidates("  default-nameserver: [1.1.1.1]\n  fallback: [$resolver]"))
-        assertFalse(hasCandidates("  nameserver: [system]\n  nameserver-policy: {other.example: '$resolver'}"))
-        assertTrue(hasCandidates("  nameserver: [$resolver]"))
-        assertFalse(GroupDnsTargetPolicy.hasSubscriptionCandidates(
-            ClashDnsCandidates.parse(text.replace("enable: true", "enable: false") + "  nameserver: [$resolver]", nodes),
-            hasNodeContext = true,
-        ))
-        val cached = GroupDnsTargetPolicy.Target(group, "", "", hasCandidates =
-            hasCandidates("  nameserver-policy: {node.example: '$resolver'}"))
-        assertTrue(GroupDnsTargetPolicy.hasContent(cached))
-        assertEquals(listOf(cached), GroupDnsTargetPolicy.candidates(listOf(empty, cached)))
+    @Test fun automaticTargetsRequireAConcreteMatchingPrivateRule() {
+        val group = ProxyGroup(id = 6, type = GroupType.SUBSCRIPTION)
+        val public = "https://dns.google/dns-query"
+        val private = "https://private.example/dns-query"
+        fun eligible(host: String, body: String, enabled: Boolean = true, hasNodes: Boolean = true): Boolean {
+            val profile = ClashDnsCandidates.parse("proxies: [{server: $host}]\ndns:\n  enable: $enabled\n" + body, listOf(host))
+            val detected = GroupDnsTargetPolicy.hasSubscriptionCandidates(profile, hasNodeContext = hasNodes)
+            val target = GroupDnsTargetPolicy.Target(group, "", "", hasDnsCandidates = detected)
+            return GroupDnsTargetPolicy.hasContent(target, forHosts = false)
+        }
+        assertFalse(eligible("node.example", "  nameserver: [$public]\n  fallback: [$private]"))
+        assertFalse(eligible("node.example", "  nameserver: [$private]\n  proxy-server-nameserver: [$private]"))
+        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$public'}"))
+        assertFalse(eligible("node.example", "  nameserver-policy: {other.example: '$private'}"))
+        assertFalse(eligible("sub.node.example", "  nameserver-policy: {node.example: '$private'}"))
+        assertTrue(eligible("NODE.EXAMPLE.", "  nameserver-policy: {node.example: '$private'}"))
+        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$private'}", enabled = false))
+        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$private'}", hasNodes = false))
+
+        val suffix = "  nameserver-policy: {'+.node.example': '$private', skip.node.example: '$public'}"
+        assertTrue(eligible("node.example", suffix))
+        assertTrue(eligible("one.two.node.example", suffix))
+        assertFalse(eligible("skip.node.example", suffix))
+        assertFalse(eligible("notnode.example", suffix))
+        val wildcard = "  proxy-server-nameserver-policy: {'*.node.example': '$private'}"
+        assertTrue(eligible("one.node.example", wildcard))
+        assertFalse(eligible("node.example", wildcard))
+        assertFalse(eligible("two.one.node.example", wildcard))
     }
 }

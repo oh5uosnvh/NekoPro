@@ -1493,6 +1493,11 @@ object RawUpdater : GroupUpdater() {
                     }
                 }
 
+                if (forConfigEditor && skippedKnownUnsupported > 0 &&
+                    proxies.size + skippedKnownUnsupported == rawProxies.size
+                ) {
+                    throw SubscriptionEditorFormat.UnsupportedConversion(skippedKnownUnsupported)
+                }
                 if (forSubscription && (proxies.size + skippedKnownUnsupported != rawProxies.size ||
                         (rawProxies.isNotEmpty() && proxies.isEmpty()))
                 ) {

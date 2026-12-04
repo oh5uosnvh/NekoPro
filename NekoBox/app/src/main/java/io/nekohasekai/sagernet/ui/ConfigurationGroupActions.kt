@@ -20,7 +20,7 @@ import java.io.Writer
 /** Stable-ID commands for the tab being held, never DataStore.currentGroup(). */
 internal class ConfigurationGroupActions(private val host: ConfigurationFragment) {
     private enum class ExportFormat(val extension: String) { LINKS("txt"), YAML("yaml") }
-    private data class PendingExport(val id: Long, val format: ExportFormat)
+    private data class PendingExport(val id: Long, val format: ExportFormat, val matches: LongArray?)
 
     private var pendingExport: PendingExport? = null
     private var preparedYaml: GroupYamlExport.Result? = null
@@ -42,13 +42,13 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         launchExport {
             if (format == ExportFormat.LINKS) {
                 writeDocument(uri) { writer ->
-                    nodeLinks(profiles(pending.id)).forEachIndexed { index, link ->
+                    nodeLinks(profiles(pending.id, pending.matches)).forEachIndexed { index, link ->
                         if (index > 0) writer.append('\n')
                         writer.write(link)
                     }
                 }
             } else {
-                val yaml = prepared ?: buildYaml(pending.id)
+                val yaml = prepared ?: buildYaml(pending.id, pending.matches)
                 if (prepared != null) {
                     writeYaml(uri, yaml)
                 } else {
@@ -63,13 +63,14 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         state ?: return
         val id = state.getLong("native.group.export").takeIf { it > 0L } ?: return
         val format = if (state.getBoolean("native.group.export.yaml")) ExportFormat.YAML else ExportFormat.LINKS
-        pendingExport = PendingExport(id, format)
+        pendingExport = PendingExport(id, format, state.getLongArray("native.group.export.matches"))
     }
 
     fun saveState(state: Bundle) {
         pendingExport?.let {
             state.putLong("native.group.export", it.id)
             state.putBoolean("native.group.export.yaml", it.format == ExportFormat.YAML)
+            state.putLongArray("native.group.export.matches", it.matches)
         }
     }
     fun bindUndo() {
@@ -91,23 +92,31 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         }
     }
 
-    private fun profiles(id: Long): List<ProxyEntity> {
+    private fun profiles(id: Long, matches: LongArray?): List<ProxyEntity> {
         check(SagerDatabase.groupDao.getById(id) != null)
-        return SagerDatabase.proxyDao.getByGroup(id)
+        val dao = SagerDatabase.proxyDao
+        if (matches == null) return dao.getByGroup(id)
+        val out = ArrayList<ProxyEntity>()
+        for (start in matches.indices step 128) {
+            val ids = matches.asList().subList(start, minOf(start + 128, matches.size))
+            val rows = dao.getEntities(ids).filter { it.groupId == id }.associateBy { it.id }
+            ids.mapNotNullTo(out) { rows[it] }
+        }
+        return out
     }
 
     private fun nodeLinks(rows: List<ProxyEntity>): Sequence<String> =
         rows.asSequence().map { it.toStdLink(compact = true) }.filter(String::isNotBlank)
 
-    private suspend fun buildYaml(id: Long): GroupYamlExport.Result {
+    private suspend fun buildYaml(id: Long, matches: LongArray?): GroupYamlExport.Result {
         val ctx = host.requireContext().applicationContext
         return withContext(Dispatchers.IO) {
             check(SagerDatabase.groupDao.getById(id) != null)
-            val stored = SubscriptionConfigStore.read(id)
-            check(stored != null || !SubscriptionConfigStore.hasSourceFiles(id))
+            val stored = if (matches == null) SubscriptionConfigStore.read(id) else null
+            check(matches != null || stored != null || !SubscriptionConfigStore.hasSourceFiles(id))
             GroupYamlExport.fromSource(
                 stored?.content,
-                readLocalNodes = { profiles(id).map { it.requireBean() } },
+                readLocalNodes = { profiles(id, matches).map { it.requireBean() } },
                 readTemplate = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG) },
                 readConversion = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.SCRIPT) },
                 parseLink = { parseConfigNodeLinks(it).singleOrNull() },
@@ -115,16 +124,20 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         }
     }
 
-    fun toClipboard(id: Long, name: String) { launchExport {
+    fun toClipboard(id: Long, name: String, matches: LongArray? = null) { launchExport {
         val text = withContext(Dispatchers.IO) {
-            GroupClipboardExport.payloadOrNull(SagerDatabase.proxyDao.countByGroup(id)) {
-                val rows = profiles(id)
+            GroupClipboardExport.payloadOrNull(matches?.size?.toLong() ?: SagerDatabase.proxyDao.countByGroup(id)) {
+                val rows = profiles(id, matches)
                 // A subscription update can add rows between the COUNT and the load.
                 if (!GroupClipboardExport.canEncode(rows.size.toLong())) null
                 else nodeLinks(rows).joinToString("\n")
             }
         }
-        GroupClipboardExport.deliver(text, openFile = { openDocument(id, name, ExportFormat.LINKS) }) { payload ->
+        if (matches != null && text?.isEmpty() == true) {
+            host.snackbar(R.string.group_export_yaml_empty).show()
+            return@launchExport
+        }
+        GroupClipboardExport.deliver(text, openFile = { openDocument(id, name, ExportFormat.LINKS, matches) }) { payload ->
             if (host.isAdded && host.view != null) {
                 check(SagerNet.trySetPrimaryClip(payload))
                 host.snackbar(R.string.action_export_msg).show()
@@ -132,12 +145,18 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         }
     } }
 
-    fun toFile(id: Long, name: String) { launchExport { openDocument(id, name, ExportFormat.LINKS) } }
+    fun toFile(id: Long, name: String, matches: LongArray? = null) { launchExport {
+        if (matches != null && withContext(Dispatchers.IO) { profiles(id, matches).isEmpty() }) {
+            host.snackbar(R.string.group_export_yaml_empty).show()
+            return@launchExport
+        }
+        openDocument(id, name, ExportFormat.LINKS, matches)
+    } }
 
-    fun toYaml(id: Long, name: String) { launchExport {
+    fun toYaml(id: Long, name: String, matches: LongArray? = null) { launchExport {
         if (pendingExport != null) return@launchExport
-        val yaml = buildYaml(id)
-        confirmYaml(yaml) { openDocument(id, name, ExportFormat.YAML, yaml) }
+        val yaml = buildYaml(id, matches)
+        confirmYaml(yaml) { openDocument(id, name, ExportFormat.YAML, matches, yaml) }
     } }
 
     private fun confirmYaml(yaml: GroupYamlExport.Result, proceed: () -> Unit) {
@@ -158,9 +177,9 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         dialog.show()
     }
 
-    private fun openDocument(id: Long, name: String, format: ExportFormat, yaml: GroupYamlExport.Result? = null) {
+    private fun openDocument(id: Long, name: String, format: ExportFormat, matches: LongArray?, yaml: GroupYamlExport.Result? = null) {
         if (pendingExport != null || !host.isAdded || host.view == null) return
-        pendingExport = PendingExport(id, format)
+        pendingExport = PendingExport(id, format, matches)
         preparedYaml = yaml
         val safeName = name.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }.joinToString("")
         val filename = "profiles_$safeName.${format.extension}"

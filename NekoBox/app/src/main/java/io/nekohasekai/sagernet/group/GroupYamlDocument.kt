@@ -78,15 +78,28 @@ internal object GroupYamlDocument {
         return wrapped.flatMap { it.splitToSequence(linkSeparator) }
     }
 
-    fun render(template: String?, generated: List<Map<String, Any?>>): String {
+    fun render(
+        template: String?, generated: List<Map<String, Any?>>, editor: Boolean = false,
+        retainedFields: Map<*, *> = emptyMap<Any?, Any?>(),
+    ): String {
         val config = readTemplate(template)
         val nodes = config.objects("proxies")
         val groups = config.objects("proxy-groups")
-        val names = reservedNames + nodes.mapNotNull { it["name"] as? String } +
-            groups.mapNotNull { it["name"] as? String }
-        val unique = uniqueNames(generated.map { it.getValue("name") as String }, names)
-        config["proxies"] = nodes + generated.mapIndexed { index, proxy ->
-            proxy.toMutableMap().apply { put("name", unique[index]) }
+        if (editor) {
+            // Unlike a standalone export, the editor can apply this text back to the group.
+            // Never add template nodes or rename user nodes behind its back.
+            check(nodes.isEmpty()) { "The editor requires an empty template proxies slot" }
+            config["proxies"] = generated
+            for (key in listOf("dns", "hosts")) {
+                if (retainedFields.containsKey(key)) config[key] = retainedFields[key]
+            }
+        } else {
+            val names = reservedNames + nodes.mapNotNull { it["name"] as? String } +
+                groups.mapNotNull { it["name"] as? String }
+            val unique = uniqueNames(generated.map { it.getValue("name") as String }, names)
+            config["proxies"] = nodes + generated.mapIndexed { index, proxy ->
+                proxy.toMutableMap().apply { put("name", unique[index]) }
+            }
         }
 
         for (group in groups) {

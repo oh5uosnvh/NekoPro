@@ -20,23 +20,13 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
     private var retiringLabel: ValueAnimator? = null
     var isPending = false
         private set
-    private var spinnerTint = 0
-
     init { label.addOnAttachStateChangeListener(this) }
-
-    private fun paintSpinner(canvas: android.graphics.Canvas) {
-        label.context.getDrawable(R.drawable.latency_dots_card)?.mutate()?.apply {
-            setTint(spinnerTint)
-            setBounds(0, 0, spinner.width, spinner.height)
-            draw(canvas)
-        }
-    }
 
     fun showPending(tint: Int, animate: Boolean = true) {
         if (isPending) return
         isPending = true
-        spinnerTint = tint
         spinner.setTint(tint)
+        label.animate().cancel()
         // Use the real text for its exit, preserving partial opacity if the previous result
         // is still entering. A bitmap ghost could previously be dropped on interrupted swaps.
         val hasOldResult = label.text.isNotEmpty() && label.width > 0
@@ -68,22 +58,27 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
     }
 
     fun showResult(animate: Boolean, update: () -> Unit) {
-        val fromSpinner = isPending && retiringLabel == null && spinner.visibility == View.VISIBLE
-        val from = if (fromSpinner) spinner else label
-        stopRetiringLabel()
-        // A software draw of an AVD before its first hardware frame may permanently
-        // switch it to the UI-thread animator. Snapshot the static vector instead.
-        swap.change(from, label, animate, paintOutgoing = if (fromSpinner) ::paintSpinner else label::draw) {
-            restoreLabel()
-            ContentMotion.apply(label, 1f)
-            update()
+        finishMotion()
+        restoreLabel()
+        update()
+        // Only animate the incoming label; do not snapshot a spinner or error string
+        // into an overlay bitmap on main for each completed probe.
+        if (animate && label.canAnimateContent()) {
+            ContentMotion.apply(label, 0f)
+            label.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(ContentMotion.ENTER_MS).setInterpolator(ContentMotion.easing).start()
         }
     }
 
     fun reset() {
+        finishMotion()
+        restoreLabel()
+    }
+
+    private fun finishMotion() {
         stopRetiringLabel()
         swap.finish()
-        restoreLabel()
+        label.animate().cancel()
         ContentMotion.apply(label, 1f)
     }
 
@@ -94,7 +89,15 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
     }
 
     override fun onViewAttachedToWindow(v: View) = Unit
-    override fun onViewDetachedFromWindow(v: View) = reset()
+    override fun onViewDetachedFromWindow(v: View) {
+        // A cached holder can reattach to the same ID. Settle any transient properties
+        // without flipping label/spinner visibility on every detach/attach pair.
+        finishMotion()
+        if (isPending && spinner.visibility != View.VISIBLE) {
+            label.visibility = View.INVISIBLE
+            spinner.setActive(true)
+        }
+    }
 
     private fun restoreLabel() {
         if (!isPending) return

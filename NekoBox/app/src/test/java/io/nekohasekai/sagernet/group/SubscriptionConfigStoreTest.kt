@@ -59,7 +59,7 @@ class SubscriptionConfigStoreTest {
             io.nekohasekai.sagernet.ui.LocalGroupDnsSource.parse(store.read(id)?.content)
                 ?.hasMatchingSettings(nodes, nodes) == true
         }
-        assertEquals(listOf(1L, 2L, 5L), detected)
+        assertEquals(listOf(1L, 2L), detected)
     }
 
     @Test

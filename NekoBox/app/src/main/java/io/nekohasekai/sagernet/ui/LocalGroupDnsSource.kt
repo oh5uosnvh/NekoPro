@@ -20,7 +20,7 @@ internal class GroupDnsSourceCandidates(
     val hosts: Map<String, List<String>> = emptyMap(),
 ) {
     fun hasOptions(forHosts: Boolean): Boolean = if (forHosts) hosts.isNotEmpty()
-        else doh?.rows?.any { it.selectable != null } == true
+        else doh?.privateCandidates() != null
 
     companion object {
         fun inspect(
@@ -54,7 +54,7 @@ internal class LocalGroupDnsSource private constructor(private val text: String,
         nodes.isNotEmpty() && (inlineNodes.isEmpty() || nodes.any { canonical(it) in inlineKeys })
 
     fun hasMatchingDoh(profile: ClashDnsCandidates.Profile, nodes: Collection<String>): Boolean =
-        profile.auto.isNotEmpty() || (profile.smart.isNotEmpty() && matchesNodeContext(nodes))
+        profile.privateCandidates() != null && matchesNodeContext(nodes)
 
     private fun canonical(host: String) = host.trim().trimEnd('.').lowercase()
     private val inlineKeys by lazy { inlineNodes.mapTo(hashSetOf(), ::canonical) }

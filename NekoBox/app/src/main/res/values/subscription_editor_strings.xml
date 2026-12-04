@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="group_config_recovery_complete">Recovered from current profiles</string>
+    <plurals name="group_config_recovery_excluded">
+        <item quantity="one">Recovered · %d profile omitted</item>
+        <item quantity="other">Recovered · %d profiles omitted</item>
+    </plurals>
+    <plurals name="group_config_recovery_none">
+        <item quantity="one">Could not recover %d profile</item>
+        <item quantity="other">Could not recover %d profiles</item>
+    </plurals>
+    <plurals name="subscription_config_convert_unsupported">
+        <item quantity="one">%d node cannot be converted to a standard link without losing settings. The draft was not changed.</item>
+        <item quantity="other">%d nodes cannot be converted to standard links without losing settings. The draft was not changed.</item>
+    </plurals>
+</resources>

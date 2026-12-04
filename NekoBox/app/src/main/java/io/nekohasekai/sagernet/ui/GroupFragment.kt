@@ -6,6 +6,7 @@ import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.MenuItem
@@ -493,7 +494,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val position = layoutManager.findFirstVisibleItemPosition()
         val first = layoutManager.findViewByPosition(position) ?: return
         val id = groupAdapter.groupAt(position)?.id ?: return
-        normalListAnchor = ListAnchor(id, position, layoutManager.getDecoratedTop(first) - groupListView.paddingTop)
+        // LinearLayoutManager's scroll offset is measured from the outer, margin-inclusive edge.
+        val bounds = Rect()
+        layoutManager.getDecoratedBoundsWithMargins(first, bounds)
+        normalListAnchor = ListAnchor(id, position, bounds.top - groupListView.paddingTop)
     }
 
     private fun restoreListAnchor() {
@@ -752,6 +756,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            groupAnimator.resetIfUnowned(holder)
             if (holder.itemView === highlightCard) clearJumpHighlight()
             when (val row = rows[position]) {
                 is GroupRow.Card -> (holder as GroupHolder).bind(row.group, row.count)
@@ -762,6 +767,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
             if (holder is GroupHolder && payloads.isNotEmpty() &&
                 payloads.all { it === GroupSearchAnimator.RevealPayload || it === ProgressPayload }) {
+                groupAnimator.resetIfUnowned(holder)
                 if (payloads.any { it === ProgressPayload }) holder.bindProgress()
                 return // Visual reveal never rebinds text or restarts status loading.
             }
@@ -771,6 +777,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             if (holder.itemView === highlightCard) clearJumpHighlight()
             groupAnimator.releaseFromTouch(holder)
+            groupAnimator.resetIfUnowned(holder)
             super.onViewRecycled(holder)
         }
 

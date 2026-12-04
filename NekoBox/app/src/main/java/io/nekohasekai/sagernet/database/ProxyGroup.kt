@@ -7,6 +7,7 @@ import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.fmt.Serializable
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 
@@ -57,7 +58,15 @@ data class ProxyGroup(
         val configured = manualNodeDns() ?: if (dohEnabled) {
             dohOverride ?: subscription?.takeIf { type == GroupType.SUBSCRIPTION }?.effectiveNodeDns()
         } else null
-        return configured?.lineSequence()?.map(String::trim)?.filter(String::isNotEmpty)?.toList().orEmpty()
+        return configured?.takeUnless(GroupDnsPolicy::isYaml)?.lineSequence()
+            ?.map(String::trim)?.filter(String::isNotEmpty)?.toList().orEmpty()
+    }
+
+    internal fun effectiveDohPolicy(imported: () -> GroupDnsPolicy = { GroupDnsPolicy.Empty }): GroupDnsPolicy {
+        if (!dohEnabled) return GroupDnsPolicy.Empty
+        val override = dohOverride ?: return imported()
+        // Old text remains a global node resolver. Explicit blank clears inheritance.
+        return if (GroupDnsPolicy.isYaml(override)) GroupDnsPolicy.parse(override) else GroupDnsPolicy.Empty
     }
 
     /** 兼容旧调用方的单值形式（主端点）。 */

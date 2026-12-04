@@ -22,6 +22,49 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class FlMenuPagingInstrumentedTest {
+    @Test fun keptOpenLeafUpdatesSelectionWithoutReplacingTheMenuPage() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            val parent = 2011
+            val leaf = 2012
+            var created: FlMenuPopup? = null
+            var clicks = 0
+            scenario.onActivity { host ->
+                val anchor = View(host)
+                host.setContentView(FrameLayout(host).apply {
+                    addView(anchor, FrameLayout.LayoutParams(96, 96, Gravity.TOP or Gravity.END))
+                })
+                anchor.post {
+                    val menu = PopupMenu(host, anchor).menu
+                    menu.addSubMenu(0, parent, 0, "Options").add(0, leaf, 0, "Switch").isCheckable = true
+                    created = FlMenu.showReserved(anchor, menu, { item ->
+                        clicks++
+                        item.isChecked = !item.isChecked
+                        true
+                    }, null, null, keepOpen = setOf(leaf)) as FlMenuPopup
+                }
+            }
+            try {
+                await(scenario) { created?.visibleMenu?.findViewById<View>(parent)?.isLaidOut == true }
+                val popup = requireNotNull(created)
+                scenario.onActivity { popup.visibleMenu.findViewById<View>(parent).performClick() }
+                await(scenario) { !popup.isTransitioning && popup.visibleMenu.findViewById<View>(leaf) != null }
+                scenario.onActivity {
+                    val row = popup.visibleMenu.findViewById<View>(leaf)
+                    assertFalse(row.isSelected)
+                    row.performClick()
+                    assertTrue(row.isSelected)
+                    row.performClick()
+                    assertFalse(row.isSelected)
+                    assertEquals(2, clicks)
+                    assertSame(row, popup.visibleMenu.findViewById<View>(leaf))
+                    assertTrue(popup.isShowing)
+                }
+            } finally {
+                scenario.onActivity { created?.cancelImmediately() }
+            }
+        }
+    }
+
     @Test fun repeatedPushAndPopHaveBoundedLayoutAndPreserveAnchor() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             for ((gravity, direction) in listOf(Gravity.TOP to View.LAYOUT_DIRECTION_LTR,

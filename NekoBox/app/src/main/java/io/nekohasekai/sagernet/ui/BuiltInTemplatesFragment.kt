@@ -146,6 +146,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 R.string.built_in_templates_actions,
             ).apply {
                 draft.text?.let { replaceDraft(it, draft.cursor) }
+                if (kind == Kind.FILTER) input.setHint(R.string.node_custom_filter_hint)
                 input.doAfterTextChanged { draft.text = it.toString() }
                 trash.setOnClickListener { if (!operationInProgress) this@EditorDialog.replaceDraft("") }
                 secondary?.setOnClickListener { gear ->
@@ -271,10 +272,17 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         var pendingDocument: Uri? = null
     }
 
-    private companion object {
+    internal companion object {
         const val EDITOR_TAG = "built_in_template_editor"
         const val EDITOR_KIND = "kind"
-        val templateOrder = listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.SCRIPT)
+        val templateOrder = listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.FILTER, Kind.SCRIPT)
+
+        fun showFilter(manager: androidx.fragment.app.FragmentManager) {
+            if (manager.isStateSaved || manager.findFragmentByTag(EDITOR_TAG) != null) return
+            EditorDialog().apply {
+                arguments = Bundle().apply { putString(EDITOR_KIND, Kind.FILTER.name) }
+            }.showNow(manager, EDITOR_TAG)
+        }
     }
 }
 
@@ -296,5 +304,6 @@ private val Kind.titleRes: Int
         Kind.REGION -> R.string.built_in_templates_region
         Kind.FLAG -> R.string.built_in_templates_flag
         Kind.ORDER -> R.string.built_in_templates_order
+        Kind.FILTER -> R.string.node_custom_filter
         Kind.SCRIPT -> R.string.built_in_templates_script
     }

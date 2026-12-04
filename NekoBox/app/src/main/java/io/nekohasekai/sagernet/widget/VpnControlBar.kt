@@ -137,6 +137,8 @@ class VpnControlBar @JvmOverloads constructor(
     init {
         clipChildren = false
         clipToPadding = false
+        // The overlay owns its touch area even when the readouts cannot run a test.
+        setOnTouchListener { _, _ -> true }
         setPaddingRelative(dp(14), dp(4), dp(14), dp(14))
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
         ready = true
