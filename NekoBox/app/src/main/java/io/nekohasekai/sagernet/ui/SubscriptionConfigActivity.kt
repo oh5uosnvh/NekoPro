@@ -668,6 +668,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private suspend fun setOriginalText(content: String) {
         val document = withContext(Dispatchers.Default) { Content(content, true) }
+        installOriginalText(content, document)
+    }
+
+    private fun installOriginalText(content: String, document: Content) {
         previousDocuments.clear()
         nextDocuments.clear()
         originalDocument = document
@@ -774,9 +778,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
                 }
                 val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
-                val draft = try {
+                val (draft, document) = try {
                     withContext(Dispatchers.Default) {
-                        SubscriptionEditorFormat.open(source, local.snapshot?.editorYaml, preserveJsonGraph = basicGroup)
+                        val opened = SubscriptionEditorFormat.open(source, local.snapshot?.editorYaml, preserveJsonGraph = basicGroup)
+                        opened to Content(opened.text, true)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -784,13 +789,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     // A non-editable legacy body must not be overwritten with an empty draft.
                     canSaveGroup = false
                     binding.subscriptionConfigMeta.setText(R.string.subscription_config_unsupported_format)
-                    SubscriptionEditorFormat.Draft("", Format.LINKS)
+                    SubscriptionEditorFormat.Draft("", Format.LINKS) to Content("", true)
                 }
+                if (isFinishing || isDestroyed) return@launch
                 editorFormat = draft.format
                 editorYamlContext = draft.yamlContext
                 needsNormalization = canSaveGroup && source != draft.text
-                setOriginalText(draft.text)
-                if (isFinishing || isDestroyed) return@launch
+                installOriginalText(draft.text, document)
                 ready = true
                 updateActions()
                 if (focusDnsOnLoad) binding.editor.post { jumpToDnsSection() }

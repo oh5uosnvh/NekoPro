@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import okio.ByteString.Companion.decodeBase64
+import okio.utf8Size
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -23,7 +24,6 @@ internal object SubscriptionEditorFormat {
     enum class Format { LINKS, YAML }
     data class Draft(val text: String, val format: Format, val yamlContext: String? = null)
 
-    private val uri = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     private val mappingKey = Regex("^(?:[^\\s\\[\\]{}:]+|\"[^\"]*\"|'[^']*')\\s*:(?!//)")
     private val limit = SubscriptionConfigFileStore.MAX_CONFIG_BYTES
 
@@ -33,14 +33,16 @@ internal object SubscriptionEditorFormat {
         return when {
             start.isBlank() || start.startsWith('#') || start.startsWith('%') ||
                 start == "---" || start.startsWith("--- #") -> null
-            uri.containsMatchIn(start) -> Format.LINKS
+            startsWithLink(start, 0, start.length) -> Format.LINKS
             start.startsWith('{') || mappingKey.containsMatchIn(start) -> Format.YAML
             else -> null
         }
     }
 
     fun bounded(text: String): String {
-        require(text.length <= limit && text.encodeToByteArray().size <= limit) { "Configuration exceeds 8 MiB" }
+        require(text.length <= limit && (text.length <= limit / 3 || text.utf8Size() <= limit)) {
+            "Configuration exceeds 8 MiB"
+        }
         return text
     }
 
@@ -60,6 +62,37 @@ internal object SubscriptionEditorFormat {
     private fun significant(text: String) = text.removePrefix("\uFEFF").lineSequence().map(String::trim)
         .filter { it.isNotEmpty() && !it.startsWith('#') }
 
+    private fun Char.asciiLetter() = this in 'a'..'z' || this in 'A'..'Z'
+
+    private fun startsWithLink(text: String, start: Int, end: Int): Boolean {
+        if (start >= end || !text[start].asciiLetter()) return false
+        var i = start + 1
+        while (i < end) {
+            val c = text[i]
+            if (c == ':') return i + 2 < end && text[i + 1] == '/' && text[i + 2] == '/'
+            if (!c.asciiLetter() && c !in '0'..'9' && c != '+' && c != '.' && c != '-') return false
+            i++
+        }
+        return false
+    }
+
+    // Validate the entire decoded shape without creating a Regex matcher and a String per row.
+    private fun isLinkDocument(text: String): Boolean {
+        var found = false
+        var start = 0
+        while (start < text.length) {
+            var end = start
+            while (end < text.length && text[end] != '\r' && text[end] != '\n') end++
+            while (start < end && text[start].isWhitespace()) start++
+            if (start < end && text[start] != '#') {
+                if (!startsWithLink(text, start, end)) return false
+                found = true
+            }
+            start = end + 1
+        }
+        return found
+    }
+
     private fun unwrap(text: String): String? {
         val decoded = text.removePrefix("\uFEFF").decodeBase64()?.toByteArray() ?: return null
         require(decoded.size <= limit)
@@ -68,8 +101,7 @@ internal object SubscriptionEditorFormat {
         } catch (_: java.nio.charset.CharacterCodingException) {
             return null
         }
-        val lines = significant(plain).iterator()
-        return plain.takeIf { lines.hasNext() && lines.asSequence().all(uri::containsMatchIn) }
+        return plain.takeIf(::isLinkDocument)
     }
 
     /** Classify the current buffer rather than assuming its original format after a paste/edit. */
@@ -96,7 +128,7 @@ internal object SubscriptionEditorFormat {
     suspend fun open(text: String, yamlContext: String? = null, preserveJsonGraph: Boolean = false): Draft {
         bounded(text)
         val first = significant(text).firstOrNull() ?: return Draft(text, Format.LINKS, yamlContext)
-        if (uri.containsMatchIn(first)) return Draft(text, Format.LINKS, yamlContext)
+        if (startsWithLink(first, 0, first.length)) return Draft(text, Format.LINKS, yamlContext)
         unwrap(text)?.let { return Draft(it, Format.LINKS, yamlContext) }
         // Preserve original YAML, including flow mappings, directives, and leading comments.
         // JSON outbounds and former Basic raw-config imports instead migrate to node links.

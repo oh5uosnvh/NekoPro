@@ -10,9 +10,15 @@ internal object GroupConfigSource {
 
     fun isDnsFragment(source: String): Boolean {
         val text = source.removePrefix("\uFEFF")
+        // Base64 can be several MiB. Skip multiline regex scans when the document
+        // lacks the keys they need, including MIME-wrapped or padded Base64.
+        val mayBeYaml = ':' in text && ("dns" in text || "hosts" in text)
+        val mayBeSurge = '-' in text && '=' in text && (text.contains("dns-server", ignoreCase = true) ||
+            text.contains("doh-server", ignoreCase = true))
+        if (!mayBeYaml && !mayBeSurge) return false
         // Most full YAMLs contain an unindented node section. Avoid loading those again.
-        if (nodeListAtRoot.containsMatchIn(text)) return false
-        if (dnsOrHostsKey.containsMatchIn(text)) {
+        if (mayBeYaml && nodeListAtRoot.containsMatchIn(text)) return false
+        if (mayBeYaml && dnsOrHostsKey.containsMatchIn(text)) {
             try {
                 val keys = GroupHosts.loadDocument(text).keys
                 return keys.isNotEmpty() && keys.all { it == "dns" || it == "hosts" }
@@ -22,6 +28,7 @@ internal object GroupConfigSource {
                 return false
             }
         }
+        if (!mayBeSurge) return false
         val lines = text.lineSequence().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') && !it.startsWith(';') }
         var foundDnsLine = false
         for (line in lines) {

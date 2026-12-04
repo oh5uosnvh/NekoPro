@@ -46,6 +46,17 @@ class SubscriptionEditorFormatTest {
         assertTrue(runCatching { SubscriptionEditorFormat.open("////") }.isFailure)
     }
 
+    @Test fun largeWrappedBase64KeepsEveryLineAndRejectsAMixedTail() = runBlocking {
+        val raw = buildString {
+            append("\uFEFF# comment\r\n")
+            repeat(30_000) { append("  socks5://node-$it.example:1080#Node-$it\r\n") }
+        }
+        fun wrap(text: String) = text.encodeUtf8().base64().chunked(76).joinToString("\r\n")
+        assertEquals(raw.removePrefix("\uFEFF"), SubscriptionEditorFormat.open(wrap(raw)).text)
+        val mixed = wrap(raw + "proxies: []")
+        assertEquals(mixed, SubscriptionEditorFormat.edited(mixed, Format.LINKS, null).text)
+    }
+
     @Test fun savesAndReopensEitherRepresentationWhileKeepingDnsAndHosts() = runBlocking {
         val store = SubscriptionConfigFileStore(temp.newFolder("editor"))
         val opened = SubscriptionEditorFormat.open(yaml)

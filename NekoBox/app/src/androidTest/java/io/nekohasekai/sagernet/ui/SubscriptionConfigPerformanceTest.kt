@@ -32,12 +32,14 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
+import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -208,11 +210,17 @@ class SubscriptionConfigPerformanceTest {
                     val finished = CountDownLatch(1)
                     scenario.onActivity { activity ->
                         expected = editor.text.toString()
-                        if (toYaml) assertTrue(expected.startsWith("proxies:")) else assertEquals(links, expected)
+                        if (toYaml) assertTrue(expected.startsWith("proxies:"))
                         activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
                             if (event == Lifecycle.Event.ON_DESTROY && activity.isFinishing) finished.countDown()
                         })
                         assertTrue(activity.findViewById<View>(R.id.action_apply).performClick())
+                    }
+                    if (!toYaml) runBlocking {
+                        val original = parseConfigNodeLinks(links).single()
+                        val converted = parseConfigNodeLinks(expected).single()
+                        assertEquals(original, converted)
+                        assertEquals(original.name, converted.name)
                     }
                     assertTrue("Converted document should save", finished.await(8, TimeUnit.SECONDS))
                     assertEquals(expected, SubscriptionConfigStore.read(id)?.content)
@@ -220,7 +228,7 @@ class SubscriptionConfigPerformanceTest {
             }
             ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
                 lateinit var editor: CodeEditor
-                frame(scenario, "reopen saved links", { editor.isEditable && editor.text.toString() == links }) {
+                frame(scenario, "reopen saved links", { editor.isEditable && editor.text.toString() == expected }) {
                     editor = it.findViewById(R.id.editor)
                 }
             }

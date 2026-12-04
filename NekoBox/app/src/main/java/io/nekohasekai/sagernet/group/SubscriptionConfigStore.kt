@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.StringReader
 import java.util.Properties
+import okio.utf8Size
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.nodes.MappingNode
@@ -30,8 +31,9 @@ class StoredSubscriptionConfig(
     val updatedAtMs: Long,
     val ownedProfileIds: List<Long> = emptyList(),
     val editorYaml: String? = null,
+    private val storedSizeBytes: Int? = null,
 ) {
-    val sizeBytes: Int get() = content.toByteArray(Charsets.UTF_8).size
+    val sizeBytes: Int get() = storedSizeBytes ?: content.utf8Size().toInt()
     internal val configurationText: String get() = editorYaml ?: content
 }
 
@@ -132,7 +134,7 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
                     if (size < 0) null else ByteArray(size).also(input::readFully).decodeToString()
                 }
                 check(input.read() == -1)
-                StoredSubscriptionConfig(groupId, body.decodeToString(), userAgent, timestamp, ownedProfileIds, editorYaml)
+                StoredSubscriptionConfig(groupId, body.decodeToString(), userAgent, timestamp, ownedProfileIds, editorYaml, size)
             }
         }.getOrNull()
         val file = configFile(groupId)
