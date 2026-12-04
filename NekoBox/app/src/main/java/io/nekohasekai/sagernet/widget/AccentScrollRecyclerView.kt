@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Build
 import android.util.AttributeSet
 import android.view.MotionEvent
 import androidx.recyclerview.widget.GridLayoutManager
@@ -41,7 +42,12 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private var rowStarts: IntArray? = null
     private val observer = object : AdapterDataObserver() {
         override fun onChanged() = clearMeasurements()
-        override fun onItemRangeChanged(positionStart: Int, itemCount: Int) = onChanged()
+        override fun onItemRangeChanged(positionStart: Int, itemCount: Int) {
+            // Status text and other payloads can rebind while the finger is down.
+            measuredRows.clear()
+            rowPixels = null
+            invalidate()
+        }
         override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = onChanged()
         override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = onChanged()
         override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) = onChanged()
@@ -56,17 +62,23 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         fun top(fraction: Double) = trackTop + (travel * fraction).toFloat()
     }
 
-    private class Drag(val pointerId: Int, val grabOffset: Float, val thumb: Thumb) {
+    private class Drag(val thumb: Thumb) {
         var fraction = thumb.fraction
         var offset = thumb.offset
         var pendingTarget: Long? = null
     }
 
-    private var ownsStream = false
     private var drag: Drag? = null
+    private var drawnThumb: Thumb? = null
+    private val exclusion = Rect()
     private var finishBottomSeek = false
     private var hasThumb = false
     private val thumbFade = ScrollThumbFade(this)
+    private val thumbGesture = ScrollThumbGesture(this, ::grabThumb,
+        move = { top -> drag?.let { moveThumb(it, top) } },
+        onGrab = { stopScroll(); showThumb() },
+        onRelease = ::releasePointer,
+    )
     private val viewport get() = height - paddingTop - paddingBottom
 
     private fun showThumb() {
@@ -79,6 +91,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         measuredRows.clear()
         rowPixels = null
         rowStarts = null
+        drawnThumb = null
         releasePointer()
         invalidate()
     }
@@ -164,63 +177,66 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
 
     override fun draw(canvas: Canvas) {
         super.draw(canvas)
-        if (thumbFade.alpha == 0) return
         val active = drag
-        val thumb = active?.thumb ?: currentThumb() ?: return
+        val thumb = if (thumbFade.alpha > 0) {
+            active?.thumb ?: if (hasPendingAdapterUpdates()) drawnThumb else currentThumb()
+        } else null
+        drawnThumb = thumb
+        if (thumb == null) {
+            updateGestureExclusion()
+            return
+        }
         val top = thumb.top(active?.fraction ?: thumb.fraction)
         val right = width - edgeInset
         val radius = thumbWidth / 2f
         paint.alpha = thumbFade.alpha
         canvas.drawRoundRect(right - thumbWidth, top, right, top + thumb.size, radius, radius, paint)
+        updateGestureExclusion(top, top + thumb.size)
     }
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            endStream()
-            // Use the real gutter when one is reserved, without shrinking below the
-            // painted thumb itself. Don't steal taps intended for edge card actions.
-            val gutter = if (paddingRight > 0) minOf(edgeHitWidth, maxOf(paddingRight.toFloat(), edgeInset + thumbWidth))
-                else edgeHitWidth
-            if (thumbFade.alpha > 0 && isEnabled && !isLayoutSuppressed && event.x in (width - gutter)..width.toFloat()) {
-                val thumb = currentThumb()
-                if (thumb != null) {
-                    val top = thumb.top(thumb.fraction)
-                    if (event.y in (top - verticalHitSlop)..(top + thumb.size + verticalHitSlop)) {
-                        ownsStream = true
-                        drag = Drag(event.getPointerId(0), event.y - top, thumb)
-                        stopScroll()
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                        showThumb()
-                        return true
-                    }
-                }
+    private fun updateGestureExclusion(top: Float? = null, bottom: Float = 0f) {
+        if (Build.VERSION.SDK_INT < 29) return
+        if (top == null || !isEnabled) {
+            if (!exclusion.isEmpty) {
+                exclusion.setEmpty()
+                systemGestureExclusionRects = emptyList()
             }
+            return
         }
-        if (!ownsStream) return super.dispatchTouchEvent(event)
-        val active = drag
-        val pointerIndex = active?.let { event.findPointerIndex(it.pointerId) } ?: -1
-        when (event.actionMasked) {
-            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                if (active != null && pointerIndex >= 0 && isEnabled && !isLayoutSuppressed) {
-                    moveThumb(active, event.getY(pointerIndex))
-                }
-                if (event.actionMasked == MotionEvent.ACTION_UP) endStream()
-            }
-            MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == pointerIndex) releasePointer()
-            MotionEvent.ACTION_CANCEL -> endStream()
+        // Reserve only the visible thumb's neighborhood, not the entire Back edge.
+        val left = (width - edgeHitWidth).toInt().coerceAtLeast(0)
+        val y1 = (top - verticalHitSlop).toInt().coerceAtLeast(0)
+        val y2 = kotlin.math.ceil(bottom + verticalHitSlop).toInt().coerceAtMost(height)
+        if (exclusion.left != left || exclusion.top != y1 || exclusion.right != width || exclusion.bottom != y2) {
+            exclusion.set(left, y1, width, y2)
+            systemGestureExclusionRects = listOf(Rect(exclusion))
         }
-        return true
     }
 
-    private fun moveThumb(active: Drag, y: Float) {
+    private fun grabThumb(x: Float, y: Float): Float? {
+        if (thumbFade.alpha == 0 || !isEnabled || isLayoutSuppressed ||
+            x !in (width - edgeHitWidth)..width.toFloat()) return null
+        // Match the bar the user saw, even if a fling advanced since the last frame.
+        val thumb = drawnThumb ?: currentThumb() ?: return null
+        val top = thumb.top(thumb.fraction)
+        if (y !in (top - verticalHitSlop)..(top + thumb.size + verticalHitSlop)) return null
+        drag = Drag(thumb)
+        return y - top
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        thumbGesture.onTouchEvent(event) || super.dispatchTouchEvent(event)
+
+    private fun moveThumb(active: Drag, top: Float) {
         val manager = observedManager ?: return
         val thumb = active.thumb
         if (viewport != thumb.viewport || paddingTop != thumb.trackTop || adapter !== observedAdapter ||
-            layoutManager !== manager || hasPendingAdapterUpdates()) {
+            layoutManager !== manager || isLayoutSuppressed) {
             releasePointer()
             return
         }
-        val fraction = ((y - active.grabOffset - thumb.trackTop).toDouble() / thumb.travel).coerceIn(0.0, 1.0)
+        if (hasPendingAdapterUpdates()) return
+        val fraction = ((top - thumb.trackTop).toDouble() / thumb.travel).coerceIn(0.0, 1.0)
         if (fraction == active.fraction) return
         active.fraction = fraction
         val target = (fraction * thumb.range).roundToLong()
@@ -283,19 +299,14 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private fun releasePointer() {
         if (drag == null) return
         drag = null
+        drawnThumb = null
         showThumb()
     }
 
-    private fun endStream() {
-        if (!ownsStream) return
-        ownsStream = false
-        releasePointer()
-        parent?.requestDisallowInterceptTouchEvent(false)
-    }
-
     override fun onDetachedFromWindow() {
-        endStream()
+        thumbGesture.reset()
         thumbFade.hide()
+        updateGestureExclusion()
         hasThumb = false
         observedAdapter?.unregisterAdapterDataObserver(observer)
         observedAdapter = null

@@ -246,6 +246,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     }
 
     val connectionTestURL: String get() = connectionTestAddress.url
+
+    fun connectionTestUrlForGroup(groupId: Long): String = LatencySettings.resolveUrl(
+        SagerDatabase.groupDao.getById(groupId)?.connectionTestOverride,
+    ) { connectionTestURL }
+
     var connectionTestTimeoutMs: Int
         get() = LatencySettings.timeout(configurationStore.getString(Key.CONNECTION_TEST_TIMEOUT))
         set(value) = configurationStore.putString(Key.CONNECTION_TEST_TIMEOUT, value.toString())
@@ -386,6 +391,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var subscriptionAutoUpdateDelay by profileCacheStore.stringToInt(Key.SUBSCRIPTION_AUTO_UPDATE_DELAY) { 360 }
     var subscriptionNodeDns by profileCacheStore.string(Key.SUBSCRIPTION_NODE_DNS)
     var groupDirectDns by profileCacheStore.string(Key.GROUP_DIRECT_DNS)
+    var groupConnectionTestOverride: String?
+        get() = profileCacheStore.getString(Key.GROUP_CONNECTION_TEST_URL)
+        set(value) = profileCacheStore.putString(Key.GROUP_CONNECTION_TEST_URL, value)
     var subscriptionAutoAdoptNodeDns by profileCacheStore.boolean(Key.SUBSCRIPTION_AUTO_ADOPT_NODE_DNS)
 
     var rulesFirstCreate by configurationStore.boolean("rulesFirstCreate")

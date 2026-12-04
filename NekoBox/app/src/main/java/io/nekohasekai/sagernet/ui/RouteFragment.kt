@@ -385,7 +385,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 // Quick outbound changes must not undo an in-progress reorder or switch interaction.
                 val visible = ruleList[index]
                 ruleList[index] = rule.copy(userOrder = visible.userOrder)
-                ruleAdapter.notifyItemChanged(index + 1)
+                // Keep the same holder so the old outbound text can exit before the new one enters.
+                ruleAdapter.notifyItemChanged(index + 1, rule.id)
                 needReload()
             }
         }

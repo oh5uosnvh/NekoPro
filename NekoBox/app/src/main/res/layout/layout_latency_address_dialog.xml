@@ -28,6 +28,7 @@
             android:maxLines="1" />
 
         <View
+            android:id="@+id/latency_global_separator"
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:background="@color/card_stroke" />

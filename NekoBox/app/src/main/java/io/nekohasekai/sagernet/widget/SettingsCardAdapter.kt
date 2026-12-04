@@ -148,7 +148,7 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
             // in place, so ReferenceSwitch's running animation is not replaced by a crossfade.
             for (sourcePosition in positionStart until positionStart + itemCount) {
                 val position = index.sourceToPosition.getOrNull(sourcePosition) ?: continue
-                if (position != RecyclerView.NO_POSITION) notifyItemChanged(position, payload)
+                if (position != RecyclerView.NO_POSITION) notifyItemChanged(position, payload ?: getItem(position))
             }
         }
     }

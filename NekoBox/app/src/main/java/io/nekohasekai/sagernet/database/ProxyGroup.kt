@@ -31,6 +31,7 @@ data class ProxyGroup(
     var dohOverride: String? = null,
     @ColumnInfo(defaultValue = "1") var dohEnabled: Boolean = true,
     @ColumnInfo(defaultValue = "0") var rewriteHosts: Boolean = false,
+    var connectionTestOverride: String? = null,
 ) : Serializable() {
 
     @Transient
@@ -81,7 +82,8 @@ data class ProxyGroup(
             output.writeInt(type)
             subscriptionDescriptor.serializeForShare(output)
         } else {
-            output.writeInt(4)
+            // Keep emitting the old version for groups without a test override.
+            output.writeInt(if (connectionTestOverride == null) 4 else 5)
             output.writeLong(id)
             output.writeLong(userOrder)
             output.writeBoolean(ungrouped)
@@ -104,6 +106,7 @@ data class ProxyGroup(
             output.writeString(dohOverride)
             output.writeBoolean(dohEnabled)
             output.writeBoolean(rewriteHosts)
+            connectionTestOverride?.let(output::writeString)
         }
     }
 
@@ -115,6 +118,7 @@ data class ProxyGroup(
         dohOverride = null
         dohEnabled = true
         rewriteHosts = false
+        connectionTestOverride = null
         if (export) {
             val version = input.readInt()
             require(version == 0) { "Unsupported exported ProxyGroup version: $version" }
@@ -127,7 +131,7 @@ data class ProxyGroup(
             subscription.deserializeFromShare(input)
         } else {
             val version = input.readInt()
-            require(version in 0..4) { "Unsupported ProxyGroup serialization version: $version" }
+            require(version in 0..5) { "Unsupported ProxyGroup serialization version: $version" }
 
             id = input.readLong()
             userOrder = input.readLong()
@@ -164,6 +168,7 @@ data class ProxyGroup(
                 dohEnabled = input.readBoolean()
                 rewriteHosts = input.readBoolean()
             }
+            if (version >= 5) connectionTestOverride = input.readString()
         }
     }
 

@@ -74,6 +74,13 @@ internal class GroupPageTransition(
         }
     }
 
+    fun requestAfterPageSlide(groupId: Long) {
+        if (closed || ignoreAutomaticCallbacks()) return
+        desired = groupId
+        pager.removeCallbacks(dispatchRequest)
+        dispatchRequest.run()
+    }
+
     private fun beginClick() {
         val groupId = desired ?: return
         desired = null

@@ -21,6 +21,7 @@ import org.yaml.snakeyaml.nodes.ScalarNode
  * @property userAgent HTTP `User-Agent` that produced this snapshot (or `"local-edit"`).
  * @property updatedAtMs Epoch timestamp in milliseconds when the snapshot was written.
  * @property ownedProfileIds Ordered IDs created by the import of this document into a basic group.
+ * @property editorYaml Optional YAML view retained alongside a plain node-list edit.
  */
 class StoredSubscriptionConfig(
     val groupId: Long,
@@ -28,8 +29,10 @@ class StoredSubscriptionConfig(
     val userAgent: String,
     val updatedAtMs: Long,
     val ownedProfileIds: List<Long> = emptyList(),
+    val editorYaml: String? = null,
 ) {
     val sizeBytes: Int get() = content.toByteArray(Charsets.UTF_8).size
+    internal val configurationText: String get() = editorYaml ?: content
 }
 
 /**
@@ -65,6 +68,7 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
         userAgent: String,
         updatedAtMs: Long? = null,
         ownedProfileIds: List<Long> = emptyList(),
+        editorYaml: String? = null,
     ) {
         require(groupId > 0L) { "groupId must be positive" }
         require(ownedProfileIds.size <= MAX_OWNED_PROFILES && ownedProfileIds.all { it > 0L })
@@ -72,6 +76,8 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
         require(encoded.size <= MAX_CONFIG_BYTES) {
             "Subscription configuration exceeds 8 MiB limit"
         }
+        val yaml = editorYaml?.encodeToByteArray()
+        require(yaml == null || yaml.size <= MAX_CONFIG_BYTES) { "Retained YAML exceeds 8 MiB limit" }
         val timestamp = updatedAtMs ?: nextTimestamp(groupId)
         ensureDirectory()
         writeAtomically(snapshotFile(groupId)) { stream ->
@@ -83,6 +89,8 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
                 ownedProfileIds.forEach(::writeLong)
                 writeInt(encoded.size)
                 write(encoded)
+                writeInt(yaml?.size ?: -1)
+                if (yaml != null) write(yaml)
                 flush()
             }
         }
@@ -119,8 +127,12 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
                 val size = input.readInt()
                 check(size in 0..MAX_CONFIG_BYTES)
                 val body = ByteArray(size).also(input::readFully)
+                val editorYaml = if (version < 3) null else input.readInt().let { size ->
+                    check(size in -1..MAX_CONFIG_BYTES)
+                    if (size < 0) null else ByteArray(size).also(input::readFully).decodeToString()
+                }
                 check(input.read() == -1)
-                StoredSubscriptionConfig(groupId, body.decodeToString(), userAgent, timestamp, ownedProfileIds)
+                StoredSubscriptionConfig(groupId, body.decodeToString(), userAgent, timestamp, ownedProfileIds, editorYaml)
             }
         }.getOrNull()
         val file = configFile(groupId)
@@ -157,7 +169,7 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
     @Synchronized
     fun restore(groupId: Long, previous: StoredSubscriptionConfig?) {
         if (previous != null) {
-            save(groupId, previous.content, previous.userAgent, previous.updatedAtMs, previous.ownedProfileIds)
+            save(groupId, previous.content, previous.userAgent, previous.updatedAtMs, previous.ownedProfileIds, previous.editorYaml)
         } else {
             snapshotFile(groupId).delete()
             configFile(groupId).delete()
@@ -240,7 +252,7 @@ class SubscriptionConfigFileStore(private val baseDirectory: File) {
     }
 
     companion object {
-        private const val SNAPSHOT_VERSION = 2
+        private const val SNAPSHOT_VERSION = 3
         private const val MAX_OWNED_PROFILES = 1_000_000
         const val MAX_CONFIG_BYTES = 8 * 1024 * 1024
         const val LOCAL_EDIT_USER_AGENT = "local-edit"
@@ -276,8 +288,11 @@ object SubscriptionConfigStore {
         SubscriptionConfigFileStore(File(SagerNet.application.noBackupFilesDir, "subscription_configs"))
     }
 
-    fun save(groupId: Long, content: String, userAgent: String, ownedProfileIds: List<Long> = emptyList()) {
-        delegate.save(groupId, content, userAgent, ownedProfileIds = ownedProfileIds)
+    fun save(
+        groupId: Long, content: String, userAgent: String, ownedProfileIds: List<Long> = emptyList(),
+        editorYaml: String? = null,
+    ) {
+        delegate.save(groupId, content, userAgent, ownedProfileIds = ownedProfileIds, editorYaml = editorYaml)
     }
 
     internal fun restore(groupId: Long, previous: StoredSubscriptionConfig?) = delegate.restore(groupId, previous)

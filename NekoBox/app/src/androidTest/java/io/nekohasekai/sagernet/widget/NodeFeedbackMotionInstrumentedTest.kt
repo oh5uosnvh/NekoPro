@@ -223,16 +223,17 @@ class NodeFeedbackMotionInstrumentedTest {
                     (0 until list.height).any { y -> bitmap.getPixel(x, y) != background }
                 } finally { bitmap.recycle() }
             }
-            fun touch(action: Int, y: Float): Boolean {
+            fun touch(action: Int, y: Float, x: Float = list.width - 17 * density): Boolean {
                 val now = SystemClock.uptimeMillis()
                 if (action == MotionEvent.ACTION_DOWN) downTime = now
-                val event = MotionEvent.obtain(downTime, now, action, list.width - 11 * density, y, 0)
+                val event = MotionEvent.obtain(downTime, now, action, x, y, 0)
                 return try { host.dispatchTouchEvent(event) } finally { event.recycle() }
             }
             scenario.onActivity { activity ->
                 density = activity.resources.displayMetrics.density
                 trackTop = (60 * density).toInt()
-                val gutter = (12 * density).toInt()
+                // Route and Group pages only leave 8dp beside their cards.
+                val gutter = (8 * density).toInt()
                 host = object : FrameLayout(activity) {
                     override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
                         parentInterceptDisallowed = disallowIntercept
@@ -260,6 +261,11 @@ class NodeFeedbackMotionInstrumentedTest {
                 list.scrollBy(0, 1)
                 list.scrollBy(0, -1)
                 assertTrue("Thumb didn't redisplay after scrolling", thumbVisible())
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    val grip = list.systemGestureExclusionRects.single()
+                    assertTrue(grip.contains(list.width - 1, trackTop))
+                    assertFalse(grip.contains(list.width - 1, list.height - 1))
+                }
                 val extendedY = trackTop - 9 * density
                 assertTrue(touch(MotionEvent.ACTION_DOWN, extendedY))
                 assertTrue("Expanded hit area must actually grab the thumb", parentInterceptDisallowed)
@@ -270,8 +276,9 @@ class NodeFeedbackMotionInstrumentedTest {
             scenario.onActivity {
                 // A held thumb stays visible beyond the inactivity interval.
                 assertTrue("Thumb faded while held", thumbVisible())
-                assertTrue(touch(MotionEvent.ACTION_MOVE, trackTop + 12 * density))
+                assertTrue(touch(MotionEvent.ACTION_MOVE, trackTop + 12 * density, list.width / 2f))
                 assertTrue("Dragging must scroll the list", list.canScrollVertically(-1))
+                assertEquals(0, contentTouches)
                 assertTrue(touch(MotionEvent.ACTION_CANCEL, trackTop + 12 * density))
                 assertFalse(parentInterceptDisallowed)
                 list.postDelayed({ faded.countDown() }, 1500L)
@@ -279,6 +286,7 @@ class NodeFeedbackMotionInstrumentedTest {
             assertTrue(faded.await(5, TimeUnit.SECONDS))
             scenario.onActivity {
                 assertFalse(thumbVisible())
+                if (android.os.Build.VERSION.SDK_INT >= 29) assertTrue(list.systemGestureExclusionRects.isEmpty())
                 touch(MotionEvent.ACTION_DOWN, trackTop + 24 * density)
                 touch(MotionEvent.ACTION_UP, trackTop + 24 * density)
                 assertEquals(1, contentTouches)

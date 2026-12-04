@@ -37,7 +37,7 @@ class LegacyBackupGroupTest {
         assertTrue(parsed.value.isSelector)
     }
 
-    @Test fun officialAndStariflyGroupV0WithSubscriptionV1() {
+    @Test fun officialGroupV0WithSubscriptionV1() {
         val bytes = ByteBufferOutput(128, -1).apply {
             writeInt(0); writeLong(42); writeLong(3); writeBoolean(false)
             writeString("upstream"); writeInt(GroupType.SUBSCRIPTION)
@@ -51,6 +51,39 @@ class LegacyBackupGroupTest {
         assertEquals(120, parsed.value.subscription!!.autoUpdateDelay)
         assertEquals("upload=100", parsed.value.subscription!!.subscriptionUserinfo)
         assertFalse(parsed.value.subscription!!.autoAdoptNodeDns!!)
+    }
+
+    @Test fun stariflyRev24GroupV0WithSubscriptionV3DecodesResolverAndInactiveFilter() {
+        fun fixture(mode: Int, regex: String) = ByteBufferOutput(256, -1).apply {
+            writeInt(0); writeLong(42); writeLong(3); writeBoolean(false)
+            writeString("starifly"); writeInt(GroupType.SUBSCRIPTION)
+            writeInt(3); writeInt(0); writeString("https://example.test/sub")
+            writeBoolean(true); writeBoolean(false); writeBoolean(false); writeString("agent")
+            writeBoolean(true); writeInt(120); writeInt(12); writeString("upload=100")
+            writeInt(mode); writeString(regex); writeString("https://resolver.example/dns-query")
+            writeInt(0)
+        }.toBytes()
+        for ((mode, regex) in listOf(0 to "cached disabled pattern", 1 to " ")) {
+            val parsed = LegacyBackupCodec.group(fixture(mode, regex))
+            assertEquals(LegacyBackupCodec.Format.UPSTREAM, parsed.format)
+            assertEquals("https://resolver.example/dns-query", parsed.value.manualNodeDns())
+            assertEquals("https://example.test/sub", parsed.value.subscription!!.link)
+            assertEquals(0, parsed.value.order)
+        }
+        for (mode in 1..2) {
+            val parsed = LegacyBackupCodec.group(fixture(mode, "(?i)hk|JP")).value
+            val roundTrip = LegacyBackupCodec.group(ByteBufferOutput(256, -1).also(parsed::serializeToBuffer).toBytes())
+            val sub = requireNotNull(roundTrip.value.subscription)
+            assertEquals(mode, sub.legacyFilterMode)
+            val result = io.nekohasekai.sagernet.group.LegacySubscriptionFilter.select(
+                listOf("Hong Kong HK", "jp", "US"), sub.legacyFilterMode, sub.legacyFilterRegex,
+            ) { it }
+            assertEquals(if (mode == 1) listOf("Hong Kong HK", "jp") else listOf("US"), result)
+        }
+        val error = assertThrows(LegacyBackupException::class.java) {
+            LegacyBackupCodec.group(fixture(1, "[private-filter-name"))
+        }
+        assertFalse(error.message!!.contains("private-filter-name"))
     }
 
     @Test fun pre26MigratesPrivateNodeDnsDirectDnsAndHostsAddressRewrite() {

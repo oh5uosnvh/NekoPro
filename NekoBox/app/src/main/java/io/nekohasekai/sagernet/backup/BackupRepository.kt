@@ -62,35 +62,46 @@ object BackupRepository {
         }
     }
 
-    private fun <T> decode(array: JSONArray, creator: (Parcel) -> T): List<T> = (0 until array.length()).map { i ->
-        val entry = array.get(i)
-        require(entry is String && entry.isNotEmpty() && entry.length <= BackupArchive.MAX_BYTES) { "Invalid backup entry $i" }
-        require(entry.matches(Regex("[A-Za-z0-9_+/=\\-\\r\\n]+"))) { "Invalid base64 entry $i" }
-        val bytes = Util.b64Decode(entry)
-        require(bytes.isNotEmpty()) { "Empty parcel" }
-        val parcel = Parcel.obtain()
-        try {
-            parcel.unmarshall(bytes, 0, bytes.size)
-            parcel.setDataPosition(0)
-            creator(parcel).also { require(parcel.dataAvail() == 0) { "Unexpected trailing parcel data" } }
-        } finally { parcel.recycle() }
+    private val parcelBase64 = Regex("[A-Za-z0-9_+/=\\-\\r\\n]+")
+
+    private fun <T> decode(content: JSONObject, section: String, creator: (Parcel) -> T): List<T> {
+        val array = content.getJSONArray(section)
+        return (0 until array.length()).map { i ->
+            try {
+                val entry = array.get(i)
+                require(entry is String && entry.isNotEmpty() && entry.length <= BackupArchive.MAX_BYTES)
+                require(entry.matches(parcelBase64))
+                val bytes = Util.b64Decode(entry)
+                require(bytes.isNotEmpty())
+                val parcel = Parcel.obtain()
+                try {
+                    parcel.unmarshall(bytes, 0, bytes.size)
+                    parcel.setDataPosition(0)
+                    creator(parcel).also { require(parcel.dataAvail() == 0) }
+                } finally { parcel.recycle() }
+            } catch (failure: Exception) {
+                // Generic parse exceptions can include node URLs or credentials.
+                val detail = (failure as? LegacyBackupException)?.message ?: "Unsupported or damaged entry"
+                throw LegacyBackupException("$section #${i + 1}: $detail")
+            }
+        }
     }
 
     /** Decode and validate every selected record BEFORE stopping service or writing anything. */
     fun prepare(content: JSONObject, selection: Selection): RestorePlan {
         validateEnvelope(content)
-        val decodedGroups = if (selection.profiles && content.has("profiles")) decode(content.getJSONArray("groups")) { parcel ->
+        val decodedGroups = if (selection.profiles && content.has("profiles")) decode(content, "groups") { parcel ->
             LegacyBackupCodec.group(requireNotNull(parcel.createByteArray()) { "Missing group payload" })
         } else null
         val groups = decodedGroups?.map { it.value }
         val groupCodecs = decodedGroups?.associateBy { it.value.id }
-        val profiles = if (groupCodecs != null) decode(content.getJSONArray("profiles")) { parcel ->
+        val profiles = if (groupCodecs != null) decode(content, "profiles") { parcel ->
             val bytes = requireNotNull(parcel.createByteArray()) { "Missing profile payload" }
             require(bytes.isNotEmpty()) { "Empty profile payload" }
             LegacyProfileBackup.decode(bytes, groupCodecs)
         } else null
-        val rules = if (selection.rules && content.has("rules")) decode(content.getJSONArray("rules"), LegacyBackupCodec::rule) else null
-        val settings = if (selection.settings && content.has("settings")) decode(content.getJSONArray("settings"), KeyValuePair.CREATOR::createFromParcel) else null
+        val rules = if (selection.rules && content.has("rules")) decode(content, "rules", LegacyBackupCodec::rule) else null
+        val settings = if (selection.settings && content.has("settings")) decode(content, "settings", KeyValuePair.CREATOR::createFromParcel) else null
         fun validateIds(ids: List<Long>) {
             require(ids.all { it > 0 } && ids.toSet().size == ids.size) { "Invalid or duplicate backup IDs" }
         }

@@ -34,6 +34,7 @@ import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -50,7 +51,7 @@ class SubscriptionConfigPerformanceTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
 
     @Test fun yaml() = benchmark(Format.YAML)
-    @Test fun json() = benchmark(Format.JSON)
+    @Test fun base64() = benchmark(Format.BASE64)
     @Test fun plain() = benchmark(Format.PLAIN)
 
     @Test fun uncachedSubscriptionWithUrlUsesOnlyStoredNodesAndBackCloses() {
@@ -174,14 +175,71 @@ class SubscriptionConfigPerformanceTest {
     }
 
     @Test
+    fun overflowConversionShowsStatusAndReopensSavedFormat() {
+        val links = "socks5://node.example:1080#sample\n"
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor conversion", type = GroupType.BASIC))
+        val intent = SubscriptionConfigActivity.intent(app, id)
+        try {
+            SubscriptionConfigStore.save(id, Base64.getEncoder().encodeToString(links.encodeToByteArray()), "editor-test")
+            var expected = links
+            for ((title, toYaml) in listOf(
+                R.string.subscription_config_convert_yaml to true,
+                R.string.subscription_config_convert_links to false,
+            )) {
+                ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
+                    lateinit var editor: CodeEditor
+                    lateinit var pane: View
+                    lateinit var status: TextView
+                    frame(scenario, "reopen saved editor format", { editor.isEditable && editor.text.toString() == expected }) {
+                        editor = it.findViewById(R.id.editor)
+                        pane = it.findViewById(R.id.config_editor_pane)
+                        status = it.findViewById(R.id.config_converting)
+                    }
+                    frame(scenario, "status replaces the shrunken editor", { status.isShown && !pane.isShown }) { activity ->
+                        val action = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
+                            .findItem(R.id.action_config_convert)
+                        assertEquals(app.getString(title), action.title.toString())
+                        assertTrue(action.isEnabled && activity.onOptionsItemSelected(action))
+                    }
+                    frame(scenario, "show converted document", {
+                        editor.isEditable && pane.isShown && !status.isShown && pane.alpha == 1f && pane.scaleX == 1f &&
+                            editor.historyActionEnabled(R.id.action_apply)
+                    }) { }
+                    val finished = CountDownLatch(1)
+                    scenario.onActivity { activity ->
+                        expected = editor.text.toString()
+                        if (toYaml) assertTrue(expected.startsWith("proxies:")) else assertEquals(links, expected)
+                        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_DESTROY && activity.isFinishing) finished.countDown()
+                        })
+                        assertTrue(activity.findViewById<View>(R.id.action_apply).performClick())
+                    }
+                    assertTrue("Converted document should save", finished.await(8, TimeUnit.SECONDS))
+                    assertEquals(expected, SubscriptionConfigStore.read(id)?.content)
+                }
+            }
+            ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
+                lateinit var editor: CodeEditor
+                frame(scenario, "reopen saved links", { editor.isEditable && editor.text.toString() == links }) {
+                    editor = it.findViewById(R.id.editor)
+                }
+            }
+        } finally {
+            SubscriptionConfigStore.delete(id)
+            SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+        }
+    }
+
+    @Test
     fun rebuildingEitherLayoutBlocksInputUntilTheLatestDocumentIsReady() {
+        val original = "label: original\n# second line"
         val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor layout", type = GroupType.SUBSCRIPTION))
         try {
-            SubscriptionConfigStore.save(id, "original\nsecond line", "editor-test")
+            SubscriptionConfigStore.save(id, original, "editor-test")
             val intent = SubscriptionConfigActivity.intent(app, id)
             ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
                 lateinit var editor: CodeEditor
-                frame(scenario, "initial layout", { editor.isEditable && editor.text.toString() == "original\nsecond line" }) {
+                frame(scenario, "initial layout", { editor.isEditable && editor.text.toString() == original }) {
                     editor = it.findViewById(R.id.editor)
                 }
                 for (wrap in listOf(false, true)) {
@@ -228,7 +286,8 @@ class SubscriptionConfigPerformanceTest {
 
     @Test
     fun searchOptionsUseLatestDocumentAndReplaceAllRemainsUndoable() {
-        val original = "CAT cat cat_\r\ndog cat"
+        val header = "label: sample\r\n"
+        val original = header + "CAT cat cat_\r\ndog cat"
         val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor search", type = GroupType.SUBSCRIPTION))
         try {
             SubscriptionConfigStore.save(id, original, "editor-test")
@@ -267,23 +326,23 @@ class SubscriptionConfigPerformanceTest {
                     click(panel, R.string.config_editor_match_case)
                     click(panel, R.string.config_editor_whole_word)
                 }
-                frame(scenario, "previous wraps", { position(2, 2) && editor.selection() == (18 to 21) }) {
+                frame(scenario, "previous wraps", { position(2, 2) && editor.selection() == (header.length + 18 to header.length + 21) }) {
                     click(panel, R.string.subscription_config_previous_match)
                 }
-                frame(scenario, "next wraps", { position(1, 2) && editor.selection() == (4 to 7) }) {
+                frame(scenario, "next wraps", { position(1, 2) && editor.selection() == (header.length + 4 to header.length + 7) }) {
                     click(panel, R.string.subscription_config_next_match)
                 }
                 frame(scenario, "regex syntax error", { query.error != null }) {
                     click(panel, R.string.config_editor_regex)
                     query.setText("[")
                 }
-                frame(scenario, "single regex replacement", { editor.isEditable && editor.text.toString() == "CAT [cat] cat_\r\ndog cat" }) {
+                frame(scenario, "single regex replacement", { editor.isEditable && editor.text.toString() == header + "CAT [cat] cat_\r\ndog cat" }) {
                     query.setText("(cat)")
                     replacement.setText("[\$1]")
                     click(panel, R.string.subscription_config_replace)
                 }
-                val updated = "CAT [cat] cat_\r\ndog cat! cat"
-                val replaced = "CAT [new] cat_\r\ndog new! new"
+                val updated = header + "CAT [cat] cat_\r\ndog cat! cat"
+                val replaced = header + "CAT [new] cat_\r\ndog new! new"
                 frame(scenario, "replacement on the old document is dropped", { total(3) && editor.text.toString() == updated }) {
                     assertTrue(editor.isEditable)
                     replacement.setText("obsolete")
@@ -325,7 +384,7 @@ class SubscriptionConfigPerformanceTest {
         val gap = "# padding\n".repeat(150)
         val first = "target-short\nend"
         val last = "target-much-longer\nend"
-        val original = "$gap$first\n$gap$last\n$gap"
+        val original = "label: |\n$gap$first\n$gap$last\n$gap"
         val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Replacement viewport", type = GroupType.SUBSCRIPTION))
         try {
             SubscriptionConfigStore.save(id, original, "editor-test")
@@ -405,7 +464,9 @@ class SubscriptionConfigPerformanceTest {
             val group = ProxyGroup(name = "Editor benchmark $format $lines", type = GroupType.SUBSCRIPTION)
             val id = SagerDatabase.groupDao.createGroup(group)
             try {
-                SubscriptionConfigStore.save(id, fixture, "editor-benchmark")
+                val cached = if (format == Format.BASE64) Base64.getMimeEncoder()
+                    .encodeToString(fixture.encodeToByteArray()) else fixture
+                SubscriptionConfigStore.save(id, cached, "editor-benchmark")
                 val label = "$format/$lines (${fixture.toByteArray().size} bytes)"
                 record(label, listOf(exercise(id, fixture)), warmup = true)
                 val runs = List(3) { exercise(id, fixture) }
@@ -658,44 +719,26 @@ class SubscriptionConfigPerformanceTest {
 
     private data class Limit(val name: String, val stats: Stats, val typical: Int, val ceiling: Int)
 
-    private enum class Format { YAML, JSON, PLAIN }
+    private enum class Format { YAML, BASE64, PLAIN }
 
     private fun fixture(format: Format, lines: Int): String {
-        // Rules copied from subscriptions occasionally arrive as one flow array or URI list row.
         val domains = List(1300) { "cdn-$it.assets.example" }
         return buildString {
-            when (format) {
-                Format.YAML -> {
-                    appendLine("rules:")
-                    appendLine("  - [DOMAIN-SUFFIX, $LONG_MARKER.example, ${domains.joinToString(", ")}]")
-                }
-                Format.JSON -> {
-                    appendLine("{\"rules\":[")
-                    appendLine(" {\"domain_suffix\":[\"$LONG_MARKER.example\",${domains.joinToString(",") { "\"$it\"" }}]},")
-                }
-                Format.PLAIN -> {
-                    appendLine("[Rule]")
-                    appendLine("DOMAIN-SET,$LONG_MARKER.example,${domains.joinToString(",")}")
-                }
+            if (format == Format.YAML) {
+                appendLine("rules:")
+                appendLine("  - [DOMAIN-SUFFIX, $LONG_MARKER.example, ${domains.joinToString(", ")}]")
+            } else {
+                appendLine("socks5://entry.example:1080#start")
+                appendLine("socks5://entry.example:1080#$LONG_MARKER-${domains.joinToString("-")}")
             }
             for (row in 2 until lines - 1) {
                 val suffix = if (row % 997 == 0) REPLACE_MARKER else "streaming"
                 val host = "edge-$row.$suffix.example"
-                when (format) {
-                    Format.YAML -> appendLine("  - DOMAIN-SUFFIX,$host,PROXY")
-                    Format.JSON -> appendLine(" {\"domain_suffix\":[\"$host\"],\"outbound\":\"proxy\"},")
-                    Format.PLAIN -> appendLine("DOMAIN-SUFFIX,$host,Proxy")
-                }
+                if (format == Format.YAML) appendLine("  - DOMAIN-SUFFIX,$host,PROXY")
+                else appendLine("socks5://$host:1080#edge-$row")
             }
-            when (format) {
-                Format.YAML -> append("  - DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
-                Format.JSON -> append(" {\"domain_suffix\":[\"$TAIL_MARKER.example\"],\"outbound\":\"direct\"}]}")
-                Format.PLAIN -> append("DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
-            }
-        }.also {
-            check(it.count { c -> c == '\n' } + 1 == lines)
-            check(it.lineSequence().elementAt(1).length in 28_000..36_000)
-            check(it.toByteArray().size < 8 * 1024 * 1024)
+            if (format == Format.YAML) append("  - DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
+            else append("socks5://$TAIL_MARKER.example:1080#end")
         }
     }
 

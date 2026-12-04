@@ -51,6 +51,29 @@ internal object LatencySettings {
         return Address(null, url)
     }
 
+    // A single nullable group column preserves both URL and the editor's choice of preset/custom.
+    // Bare URLs are always literal (including preset-looking custom URLs); null means inherit.
+    private const val GROUP_PRESET_PREFIX = "preset:"
+
+    fun writeGroupAddress(address: Address?): String? = address?.let {
+        it.preset?.let { preset -> GROUP_PRESET_PREFIX + preset.name } ?: it.custom
+    }
+
+    fun readGroupAddress(stored: String?): Address? {
+        val value = stored?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (value.startsWith(GROUP_PRESET_PREFIX)) {
+            return Preset.entries.firstOrNull { GROUP_PRESET_PREFIX + it.name == value }
+                ?.let { Address(it, "") }
+        }
+        return addressOnSave(null, value)
+    }
+
+    fun groupAddressOnSave(preset: Preset?, custom: String): Address? =
+        if (preset == null && custom.isBlank()) null else addressOnSave(preset, custom)
+
+    fun resolveUrl(groupOverride: String?, globalUrl: () -> String): String =
+        readGroupAddress(groupOverride)?.url ?: globalUrl()
+
     fun timeout(stored: String?): Int = stored?.trim()?.toIntOrNull()
         ?.takeIf { it in 1..MAX_TIMEOUT_MS } ?: DEFAULT_TIMEOUT_MS
 

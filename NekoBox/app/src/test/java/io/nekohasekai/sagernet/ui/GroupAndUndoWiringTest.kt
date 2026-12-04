@@ -29,8 +29,9 @@ class GroupAndUndoWiringTest {
         val reload = fragment.substringAfter("suspend fun reload()").substringBefore("override fun onCreateViewHolder")
         assertTrue(reload.contains("groupListView.adapter !== this@GroupAdapter"))
         assertTrue(reload.indexOf("snapshot = groups") in 0 until reload.indexOf("updateDisplayedGroups()"))
-        val projection = fragment.substringAfter("fun updateDisplayedGroups()").substringBefore("override fun onCreateViewHolder")
-        assertTrue(projection.indexOf("groupList.addAll(groups)") in 0 until projection.indexOf("notifyDataSetChanged()"))
+        val projection = fragment.substringAfter("private fun applyRows(").substringBefore("override fun onCreateViewHolder")
+        assertTrue(projection.indexOf("rows = next") in 0 until projection.indexOf("diff.dispatchUpdatesTo(this)"))
+        assertFalse(projection.contains("notifyDataSetChanged()"))
     }
 
     @Test fun deletionHistoryIsGoneAndLiveUndoStillUsesTheBatchId() {

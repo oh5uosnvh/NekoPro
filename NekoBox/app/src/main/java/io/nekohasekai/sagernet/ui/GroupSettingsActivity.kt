@@ -84,6 +84,7 @@ class GroupSettingsActivity(
         DataStore.subscriptionAutoUpdateDelay = subscription.autoUpdateDelay!!
         DataStore.subscriptionNodeDns = manualNodeDns().orEmpty()
         DataStore.groupDirectDns = directDnsOverride.orEmpty()
+        DataStore.groupConnectionTestOverride = connectionTestOverride
         DataStore.subscriptionAutoAdoptNodeDns = subscription.autoAdoptNodeDns == true
         savedAdoptedDns = !subscription.adoptedNodeDns.isNullOrBlank()
         savedSubscriptionLink = subscription.link.orEmpty()
@@ -135,6 +136,7 @@ class GroupSettingsActivity(
         }
         saveManualNodeDns(DataStore.subscriptionNodeDns)
         directDnsOverride = DataStore.groupDirectDns.trim().takeIf { it.isNotEmpty() }
+        connectionTestOverride = DataStore.groupConnectionTestOverride
     }
 
     fun needSave(): Boolean {
@@ -147,6 +149,27 @@ class GroupSettingsActivity(
         rootKey: String?,
     ) {
         addPreferencesFromResource(R.xml.group_preferences)
+
+        val probe = findPreference<Preference>(Key.GROUP_CONNECTION_TEST_URL)!!
+        fun updateProbeSummary() {
+            probe.summary = io.nekohasekai.sagernet.bg.proto.LatencySettings
+                .readGroupAddress(DataStore.groupConnectionTestOverride)?.url
+                ?: getString(R.string.latency_group_inherited, DataStore.connectionTestURL)
+        }
+        updateProbeSummary()
+        probe.setOnPreferenceClickListener {
+            val settings = io.nekohasekai.sagernet.bg.proto.LatencySettings
+            SettingsPreferenceFragment.showLatencyAddressDialog(requireContext(),
+                settings.readGroupAddress(DataStore.groupConnectionTestOverride), groupOnly = true) { address ->
+                val stored = settings.writeGroupAddress(address)
+                if (stored != DataStore.groupConnectionTestOverride) {
+                    DataStore.groupConnectionTestOverride = stored
+                    DataStore.dirty = true
+                    updateProbeSummary()
+                }
+            }
+            true
+        }
 
         frontProxyPreference = findPreference(Key.GROUP_FRONT_PROXY)!!
         frontProxyPreference.apply {

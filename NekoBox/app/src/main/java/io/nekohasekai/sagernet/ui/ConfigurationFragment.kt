@@ -445,6 +445,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         adapter.groupList.getOrNull(position)?.let { pageTransition?.request(it.id) }
     }
 
+    internal fun selectGroupAfterNavigation(id: Long) {
+        val transition = pageTransition
+        if (view != null && transition != null && !restoringPager &&
+            groupSelection.pendingId == null && adapter.containsItem(id)) {
+            groupPillMotion?.finish()
+            transition.requestAfterPageSlide(id)
+        } else {
+            selectGroupWhenReady(id)
+        }
+    }
+
     internal fun selectGroupWhenReady(id: Long) {
         if (id <= 0L) return
         groupPillMotion?.finish()
@@ -495,7 +506,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         coldPageId = null
         pageTransition = GroupPageTransition(groupPager, tabLayout,
             ids = { adapter.groupList.map { it.id } },
-            ignoreAutomaticCallbacks = { restoringPager || groupSelection.pendingId != null || tabLayout.isViewportLocked },
+            ignoreAutomaticCallbacks = {
+                isHidden || restoringPager || groupSelection.pendingId != null || tabLayout.isViewportLocked
+            },
             onDragStarted = { groupPillMotion?.finish() },
             preparePage = { id, distant ->
                 val incoming = groupFragment(id)?.adapter
@@ -826,6 +839,19 @@ class ConfigurationFragment @JvmOverloads constructor(
         super.onHiddenChanged(hidden)
         if (hidden) {
             groupPillMotion?.finish()
+            if (view != null && pageTransition != null) {
+                // A retained page must not finish an old pager request under a later page slide.
+                resetPageTransition()
+                if (groupSelection.pendingId == null) {
+                    val position = adapter.selectedGroupIndex
+                    val tab = tabLayout.getTabAt(position)
+                    if (tab != null && adapter.groupList.indices.contains(position)) {
+                        groupPager.setCurrentItem(position, false)
+                        if (!tab.isSelected) tabLayout.selectTab(tab, false)
+                        tabLayout.settleSelection(position)
+                    }
+                }
+            }
             topBar.collapseSearch()
             topBar.dismissGroupPicker(immediate = true)
         } else {
@@ -1722,7 +1748,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val group = SagerDatabase.groupDao.getById(request.groupId) ?: return@launch
                     TcpLatencyTest(group.effectiveNodeDnsList(), group.requiresNodeDnsAdoption(), DataStore.connectionTestTimeoutMs)
                 } else null
-                val url = if (isTcp) null else UrlTest()
+                val url = if (isTcp) null else UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
                 val live = withContext(Dispatchers.Main.immediate) {
                     if (activeLatencyDialog !== test || view == null || !DataStore.isTestTokenActive(token)) {
                         return@withContext null

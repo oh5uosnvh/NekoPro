@@ -33,4 +33,18 @@ class LatencySettingsTest {
         assertEquals(45, LatencySettings.concurrency(45))
         assertEquals(64, LatencySettings.concurrency(Int.MAX_VALUE))
     }
+
+    @Test fun groupOverrideWinsAndBlankRestoresTheGlobalUrl() {
+        val global = "https://global.example/check"
+        val preset = LatencySettings.Address(LatencySettings.Preset.GSTATIC, "")
+        val custom = LatencySettings.Address(null, preset.url)
+        for (address in listOf(preset, custom)) {
+            val stored = LatencySettings.writeGroupAddress(address)
+            assertEquals(address, LatencySettings.readGroupAddress(stored))
+            assertEquals(address.url, LatencySettings.resolveUrl(stored) { global })
+        }
+        assertNull(LatencySettings.groupAddressOnSave(null, " "))
+        assertEquals(global, LatencySettings.resolveUrl(null) { global })
+        assertEquals(global, LatencySettings.resolveUrl("preset:obsolete") { global })
+    }
 }

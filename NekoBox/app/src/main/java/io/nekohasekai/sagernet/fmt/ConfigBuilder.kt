@@ -693,6 +693,16 @@ fun buildConfig(
                 }
 
                 if (rule_set != null) generateRuleSet(rule_set, ruleSets)
+                val legacySets = LegacyRouteRuleSets.parse(rule.legacyRuleSets)
+                if (legacySets.isNotEmpty()) {
+                    rule_set = rule_set.orEmpty() + legacySets.map { it.tag }
+                    ruleSets.addAll(legacySets.map { entry -> RuleSet().apply {
+                        type = "remote"
+                        tag = entry.tag
+                        format = entry.format
+                        url = entry.url
+                    } })
+                }
 
                 if (rule.port.isNotBlank()) {
                     port = mutableListOf<Int>()
@@ -742,7 +752,7 @@ fun buildConfig(
                         rule.protocol.isNotBlank() ||
                         rule.config.isNotBlank()
 
-                if (!hasNonDnsConditions) {
+                if (!hasNonDnsConditions && (legacySets.isEmpty() || !domainList.isNullOrEmpty() || uidList.isNotEmpty())) {
                     when (val outId = rule.outbound) {
                         -1L -> {
                             userDNSRuleList += makeDnsRuleObj().apply { server = "dns-direct" }
@@ -775,6 +785,23 @@ fun buildConfig(
                             userDNSRuleList += makeDnsRuleObj().apply {
                                 server = "dns-remote"
                             }
+                        }
+                    }
+                }
+
+                for (tag in legacySets.filterNot { it.ip }.map { it.tag }.distinct()) {
+                    when (rule.outbound) {
+                        -1L -> userDNSRuleList += DNSRule_DefaultOptions().apply {
+                            rule_set = listOf(tag); server = "dns-direct"
+                        }
+                        -2L -> userDNSRuleList += DNSRule_DefaultOptions().apply {
+                            rule_set = listOf(tag); action = "predefined"; rcode = "NOERROR"
+                        }
+                        0L -> if (useFakeDns) userDNSRuleList += DNSRule_DefaultOptions().apply {
+                            rule_set = listOf(tag); server = "dns-fake"; inbound = listOf("tun-in")
+                            query_type = listOf("A", "AAAA")
+                        } else userDNSRuleList += DNSRule_DefaultOptions().apply {
+                            rule_set = listOf(tag); server = "dns-remote"
                         }
                     }
                 }

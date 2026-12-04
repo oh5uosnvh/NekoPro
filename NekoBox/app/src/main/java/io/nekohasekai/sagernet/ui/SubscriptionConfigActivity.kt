@@ -1,5 +1,7 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
@@ -28,6 +30,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.TooltipCompat
 import androidx.appcompat.widget.Toolbar
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.animation.doOnEnd
 import androidx.core.view.ViewCompat
 import androidx.core.view.MenuItemCompat
 import androidx.core.view.WindowInsetsCompat
@@ -53,6 +56,8 @@ import io.nekohasekai.sagernet.group.RecoveredGroupConfig
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
+import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
+import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.FlMenu
@@ -64,6 +69,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.ScrollEvent
@@ -79,6 +85,7 @@ import io.github.rosemoe.sora.R as SoraR
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
 import java.util.regex.PatternSyntaxException
+import kotlin.coroutines.resume
 
 /**
  * Edits a group's saved source or a draft recovered from its locally stored nodes.
@@ -109,8 +116,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var basicGroup = false
     private var wordWrap = false
     private var editorOverflow: PopupWindow? = null
-    private val previousDocuments = ArrayDeque<Content>()
-    private val nextDocuments = ArrayDeque<Content>()
+    private data class EditorDocument(val content: Content, val format: Format, val yamlContext: String?)
+    private data class ConvertedDocument(val content: Content, val draft: SubscriptionEditorFormat.Draft)
+    private var editorFormat = Format.LINKS
+    private var editorYamlContext: String? = null
+    private var converting = false
+    private var needsNormalization = false
+    private val previousDocuments = ArrayDeque<EditorDocument>()
+    private val nextDocuments = ArrayDeque<EditorDocument>()
     private var originalDocument: Content? = null
     private val findInput get() = binding.configFindInput
     private val replacementInput get() = binding.configReplacementInput
@@ -312,9 +325,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
             val source = if (undo) previousDocuments else nextDocuments
             val destination = if (undo) nextDocuments else previousDocuments
             val document = source.removeLastOrNull() ?: return
-            destination.addLast(editor.text)
-            installDocument(document)
-            hasUnsavedEdits = document !== originalDocument || editor.canUndo()
+            destination.addLast(currentEditorDocument())
+            editorFormat = document.format
+            editorYamlContext = document.yamlContext
+            installDocument(document.content)
+            hasUnsavedEdits = document.content !== originalDocument || editor.canUndo()
         }
         invalidateOptionsMenu()
     }
@@ -324,10 +339,16 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.editor.setText(document, true, null)
     }
 
-    private fun replaceDocument(document: Content) {
+    private fun currentEditorDocument() = EditorDocument(binding.editor.text, editorFormat, editorYamlContext)
+
+    private fun replaceDocument(document: Content, conversion: SubscriptionEditorFormat.Draft? = null) {
         if (previousDocuments.size == 2) previousDocuments.removeFirst()
-        previousDocuments.addLast(binding.editor.text)
+        previousDocuments.addLast(currentEditorDocument())
         nextDocuments.clear()
+        if (conversion != null) {
+            editorFormat = conversion.format
+            editorYamlContext = conversion.yamlContext
+        }
         installDocument(document)
         hasUnsavedEdits = true
         invalidateOptionsMenu()
@@ -622,7 +643,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun updateActions() {
         binding.editor.setEditable(ready && !isBusy && canSaveGroup)
-        binding.configLoadingProgress.isVisible = isBusy
+        binding.configLoadingProgress.isVisible = isBusy && !converting
         val editable = ready && !isBusy
         updateEditorLayoutActions()
         binding.btnExtractDns.isEnabled = editable
@@ -752,7 +773,23 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (snapshotAtMs < 0L || local.recoveredContent != null) {
                     binding.subscriptionConfigMeta.setText(R.string.group_config_recovered)
                 }
-                setOriginalText(local.snapshot?.content ?: local.recoveredContent.orEmpty())
+                val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
+                val draft = try {
+                    withContext(Dispatchers.Default) {
+                        SubscriptionEditorFormat.open(source, local.snapshot?.editorYaml, preserveJsonGraph = basicGroup)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A non-editable legacy body must not be overwritten with an empty draft.
+                    canSaveGroup = false
+                    binding.subscriptionConfigMeta.setText(R.string.subscription_config_unsupported_format)
+                    SubscriptionEditorFormat.Draft("", Format.LINKS)
+                }
+                editorFormat = draft.format
+                editorYamlContext = draft.yamlContext
+                needsNormalization = canSaveGroup && source != draft.text
+                setOriginalText(draft.text)
                 if (isFinishing || isDestroyed) return@launch
                 ready = true
                 updateActions()
@@ -782,7 +819,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val document = binding.editor.text
         val version = documentVersion
         lifecycleScope.launch {
-            val source = if (hasUnsavedEdits) withContext(Dispatchers.Default) { document.toString() } else null
+            val context = editorYamlContext
+            val fallback = editorFormat
+            val source = if (hasUnsavedEdits) withContext(Dispatchers.Default) {
+                val draft = SubscriptionEditorFormat.edited(document.toString(), fallback, context)
+                if (draft.format == Format.YAML) draft.text
+                else runCatching { SubscriptionEditorFormat.prepare(draft).yamlContext }.getOrNull() ?: draft.text
+            } else null
             if (version == documentVersion && !isFinishing && !isDestroyed) {
                 PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId,
                     autoInspectDns = source != null, draftSource = source)
@@ -791,20 +834,24 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     fun saveAndApplyEditedConfig() {
-        if (isBusy || !ready || !hasUnsavedEdits || !canSaveGroup) return
+        if (isBusy || !ready || !(hasUnsavedEdits || needsNormalization) || !canSaveGroup) return
         jsonProfileId?.let {
             returnJsonProfileDraft(it)
             return
         }
-        val document = binding.editor.text
+        val document = currentEditorDocument()
         isBusy = true
         updateActions()
         lifecycleScope.launch {
             try {
-                val editedText = withContext(Dispatchers.Default) { document.toString() }
-                if (editedText.isBlank()) {
+                if (document.content.length == 0) {
                     Toast.makeText(this@SubscriptionConfigActivity, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
                     return@launch
+                }
+                val draft = withContext(Dispatchers.Default) {
+                    SubscriptionEditorFormat.prepare(SubscriptionEditorFormat.edited(
+                        document.content.toString(), document.format, document.yamlContext,
+                    ))
                 }
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
@@ -815,7 +862,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                             "The group profiles changed while this draft was open"
                         }
                     }
-                    RawUpdater.applyEditedSubscriptionConfig(group, editedText, expectedSnapshotAtMs = snapshotAtMs)
+                    RawUpdater.applyEditedSubscriptionConfig(
+                        group, draft.text, expectedSnapshotAtMs = snapshotAtMs,
+                        editorYaml = draft.yamlContext.takeIf { draft.format == Format.LINKS },
+                    )
                 }
                 hasUnsavedEdits = false
                 if (committedCount > 0 && DataStore.serviceState.connected) {
@@ -867,7 +917,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             tintHistoryIcon(this)
         }
         menu.findItem(R.id.action_apply)?.apply {
-            isEnabled = ready && !isBusy && hasUnsavedEdits && canSaveGroup
+            isEnabled = ready && !isBusy && (hasUnsavedEdits || needsNormalization) && canSaveGroup
             if (jsonProfileId != null) setTitle(R.string.apply)
             else if (basicGroup) setTitle(R.string.save)
         }
@@ -877,6 +927,12 @@ class SubscriptionConfigActivity : ThemedActivity() {
     internal fun buildEditorOverflow(anchor: View): Menu = PopupMenu(this, anchor).apply {
         inflate(R.menu.subscription_config_overflow)
         menu.findItem(R.id.action_config_search).isEnabled = ready && !isBusy
+        menu.findItem(R.id.action_config_convert).apply {
+            isVisible = jsonProfileId == null
+            isEnabled = ready && !isBusy && canSaveGroup && binding.editor.text.length > 0
+            setTitle(if (conversionSourceFormat() == Format.YAML) R.string.subscription_config_convert_links
+                else R.string.subscription_config_convert_yaml)
+        }
         menu.findItem(R.id.action_config_wrap).apply {
             isEnabled = ready && !isBusy
             isChecked = wordWrap
@@ -891,6 +947,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (editorOverflow?.isShowing != true) {
                     editorOverflow = FlMenu.showCompact(anchor, buildEditorOverflow(anchor), ::onOptionsItemSelected)
                 }
+                return true
+            }
+            R.id.action_config_convert -> {
+                convertEditorDocument()
                 return true
             }
             R.id.action_config_search -> {
@@ -919,6 +979,77 @@ class SubscriptionConfigActivity : ThemedActivity() {
         return super.onOptionsItemSelected(item)
     }
 
+    private fun conversionSourceFormat(): Format {
+        val document = binding.editor.text
+        for (line in 0 until minOf(32, document.lineCount)) {
+            val length = minOf(384, document.getColumnCount(line))
+            val sample = buildString(length) { repeat(length) { append(document.charAt(line, it)) } }
+            SubscriptionEditorFormat.lineFormat(sample)?.let { return it }
+        }
+        return editorFormat
+    }
+
+    private fun convertEditorDocument() {
+        if (jsonProfileId != null || !ready || isBusy || !canSaveGroup || binding.editor.text.length == 0) return
+        val document = currentEditorDocument()
+        if (binding.searchPanel.isVisible) showSearchPanel(false)
+        else (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(binding.editor.windowToken, 0)
+        binding.editor.clearFocus()
+        converting = true
+        isBusy = true
+        updateActions()
+        lifecycleScope.launch {
+            val pane = binding.configEditorPane
+            try {
+                animateEditorPane(0f, 0.92f, 145L)
+                pane.isVisible = false
+                binding.configConverting.isVisible = true
+                // Give the status line a frame even when the actual conversion is instantaneous.
+                delay(120L)
+                val converted = withContext(Dispatchers.Default) {
+                    val input = SubscriptionEditorFormat.edited(document.content.toString(), document.format, document.yamlContext)
+                    val draft = SubscriptionEditorFormat.convert(input)
+                    ConvertedDocument(Content(draft.text, true), draft)
+                }
+                replaceDocument(converted.content, converted.draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(this@SubscriptionConfigActivity, R.string.subscription_config_convert_failed, Toast.LENGTH_LONG).show()
+            } finally {
+                binding.configConverting.isVisible = false
+                pane.isVisible = true
+                try {
+                    if (!isFinishing && !isDestroyed) animateEditorPane(1f, 1f, 190L)
+                } finally {
+                    pane.alpha = 1f
+                    pane.scaleX = 1f
+                    pane.scaleY = 1f
+                    converting = false
+                    isBusy = false
+                    if (!isFinishing && !isDestroyed) updateActions()
+                }
+            }
+        }
+    }
+
+    private suspend fun animateEditorPane(alpha: Float, scale: Float, durationMs: Long) =
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val pane = binding.configEditorPane
+            val animator = ObjectAnimator.ofPropertyValuesHolder(
+                pane,
+                PropertyValuesHolder.ofFloat(View.ALPHA, alpha),
+                PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, scale),
+            ).apply {
+                duration = durationMs
+                doOnEnd { if (continuation.isActive) continuation.resume(Unit) }
+            }
+            continuation.invokeOnCancellation { animator.cancel() }
+            animator.start()
+        }
+
     override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
         if (event.isCtrlPressed) when (keyCode) {
             KeyEvent.KEYCODE_F -> { showSearchPanel(true); return true }
@@ -930,6 +1061,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun closeEditor() {
         when {
+            converting -> Unit // A Back tap must not discard the draft mid-transition.
             isBusy -> finish()
             binding.searchPanel.isVisible -> showSearchPanel(false)
             hasUnsavedEdits -> UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)

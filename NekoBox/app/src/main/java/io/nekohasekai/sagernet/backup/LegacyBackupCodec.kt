@@ -14,7 +14,10 @@ internal object LegacyBackupCodec {
 
     fun group(bytes: ByteArray): Group {
         require(bytes.isNotEmpty()) { "Empty group payload" }
-        val current = runCatching {
+        val version = ByteBufferInput(bytes).readInt()
+        // Upstream group v0 embeds Starifly's subscription v3, whose DNS/filters
+        // do not have the same wire layout as NekoPro's subscription v3.
+        val current = if (version > 0) runCatching {
             val input = ByteBufferInput(bytes)
             ProxyGroup().apply {
                 deserializeFromBuffer(input)
@@ -22,14 +25,10 @@ internal object LegacyBackupCodec {
                 require(input.position() == bytes.size) { "Trailing group payload" }
                 initializeDefaultValues()
             }
-        }
-        if (current.isSuccess) {
-            val version = ByteBufferInput(bytes).readInt()
-            val format = if (version == 0) Format.UPSTREAM else Format.CURRENT
-            return Group(current.getOrThrow(), format)
-        }
+        }.getOrNull() else null
+        if (current != null) return Group(current, Format.CURRENT)
         val input = ByteBufferInput(bytes)
-        val version = input.readInt()
+        input.readInt()
         require(version in 0..2) { "Unsupported group version" }
         var snapshot: String? = null
         fun readSubscription(group: ProxyGroup): SubscriptionBean = subscription(input, group) { snapshot = it }
@@ -72,7 +71,16 @@ internal object LegacyBackupCodec {
         if (version >= 2) {
             val mode = input.readInt()
             val regex = input.readString().orEmpty()
-            require(mode == 0 && regex.isEmpty()) { "Legacy subscription filters are not supported by this build; deselect profiles" }
+            val active = try {
+                io.nekohasekai.sagernet.group.LegacySubscriptionFilter.compile(mode, regex)
+            } catch (_: IllegalArgumentException) {
+                throw LegacyBackupException("Invalid or unsupported subscription name filter")
+            }
+            if (active != null) {
+                if (group.type != GroupType.SUBSCRIPTION) throw LegacyBackupException("Active name filter on a basic group")
+                sub.legacyFilterMode = mode
+                sub.legacyFilterRegex = regex
+            }
         }
         if (version >= 3) group.outboundDns = input.readString()
         val direct = if (version >= 4) input.readString().orEmpty() else ""
@@ -117,8 +125,18 @@ internal object LegacyBackupCodec {
                 val size = parcel.readInt()
                 require(size in 0..100000 && size <= parcel.dataAvail() / 4) { "Invalid package count" }
                 rule.packages = (0 until size).map { requireNotNull(parcel.readString()) }.toSet()
+                val restoredRuleSets = if (extraCount == 6 && parcel.dataAvail() > 0) {
+                    requireNotNull(parcel.readString())
+                } else ruleset
                 require(parcel.dataAvail() == 0) { "Trailing rule payload" }
-                if (ruleset.isNotBlank()) throw LegacyBackupException("Unsupported legacy remote rule set; no data was changed")
+                if (restoredRuleSets.isNotBlank()) {
+                    try {
+                        io.nekohasekai.sagernet.fmt.LegacyRouteRuleSets.parse(restoredRuleSets)
+                    } catch (_: IllegalArgumentException) {
+                        throw LegacyBackupException("Invalid or unsupported remote rule set; HTTPS is required")
+                    }
+                    rule.legacyRuleSets = restoredRuleSets
+                }
                 rule
             }
             if (decoded.isSuccess) return decoded.getOrThrow()

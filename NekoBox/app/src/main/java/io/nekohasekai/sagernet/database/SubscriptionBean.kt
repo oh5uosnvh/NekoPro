@@ -30,6 +30,8 @@ class SubscriptionBean : Serializable() {
     @JvmField var nodeDns: String? = null
     @JvmField var autoAdoptNodeDns: Boolean? = null
     @JvmField var adoptedNodeDns: String? = null
+    @JvmField var legacyFilterMode: Int = 0
+    @JvmField var legacyFilterRegex: String = ""
 
     fun effectiveNodeDns(): String? {
         val manual = nodeDns?.trim()
@@ -41,7 +43,7 @@ class SubscriptionBean : Serializable() {
     }
 
     override fun serializeToBuffer(output: ByteBufferOutput) {
-        output.writeInt(3)
+        output.writeInt(4)
         output.writeInt(type ?: 0)
         output.writeString(link)
         output.writeBoolean(forceResolve ?: false)
@@ -55,6 +57,8 @@ class SubscriptionBean : Serializable() {
         output.writeString(nodeDns)
         output.writeBoolean(autoAdoptNodeDns ?: true)
         output.writeString(adoptedNodeDns)
+        output.writeInt(legacyFilterMode)
+        output.writeString(legacyFilterRegex)
     }
 
     fun serializeForShare(output: ByteBufferOutput) {
@@ -91,6 +95,9 @@ class SubscriptionBean : Serializable() {
             // v2 did not require a node-scoped policy. Keep manual DNS and discard unproven adoption.
             adoptedNodeDns = if (version >= 3) previousAdoption else ""
         }
+        legacyFilterMode = if (version >= 4) input.readInt() else 0
+        legacyFilterRegex = if (version >= 4) input.readString().orEmpty() else ""
+        io.nekohasekai.sagernet.group.LegacySubscriptionFilter.compile(legacyFilterMode, legacyFilterRegex)
     }
 
     fun deserializeFromShare(input: ByteBufferInput) {
@@ -144,7 +151,8 @@ class SubscriptionBean : Serializable() {
             protocols == other.protocols &&
             nodeDns == other.nodeDns &&
             autoAdoptNodeDns == other.autoAdoptNodeDns &&
-            adoptedNodeDns == other.adoptedNodeDns
+            adoptedNodeDns == other.adoptedNodeDns &&
+            legacyFilterMode == other.legacyFilterMode && legacyFilterRegex == other.legacyFilterRegex
     }
 
     override fun hashCode(): Int {
@@ -166,6 +174,8 @@ class SubscriptionBean : Serializable() {
         result = 31 * result + (nodeDns?.hashCode() ?: 0)
         result = 31 * result + (autoAdoptNodeDns?.hashCode() ?: 0)
         result = 31 * result + (adoptedNodeDns?.hashCode() ?: 0)
+        result = 31 * result + legacyFilterMode
+        result = 31 * result + legacyFilterRegex.hashCode()
         return result
     }
 

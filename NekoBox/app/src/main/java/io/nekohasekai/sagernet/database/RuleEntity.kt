@@ -31,6 +31,7 @@ data class RuleEntity(
     @ColumnInfo(defaultValue = "0") var skippedRuleCount: Int = 0,
     var outbound: Long = 0,
     var packages: Set<String> = emptySet(),
+    @ColumnInfo(defaultValue = "") var legacyRuleSets: String = "",
 ) : Parcelable {
 
     fun displayName(): String {
@@ -40,7 +41,7 @@ data class RuleEntity(
     fun hasEffectiveCriteria(): Boolean =
         config.isNotBlank() || domains.isNotBlank() || ip.isNotBlank() ||
             port.isNotBlank() || sourcePort.isNotBlank() || network.isNotBlank() ||
-            source.isNotBlank() || protocol.isNotBlank() || packages.isNotEmpty()
+            source.isNotBlank() || protocol.isNotBlank() || packages.isNotEmpty() || legacyRuleSets.isNotBlank()
 
     internal val hasCatalogSource: Boolean get() = builtinKey.startsWith("remote_")
     internal val hasDownloadedCriteria: Boolean
@@ -70,6 +71,8 @@ data class RuleEntity(
         if (port.isNotBlank()) summary += "dst port: $port\n"
         if (network.isNotBlank()) summary += "network: $network\n"
         if (protocol.isNotBlank()) summary += "protocol: $protocol\n"
+        if (legacyRuleSets.isNotBlank()) summary += app.getString(R.string.route_configured_rules,
+            io.nekohasekai.sagernet.fmt.LegacyRouteRuleSets.parse(legacyRuleSets).size) + "\n"
         if (packages.isNotEmpty()) summary += app.getString(
             R.string.apps_message, packages.size
         ) + "\n"

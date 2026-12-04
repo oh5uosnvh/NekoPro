@@ -133,6 +133,8 @@ class MainActivity : ThemedActivity(),
             } else if (activeToolbarFragment()?.onBackPressed() == true) {
                 // Let nested pages consume Back before returning to configuration.
             } else if (activeToolbarFragment() is ConfigurationFragment) {
+                navigationGeneration++
+                pageSlideTransition.cancel()
                 moveTaskToBack(true)
             } else {
                 navigatingBack = true
@@ -245,6 +247,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onPostResume() {
         super.onPostResume()
+        activeToolbarFragment()?.let(::updateBottomBarVisibility)
         openPendingConfigurationGroup()
     }
 
@@ -505,11 +508,13 @@ class MainActivity : ThemedActivity(),
     internal fun activePageAppBar(): View? = activeToolbarFragment()?.view?.findViewById(R.id.appbar)
 
     internal fun openConfigurationGroup(groupId: Long) {
-        if (groupId <= 0L || supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return
+        if (groupId <= 0L || currentNavigationId != R.id.nav_group ||
+            activeToolbarFragment() !is GroupFragment || supportFragmentManager.isStateSaved ||
+            isFinishing || isDestroyed) return
         pendingGroupJump?.cancel()
         val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
         navigatingBack = true
-        try { displayFragment(configuration) { configuration.selectGroupWhenReady(groupId) } }
+        try { displayFragment(configuration) { configuration.selectGroupAfterNavigation(groupId) } }
         finally { navigatingBack = false }
     }
 
@@ -528,6 +533,8 @@ class MainActivity : ThemedActivity(),
 
     @SuppressLint("CommitTransaction")
     fun displayFragment(fragment: ToolbarFragment, afterSlide: (() -> Unit)? = null) {
+        val fm = supportFragmentManager
+        if (fm.isStateSaved || isFinishing || isDestroyed) return
         currentNavigationId = when (fragment) {
             is ConfigurationFragment -> R.id.nav_configuration
             is GroupFragment -> R.id.nav_group
@@ -541,41 +548,44 @@ class MainActivity : ThemedActivity(),
             else -> currentNavigationId
         }
         refreshNavMenu()
-        val fm = supportFragmentManager
-        if (fm.isStateSaved || isFinishing || isDestroyed) return
+        val generation = ++navigationGeneration
+        pageSlideTransition.cancel()
         val outgoing = activeToolbarFragment()
         val tx = fm.beginTransaction().setReorderingAllowed(true)
         val existingConfig = fm.findFragmentByTag(TAG_CONFIGURATION_FRAGMENT) as? ConfigurationFragment
         val existingSecondary = fm.findFragmentByTag(TAG_SECONDARY_FRAGMENT)
         val incoming = if (fragment is ConfigurationFragment) existingConfig ?: fragment else fragment
-        val generation = ++navigationGeneration
         fun applyWhenCurrent() {
-            if (generation == navigationGeneration && !fm.isStateSaved && !isFinishing &&
-                activeToolbarFragment() === incoming) afterSlide?.invoke()
+            if (generation != navigationGeneration || fm.isStateSaved || isFinishing || isDestroyed ||
+                activeToolbarFragment() !== incoming) return
+            updateBottomBarVisibility(incoming)
+            if (incoming.view?.isAttachedToWindow == true &&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) afterSlide?.invoke()
         }
         if (outgoing === incoming) {
-            pageSlideTransition.afterSlide(::applyWhenCurrent)
+            applyWhenCurrent()
+            cancelNavigationPopup()
             return
         }
-        if (outgoing?.view != null && binding.root.isAttachedToWindow) {
-            pageSlideTransition.prepare(binding.root,
-                { generation == navigationGeneration && !fm.isStateSaved && !isFinishing },
-                { NavigationFrameGate.isPageReady(incoming.view) },
-                { it === incoming.view || it === outgoing.view })
+        val outgoingView = outgoing?.view
+        val hasSlide = outgoingView != null && binding.root.isAttachedToWindow
+        if (hasSlide) {
             val animation = if (navigatingBack) R.animator.page_slide_backward else R.animator.page_slide_forward
             tx.setCustomAnimations(animation, animation,
                 R.animator.page_slide_backward, R.animator.page_slide_backward)
         }
-        if (afterSlide != null) tx.runOnCommit {
-            pageSlideTransition.afterSlide(::applyWhenCurrent)
-        }
+        if (afterSlide != null && hasSlide) {
+            val commitSlide = pageSlideTransition.prepare(binding.root,
+                { it === outgoingView || it === incoming.view }, ::applyWhenCurrent)
+            tx.runOnCommit { commitSlide() }
+        } else if (afterSlide != null) tx.runOnCommit { applyWhenCurrent() }
 
         if (fragment is ConfigurationFragment) {
             if (existingSecondary != null) {
                 tx.remove(existingSecondary)
             }
             val targetConfig = existingConfig ?: fragment
-            updateBottomBarVisibility(targetConfig)
+            if (afterSlide == null || !hasSlide) updateBottomBarVisibility(targetConfig)
             if (existingConfig != null) {
                 tx.show(existingConfig)
             } else {

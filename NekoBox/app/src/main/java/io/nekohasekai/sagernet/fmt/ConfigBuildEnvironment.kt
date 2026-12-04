@@ -13,7 +13,7 @@ interface ConfigBuildEnvironment {
     fun groupHosts(group: ProxyGroup): Map<String, List<String>> =
         io.nekohasekai.sagernet.group.GroupHostMapping.effective(group) {
             if (group.type == io.nekohasekai.sagernet.GroupType.SUBSCRIPTION)
-                io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.content.orEmpty()
+                io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText.orEmpty()
             else ""
         }
     fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList()
@@ -51,7 +51,7 @@ internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
         else io.nekohasekai.sagernet.group.GroupDnsManagement.inheritedHosts(group)
 
     override fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList {
-        val source = io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.content
+        val source = io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText
         if (source == null) emptyList() else io.nekohasekai.sagernet.group.ClashDnsCandidates.parse(
             source, io.nekohasekai.sagernet.group.GroupDnsManagement.nodeAddresses(group.id),
         ).auto

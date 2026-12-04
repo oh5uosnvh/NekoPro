@@ -1,6 +1,9 @@
 package io.nekohasekai.sagernet.ui
 
 import android.content.Intent
+import android.text.TextUtils
+import android.util.TypedValue
+import androidx.appcompat.app.AlertDialog
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -18,6 +21,7 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.view.*
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -35,8 +39,10 @@ import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import io.nekohasekai.sagernet.widget.FlMenu
 import io.nekohasekai.sagernet.widget.QRCodeDialog
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
+import io.nekohasekai.sagernet.widget.canAnimateContent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -62,15 +68,31 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private var searchInput: SearchView? = null
     private var classifyButton: View? = null
     private var searchEmpty: TextView? = null
+    private var classificationPreview: AlertDialog? = null
+    private var classificationJob: Job? = null
+    private lateinit var groupAnimator: GroupSearchAnimator
     private var normalListAnchor: ListAnchor? = null
     private var touchHelper: ItemTouchHelper? = null
 
-    private data class GroupSnapshot(val all: List<ProxyGroup>, val visibleIds: Set<Long>)
+    private data class GroupSnapshot(val all: List<ProxyGroup>, val counts: Map<Long, Long>, val jumpTarget: Long = 0L) {
+        fun normallyVisible(group: ProxyGroup): Boolean =
+            all.size <= 1 || !group.ungrouped || group.id == jumpTarget || (counts[group.id] ?: 0L) > 0L
+    }
+
+    private sealed interface GroupRow {
+        val id: Long
+        data class Card(val group: ProxyGroup, val count: Long?) : GroupRow {
+            override val id: Long get() = group.id
+        }
+        data class Heading(override val id: Long, val label: String, val count: Int) : GroupRow
+    }
+
+    private class HeadingHolder(val label: TextView) : RecyclerView.ViewHolder(label)
     private data class ListAnchor(val id: Long, val position: Int, val offset: Int)
 
     internal suspend fun prepareGroupJump(id: Long): Boolean {
         val groups = withContext(Dispatchers.IO) { loadGroups(id) }
-        if (id !in groups.visibleIds) return false
+        if (groups.all.none { it.id == id && groups.normallyVisible(it) }) return false
         preparedGroupId = id
         preparedGroups = groups
         return true
@@ -78,12 +100,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     private fun loadGroups(targetId: Long = 0L): GroupSnapshot {
         val groups = SagerDatabase.groupDao.allGroups().sortedWith(compareBy({ it.userOrder }, { it.id }))
-        val visibleIds = groups.mapNotNullTo(mutableSetOf()) { group ->
-            group.id.takeIf {
-                groups.size <= 1 || !group.ungrouped || it == targetId || SagerDatabase.proxyDao.countByGroup(it) != 0L
-            }
-        }
-        return GroupSnapshot(groups, visibleIds)
+        // Read counts with the list, not in a holder coroutine on every search bind.
+        val counts = groups.associate { it.id to SagerDatabase.proxyDao.countByGroup(it.id) }
+        return GroupSnapshot(groups, counts, targetId)
     }
 
     private fun clearJumpHighlight() {
@@ -124,6 +143,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         searchRow = null
         classifyButton = null
         searchEmpty = null
+        classificationJob?.cancel()
+        classificationJob = null
+        classificationPreview?.setOnDismissListener(null)
+        classificationPreview?.dismiss()
+        classificationPreview = null
+        if (::groupAnimator.isInitialized) groupAnimator.endAnimations()
         jump?.close()
         jump = null
         if (::undoManager.isInitialized) undoManager.dismiss()
@@ -144,6 +169,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         groupListView = view.findViewById(R.id.group_list)
         layoutManager = FixedLinearLayoutManager(groupListView)
         groupListView.layoutManager = layoutManager
+        groupAnimator = GroupSearchAnimator(groupListView::canAnimateContent, { searchState.isOpen }, { it is GroupHolder })
+        groupListView.itemAnimator = groupAnimator
         groupAdapter = GroupAdapter()
         GroupManager.addListener(groupAdapter)
         groupListView.adapter = groupAdapter
@@ -174,7 +201,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             override fun getSwipeDirs(
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
-                val proxyGroup = (viewHolder as GroupHolder).proxyGroup
+                val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
                 if (groupAdapter.savingOrder || proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating) {
                     return 0
                 }
@@ -184,12 +211,19 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             override fun getDragDirs(
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
-                val proxyGroup = (viewHolder as GroupHolder).proxyGroup
+                val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
                 if (searchState.isOpen || groupAdapter.savingOrder ||
                     proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating) {
                     return 0
                 }
                 return super.getDragDirs(recyclerView, viewHolder)
+            }
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                if (viewHolder != null && actionState != ItemTouchHelper.ACTION_STATE_IDLE) {
+                    groupAnimator.takeForTouch(viewHolder)
+                }
+                super.onSelectedChanged(viewHolder, actionState)
             }
 
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
@@ -209,6 +243,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 viewHolder: RecyclerView.ViewHolder,
             ) {
                 super.clearView(recyclerView, viewHolder)
+                groupAnimator.releaseFromTouch(viewHolder)
                 groupAdapter.commitMove()
             }
         }).also { it.attachToRecyclerView(groupListView) }
@@ -278,14 +313,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
             (this as TextView).setTextColor(ink)
             backgroundTintList = null
-            setOnClickListener {
-                val next = searchState.classify()
-                if (next != searchState) {
-                    searchState = next
-                    hideSearchKeyboard(input)
-                    renderSearchResults()
-                }
-            }
+            setOnClickListener { showClassificationPreview() }
         }.also { plate.addView(it, plate.indexOfChild(clear)) }
         row.findViewById<ImageView>(R.id.group_search_close).apply {
             setColorFilter(ink)
@@ -294,14 +322,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         appBar.addView(row)
         searchRow = row
         searchInput = input
-        searchEmpty = requireView().findViewById(R.id.group_search_empty)
+        searchEmpty = requireView().findViewById<TextView>(R.id.group_search_empty).apply {
+            setText(R.string.group_search_no_matches)
+        }
         input.setQuery(searchState.query, false)
         input.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextChange(newText: String): Boolean {
                 val next = searchState.type(newText)
                 if (next != searchState) {
+                    val revealMatches = searchState.query.isBlank() && next.query.isNotBlank()
+                    classificationJob?.cancel()
                     searchState = next
-                    renderSearchResults()
+                    renderSearchResults(revealMatches)
                 }
                 return true
             }
@@ -344,6 +376,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val input = searchInput ?: return
         if (!searchState.isOpen) return
         searchState = GroupNameOrder.Search.Closed
+        classificationJob?.cancel()
+        groupAdapter.clearSearchHeadings()
         hideSearchKeyboard(input)
         groupListView.stopScroll()
         groupAdapter.updateDisplayedGroups()
@@ -361,30 +395,104 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         input.clearFocus()
     }
 
-    private fun renderSearchResults() {
+    private fun renderSearchResults(revealMatches: Boolean = false) {
         groupListView.stopScroll()
-        groupAdapter.updateDisplayedGroups()
-        if (groupAdapter.itemCount > 0) layoutManager.scrollToPositionWithOffset(0, 0)
+        groupAdapter.updateDisplayedGroups(revealMatches)
     }
 
     private fun updateSearchAffordances() {
-        val classified = searchState == GroupNameOrder.Search.Classified
-        classifyButton?.apply {
-            isEnabled = searchState.canClassify
-            isSelected = classified
-            alpha = if (searchState.query.isEmpty()) 1f else .4f
+        classifyButton?.isEnabled = groupAdapter.hasSnapshot && !groupAdapter.savingOrder &&
+            !groupAdapter.isSearching && classificationJob?.isActive != true && classificationPreview == null
+        searchEmpty?.isVisible = searchState.isOpen && groupAdapter.hasSnapshot &&
+            !groupAdapter.isSearching && groupAdapter.itemCount == 0
+    }
+
+    private fun showClassificationPreview() {
+        val input = searchInput ?: return
+        val adapter = groupAdapter
+        if (!searchState.isOpen || !adapter.hasSnapshot || adapter.savingOrder || adapter.isSearching ||
+            classificationJob?.isActive == true || classificationPreview != null) return
+        val root = adapter.allGroups.map { it.id }
+        val candidates = adapter.classificationCandidates().map { it.id to it.displayName() }
+        val query = searchState.query
+        classificationJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val (families, ordered) = withContext(Dispatchers.Default) {
+                    val byName: (Pair<Long, String>) -> String = { it.second }
+                    if (query.isBlank()) {
+                        val automatic = GroupClassification.namedClusters(candidates, byName)
+                        automatic to GroupClassification.stableClusterOrder(candidates, automatic)
+                    } else {
+                        val context = currentCoroutineContext()
+                        val sections = GroupNameOrder.searchClusters(candidates, query, byName, context::ensureActive)
+                        sections to GroupNameOrder.stackMatches(candidates, sections)
+                    }
+                }
+                if (searchInput === input && searchState.isOpen && searchState.query == query) {
+                    presentClassificationPreview(input, root, candidates, families, ordered)
+                }
+            } finally {
+                if (searchInput === input) {
+                    classificationJob = null
+                    updateSearchAffordances()
+                }
+            }
         }
-        searchEmpty?.apply {
-            isVisible = searchState.isOpen && groupAdapter.hasSnapshot && groupAdapter.itemCount == 0
-            if (isVisible) setText(if (classified) R.string.group_search_no_classified_matches
-                else R.string.group_search_no_matches)
+        updateSearchAffordances()
+    }
+
+    private fun presentClassificationPreview(
+        input: SearchView,
+        root: List<Long>,
+        candidates: List<Pair<Long, String>>,
+        families: List<GroupNameOrder.Cluster<Pair<Long, String>>>,
+        ordered: List<Pair<Long, String>>,
+    ) {
+        val adapter = groupAdapter
+        val proposed = GroupNameOrder.replaceVisibleSlots(root, ordered.map { it.first })
+        if (families.isEmpty()) {
+            snackbar(if (searchState.query.isBlank()) R.string.group_search_no_classified_matches else R.string.group_search_no_matches)
+                .show()
+            return
         }
+        val leaderLabels = families.associate { it.members.first().first to it.label }
+        val preview = buildString {
+            for ((id, name) in ordered) {
+                leaderLabels[id]?.let { if (isNotEmpty()) appendLine(); appendLine(it) }
+                appendLine("  · $name")
+            }
+        }.trimEnd()
+        hideSearchKeyboard(input)
+        classificationPreview = MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.group_search_classify)
+            .setMessage(preview)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.save) { _, _ ->
+                // The preview may have gone stale while a group was added, renamed or reordered.
+                if (adapter.allGroups.map { it.id } == root &&
+                    adapter.classificationCandidates().map { it.id to it.displayName() } == candidates) {
+                    collapseSearch()
+                    if (proposed != root) adapter.saveOrder(proposed) { saved ->
+                        if (saved) snackbar(R.string.group_order).setAction(R.string.undo) {
+                            adapter.saveOrder(root)
+                        }.show()
+                    }
+                } else snackbar(R.string.group_search_save_error).show()
+            }
+            .create().also { dialog ->
+                dialog.setOnDismissListener {
+                    classificationPreview = null
+                    updateSearchAffordances()
+                }
+                dialog.show()
+            }
+        updateSearchAffordances()
     }
 
     private fun rememberListAnchor() {
         val position = layoutManager.findFirstVisibleItemPosition()
         val first = layoutManager.findViewByPosition(position) ?: return
-        val id = groupAdapter.groupList.getOrNull(position)?.id ?: return
+        val id = groupAdapter.groupAt(position)?.id ?: return
         normalListAnchor = ListAnchor(id, position, layoutManager.getDecoratedTop(first) - groupListView.paddingTop)
     }
 
@@ -406,10 +514,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         super.onCreate(savedInstanceState)
         pendingExportGroupId = savedInstanceState?.getLong(EXPORT_GROUP_STATE)?.takeIf { it > 0L }
         savedInstanceState?.let { state ->
-            searchState = GroupNameOrder.Search.restore(
-                state.getBoolean(SEARCH_OPEN_STATE), state.getString(SEARCH_QUERY_STATE).orEmpty(),
-                state.getBoolean(SEARCH_CLASSIFIED_STATE),
-            )
+            if (state.getBoolean(SEARCH_OPEN_STATE)) {
+                searchState = GroupNameOrder.Search.ByName(state.getString(SEARCH_QUERY_STATE).orEmpty())
+            }
             val id = state.getLong(SEARCH_ANCHOR_ID)
             if (id > 0L) normalListAnchor = ListAnchor(id, state.getInt(SEARCH_ANCHOR_POSITION),
                 state.getInt(SEARCH_ANCHOR_OFFSET))
@@ -422,7 +529,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         outState.putBoolean(SEARCH_OPEN_STATE, searchState.isOpen)
         if (searchState.isOpen) {
             outState.putString(SEARCH_QUERY_STATE, searchState.query)
-            outState.putBoolean(SEARCH_CLASSIFIED_STATE, searchState == GroupNameOrder.Search.Classified)
         }
         normalListAnchor?.let {
             outState.putLong(SEARCH_ANCHOR_ID, it.id)
@@ -432,10 +538,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     private companion object {
+        const val GROUP_CARD = 0
+        const val SEARCH_HEADING = 1
+        val ProgressPayload = Any()
         const val EXPORT_GROUP_STATE = "groupExport.id"
         const val SEARCH_OPEN_STATE = "groupSearch.open"
         const val SEARCH_QUERY_STATE = "groupSearch.query"
-        const val SEARCH_CLASSIFIED_STATE = "groupSearch.classified"
         const val SEARCH_ANCHOR_ID = "groupSearch.anchorId"
         const val SEARCH_ANCHOR_POSITION = "groupSearch.anchorPosition"
         const val SEARCH_ANCHOR_OFFSET = "groupSearch.anchorOffset"
@@ -504,21 +612,30 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
     }
 
-    inner class GroupAdapter : RecyclerView.Adapter<GroupHolder>(), GroupManager.Listener {
+    inner class GroupAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>(), GroupManager.Listener {
 
         private var snapshot = preparedGroups
         val allGroups: List<ProxyGroup> get() = snapshot?.all.orEmpty()
         val hasSnapshot: Boolean get() = snapshot != null
-        val groupList = ArrayList<ProxyGroup>()
+        private var rows = emptyList<GroupRow>()
+        private val headingIds = mutableMapOf<String, Long>()
+        private var nextHeadingId = -2L
+        fun clearSearchHeadings() = headingIds.clear()
+        val groupList: List<ProxyGroup> get() = rows.mapNotNull { (it as? GroupRow.Card)?.group }
+        fun groupAt(position: Int): ProxyGroup? = (rows.getOrNull(position) as? GroupRow.Card)?.group
+        fun classificationCandidates(): List<ProxyGroup> = allGroups.filter { snapshot?.normallyVisible(it) == true }
         var savingOrder = false
             private set
         private var moving = false
         private var reloadRevision = 0L
+        private var searchJob: Job? = null
+        private var needsReveal = false
+        val isSearching: Boolean get() = searchJob?.isActive == true
 
         init {
             setHasStableIds(true)
             stateRestorationPolicy = StateRestorationPolicy.PREVENT_WHEN_EMPTY
-            groupList.addAll(displayedGroups())
+            rows = displayedRows()
         }
 
         suspend fun reload() {
@@ -547,49 +664,126 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         private fun isAttached(): Boolean = view != null && groupListView.adapter === this
 
-        private fun displayedGroups(): List<ProxyGroup> {
+        private fun displayedRows(): List<GroupRow> {
             val current = snapshot ?: return emptyList()
-            return GroupNameOrder.displayed(current.all, searchState, { it.id in current.visibleIds }, ProxyGroup::displayName)
+            val visible = if (searchState.isOpen) current.all else current.all.filter(current::normallyVisible)
+            return visible.map { GroupRow.Card(it, current.counts[it.id]) }
         }
 
-        fun updateDisplayedGroups() {
+        fun updateDisplayedGroups(revealMatches: Boolean = false) {
             if (moving) return
-            val groups = displayedGroups()
-            groupList.clear()
-            groupList.addAll(groups)
-            notifyDataSetChanged()
+            searchJob?.cancel()
+            searchJob = null
+            val current = snapshot
+            val query = searchState.query
+            if (query.isBlank() || current == null) {
+                needsReveal = false
+                applyRows(displayedRows(), false)
+                return
+            }
+            needsReveal = needsReveal || revealMatches
+            val reveal = needsReveal
+            searchJob = viewLifecycleOwner.lifecycleScope.launch {
+                val sections = withContext(Dispatchers.Default) {
+                    val context = currentCoroutineContext()
+                    GroupNameOrder.searchClusters(current.all, query, ProxyGroup::displayName, context::ensureActive)
+                }
+                if (!isAttached() || snapshot !== current || searchState.query != query) return@launch
+                val next = buildList<GroupRow> {
+                    for (section in sections) {
+                        if (sections.size > 1) {
+                            val id = headingIds.getOrPut(section.label) { nextHeadingId-- }
+                            add(GroupRow.Heading(id, section.label, section.members.size))
+                        }
+                        section.members.mapTo(this) { GroupRow.Card(it, current.counts[it.id]) }
+                    }
+                }
+                searchJob = null
+                needsReveal = false
+                val keepTop = reveal || !groupListView.canScrollVertically(-1)
+                val structureChanged = rows.map { it.id } != next.map { it.id }
+                applyRows(next, reveal)
+                if (keepTop && structureChanged && itemCount > 0) layoutManager.scrollToPositionWithOffset(0, 0)
+            }
+            updateSearchAffordances()
+        }
+
+        private fun applyRows(next: List<GroupRow>, revealMatches: Boolean) {
+            val old = rows
+            val reveal = revealMatches && groupListView.canAnimateContent()
+            if (old != next || reveal) {
+                val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                    override fun getOldListSize() = old.size
+                    override fun getNewListSize() = next.size
+                    override fun areItemsTheSame(oldPosition: Int, newPosition: Int) =
+                        old[oldPosition].id == next[newPosition].id
+
+                    override fun areContentsTheSame(oldPosition: Int, newPosition: Int): Boolean {
+                        val before = old[oldPosition]
+                        val after = next[newPosition]
+                        return before == after && !(reveal && after is GroupRow.Card)
+                    }
+
+                    override fun getChangePayload(oldPosition: Int, newPosition: Int): Any? =
+                        if (reveal && old[oldPosition] == next[newPosition] && next[newPosition] is GroupRow.Card)
+                            GroupSearchAnimator.RevealPayload else null
+                })
+                rows = next
+                diff.dispatchUpdatesTo(this)
+            }
             updateSearchAffordances()
             restoreListAnchor()
         }
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): GroupHolder {
-            return GroupHolder(LayoutGroupItemBinding.inflate(layoutInflater, parent, false))
+        override fun getItemViewType(position: Int) = if (rows[position] is GroupRow.Card) GROUP_CARD else SEARCH_HEADING
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            if (viewType == GROUP_CARD) return GroupHolder(LayoutGroupItemBinding.inflate(layoutInflater, parent, false))
+            val label = TextView(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setPaddingRelative(dp2px(16), dp2px(8), dp2px(16), dp2px(4))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(ContextCompat.getColor(context, R.color.surge_text_primary))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                ViewCompat.setAccessibilityHeading(this, true)
+            }
+            return HeadingHolder(label)
         }
 
-        override fun onBindViewHolder(holder: GroupHolder, position: Int) {
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             if (holder.itemView === highlightCard) clearJumpHighlight()
-            holder.bind(groupList[position])
+            when (val row = rows[position]) {
+                is GroupRow.Card -> (holder as GroupHolder).bind(row.group, row.count)
+                is GroupRow.Heading -> (holder as HeadingHolder).label.text = "${row.label} (${row.count})"
+            }
         }
 
-        override fun onViewRecycled(holder: GroupHolder) {
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (holder is GroupHolder && payloads.isNotEmpty() &&
+                payloads.all { it === GroupSearchAnimator.RevealPayload || it === ProgressPayload }) {
+                if (payloads.any { it === ProgressPayload }) holder.bindProgress()
+                return // Visual reveal never rebinds text or restarts status loading.
+            }
+            super.onBindViewHolder(holder, position, payloads)
+        }
+
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             if (holder.itemView === highlightCard) clearJumpHighlight()
+            groupAnimator.releaseFromTouch(holder)
             super.onViewRecycled(holder)
         }
 
-        override fun getItemCount(): Int {
-            return groupList.size
-        }
+        override fun getItemCount(): Int = rows.size
 
-        override fun getItemId(position: Int): Long {
-            return groupList[position].id
-        }
+        override fun getItemId(position: Int): Long = rows[position].id
 
         fun move(from: Int, to: Int): Boolean {
-            if (searchState.isOpen || savingOrder || from == to || from !in groupList.indices || to !in groupList.indices) {
+            if (searchState.isOpen || savingOrder || from == to || from !in rows.indices || to !in rows.indices) {
                 return false
             }
             moving = true
-            groupList.add(to, groupList.removeAt(from))
+            rows = rows.toMutableList().apply { add(to, removeAt(from)) }
             notifyItemMoved(from, to)
             return true
         }
@@ -601,22 +795,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             saveOrder(ids)
         }
 
-        private fun saveOrder(ids: List<Long>) {
+        fun saveOrder(ids: List<Long>, complete: (Boolean) -> Unit = {}) {
             if (!isAttached() || savingOrder) return
             savingOrder = true
+            updateSearchAffordances()
             reloadRevision++
             GroupOrderStore.submit(ids) { result ->
                 if (isAttached()) {
                     savingOrder = false
-                    val groups = result.groups
-                    if (groups != null) {
-                        val previouslyVisible = snapshot?.visibleIds.orEmpty()
-                        snapshot = GroupSnapshot(groups, groups.mapNotNullTo(mutableSetOf()) { group ->
-                            group.id.takeIf { groups.size <= 1 || !group.ungrouped || it in previouslyVisible }
-                        })
-                    }
+                    result.groups?.let { groups -> snapshot = GroupSnapshot(groups, snapshot?.counts.orEmpty()) }
                     updateDisplayedGroups()
                     if (result.error != null) snackbar(R.string.group_search_save_error).show()
+                    complete(result.error == null)
                     viewLifecycleOwner.lifecycleScope.launch { reload() }
                 }
             }
@@ -636,35 +826,26 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         override suspend fun groupUpdated(group: ProxyGroup) {
             onMainDispatcher {
                 if (!isAttached() || moving || savingOrder) return@onMainDispatcher
-                val old = allGroups.firstOrNull { it.id == group.id }
-                if (old == null || old.userOrder != group.userOrder || old.name != group.name ||
-                    old.type != group.type || old.ungrouped != group.ungrouped || group.ungrouped
-                ) {
-                    reload()
-                } else {
-                    snapshot = snapshot?.let { current ->
-                        current.copy(all = current.all.map { if (it.id == group.id) group else it })
-                    }
-                    val index = groupList.indexOfFirst { it.id == group.id }
-                    if (index >= 0) {
-                        groupList[index] = group
-                        notifyItemChanged(index)
-                    }
-                }
+                reload()
+                if (isAttached()) updateProgress(group.id)
             }
         }
 
         override suspend fun groupUpdated(groupId: Long) {
             onMainDispatcher {
-                if (isAttached()) {
-                    val index = groupList.indexOfFirst { it.id == groupId }
-                    val group = allGroups.firstOrNull { it.id == groupId }
-                    if (group == null || group.ungrouped) reload()
-                    else if (index >= 0) notifyItemChanged(index)
-                }
+                if (!isAttached()) return@onMainDispatcher
+                // Update callbacks can be per-node progress; avoid recounting on these callbacks.
+                if (groupId !in GroupUpdater.updating) reload()
+                if (isAttached()) updateProgress(groupId)
             }
         }
 
+        override suspend fun groupMembershipChanged(groupId: Long) = reload()
+
+        private fun updateProgress(groupId: Long) {
+            val index = rows.indexOfFirst { it.id == groupId }
+            if (index >= 0) notifyItemChanged(index, ProgressPayload)
+        }
     }
 
     inner class GroupHolder(binding: LayoutGroupItemBinding) :
@@ -734,7 +915,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
 
-        fun bind(group: ProxyGroup) {
+        fun bind(group: ProxyGroup, count: Long?) {
+            val sameGroup = ::proxyGroup.isInitialized && proxyGroup.id == group.id
             proxyGroup = group
 
             itemView.setOnClickListener { }
@@ -746,7 +928,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             groupJump.setOnClickListener {
                 (activity as? MainActivity)?.openConfigurationGroup(group.id)
             }
-            groupStatus.text = ""
 
             editButton.setOnClickListener {
                 if (group.id in GroupUpdater.updating) return@setOnClickListener
@@ -771,22 +952,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
             }
 
-            val updating = proxyGroup.id in GroupUpdater.updating
-            updateButton.isInvisible = !isSubscription || updating
-            subscriptionUpdateProgress.isVisible = updating
-            if (updating) {
-                if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
-                    subscriptionUpdateProgress.isIndeterminate = true
-                } else {
-                    subscriptionUpdateProgress.isIndeterminate = false
-                    GroupUpdater.progress[proxyGroup.id]?.let {
-                        subscriptionUpdateProgress.max = it.max
-                        subscriptionUpdateProgress.progress = it.progress
-                    }
-                }
-            }
-            editButton.isEnabled = !updating
-            editButton.alpha = if (editButton.isEnabled) 1f else 0.5f
+            bindProgress()
 
             val subscription = proxyGroup.subscription
             val details = subscription?.takeIf { isSubscription }?.let {
@@ -809,38 +975,35 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
             groupUser.text = subscription?.username ?: ""
 
-            val boundGroupId = group.id
-            runOnDefaultDispatcher {
-                val size = SagerDatabase.proxyDao.countByGroup(boundGroupId)
-                onMainDispatcher {
-                    if (!isAdded || proxyGroup.id != boundGroupId) return@onMainDispatcher
-                    when (group.type) {
-                        GroupType.BASIC -> {
-                            if (size == 0L) {
-                                groupStatus.setText(R.string.group_status_empty)
-                            } else {
-                                groupStatus.text = app.getString(R.string.group_status_proxies, size)
-                            }
-                        }
+            val status = when {
+                count == null -> if (sameGroup) groupStatus.text else ""
+                isSubscription && count == 0L -> getString(R.string.group_status_empty_subscription)
+                isSubscription -> getString(R.string.group_status_proxies_subscription, count,
+                    SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong()))
+                count == 0L -> getString(R.string.group_status_empty)
+                else -> getString(R.string.group_status_proxies, count)
+            }
+            if (!TextUtils.equals(groupStatus.text, status)) groupStatus.text = status
+        }
 
-                        GroupType.SUBSCRIPTION -> {
-                            groupStatus.text = if (size == 0L) {
-                                app.getString(R.string.group_status_empty_subscription)
-                            } else {
-                                app.getString(
-                                    R.string.group_status_proxies_subscription,
-                                    size,
-                                    SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong()),
-                                )
-                            }
-
-                        }
+        fun bindProgress() {
+            val isSubscription = proxyGroup.type == GroupType.SUBSCRIPTION
+            val updating = proxyGroup.id in GroupUpdater.updating
+            updateButton.isInvisible = !isSubscription || updating
+            subscriptionUpdateProgress.isVisible = updating
+            if (updating) {
+                if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
+                    subscriptionUpdateProgress.isIndeterminate = true
+                } else {
+                    subscriptionUpdateProgress.isIndeterminate = false
+                    GroupUpdater.progress[proxyGroup.id]?.let {
+                        subscriptionUpdateProgress.max = it.max
+                        subscriptionUpdateProgress.progress = it.progress
                     }
                 }
-
             }
-
+            editButton.isEnabled = !updating
+            editButton.alpha = if (editButton.isEnabled) 1f else 0.5f
         }
     }
-
 }

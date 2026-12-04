@@ -204,7 +204,7 @@ object PrivateDnsDialogHelper {
 
     private fun loadTarget(group: ProxyGroup, draftSource: String? = null): EditorTarget {
         val snapshot = if (draftSource == null) SubscriptionConfigStore.read(group.id) else null
-        val text = draftSource ?: snapshot?.content
+        val text = draftSource ?: snapshot?.configurationText
         val subscription = group.type == GroupType.SUBSCRIPTION
         val source = LocalGroupDnsSource.parse(text)
         val canFetch = draftSource == null && subscription &&

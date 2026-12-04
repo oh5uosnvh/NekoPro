@@ -110,7 +110,16 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
     }
 
     private fun showLatencyAddressDialog(preference: Preference) {
-        val builder = MaterialAlertDialogBuilder(requireContext())
+        showLatencyAddressDialog(requireContext(), DataStore.connectionTestAddress, groupOnly = false) { address ->
+            DataStore.saveConnectionTestAddress(requireNotNull(address))
+            preference.summaryProvider = Preference.SummaryProvider<Preference> { DataStore.connectionTestURL }
+        }
+    }
+
+    companion object {
+    internal fun showLatencyAddressDialog(context: android.content.Context, initial: LatencySettings.Address?,
+        groupOnly: Boolean, onSave: (LatencySettings.Address?) -> Unit) {
+        val builder = MaterialAlertDialogBuilder(context)
         val content = android.view.LayoutInflater.from(builder.context).inflate(R.layout.layout_latency_address_dialog, null)
         fun presetSwitch(rowId: Int, preset: LatencySettings.Preset): ReferenceSwitch {
             val row = content.findViewById<View>(rowId)
@@ -128,12 +137,18 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         val custom = content.findViewById<EditText>(R.id.latency_custom_url)
         val concurrency = content.findViewById<EditText>(R.id.latency_concurrency)
         val timeout = content.findViewById<EditText>(R.id.latency_timeout)
-        val initial = DataStore.connectionTestAddress
-        cloudflare.isChecked = initial.preset == LatencySettings.Preset.CLOUDFLARE
-        gstatic.isChecked = initial.preset == LatencySettings.Preset.GSTATIC
-        custom.setText(initial.custom)
-        concurrency.setText(DataStore.connectionTestConcurrent.toString())
-        timeout.setText(DataStore.connectionTestTimeoutMs.toString())
+        cloudflare.isChecked = initial?.preset == LatencySettings.Preset.CLOUDFLARE
+        gstatic.isChecked = initial?.preset == LatencySettings.Preset.GSTATIC
+        custom.setText(initial?.custom.orEmpty())
+        if (groupOnly) {
+            content.findViewById<View>(R.id.latency_global_separator).visibility = View.GONE
+            (concurrency.parent as View).visibility = View.GONE
+            (timeout.parent as View).visibility = View.GONE
+            custom.setHint(R.string.latency_group_inherit)
+        } else {
+            concurrency.setText(DataStore.connectionTestConcurrent.toString())
+            timeout.setText(DataStore.connectionTestTimeoutMs.toString())
+        }
         fun updateCustomField() {
             custom.isEnabled = !cloudflare.isChecked && !gstatic.isChecked
             custom.error = null
@@ -156,25 +171,32 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
                 gstatic.isChecked -> LatencySettings.Preset.GSTATIC
                 else -> null
             }
-            val selected = LatencySettings.addressOnSave(preset, custom.text.toString())
-            if (selected == null) {
+            val text = custom.text.toString()
+            val selected = if (groupOnly) LatencySettings.groupAddressOnSave(preset, text)
+                else LatencySettings.addressOnSave(preset, text)
+            if (selected == null && !(groupOnly && preset == null && text.isBlank())) {
                 custom.requestFocus()
-                custom.error = getString(R.string.latency_custom_url_invalid)
+                custom.error = context.getString(R.string.latency_custom_url_invalid)
+                return@setOnClickListener
+            }
+            if (groupOnly) {
+                onSave(selected)
+                dialog.dismiss()
                 return@setOnClickListener
             }
             val timeoutMs = timeout.text.toString().trim().toIntOrNull()
             if (timeoutMs == null || timeoutMs !in 1..LatencySettings.MAX_TIMEOUT_MS) {
                 timeout.requestFocus()
-                timeout.error = getString(R.string.latency_timeout_invalid, LatencySettings.MAX_TIMEOUT_MS)
+                timeout.error = context.getString(R.string.latency_timeout_invalid, LatencySettings.MAX_TIMEOUT_MS)
                 return@setOnClickListener
             }
-            DataStore.saveConnectionTestAddress(selected)
             DataStore.connectionTestTimeoutMs = timeoutMs
             DataStore.connectionTestConcurrent = concurrency.text.toString().trim().toIntOrNull()
                 ?: LatencySettings.DEFAULT_CONCURRENCY
-            preference.summaryProvider = Preference.SummaryProvider<Preference> { DataStore.connectionTestURL }
+            onSave(selected)
             dialog.dismiss()
         }
+    }
     }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {

@@ -8,6 +8,7 @@ import android.view.View
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.ScrollThumbFade
+import io.nekohasekai.sagernet.widget.ScrollThumbGesture
 import kotlin.math.roundToInt
 
 /** A right-edge thumb drawn in viewport coordinates, independent of the text widget's gestures. */
@@ -45,13 +46,32 @@ internal class EditorScrollThumb(
     private val badgeGap = context.editorDp(4)
     private val badgePaddingX = context.editorDp(6)
     private val badgePaddingY = context.editorDp(3)
-    private var ownsGesture = false
-    private var pointer = MotionEvent.INVALID_POINTER_ID
-    private var grabOffset = 0f
     private val fade = ScrollThumbFade(host)
     private var hadTrack = false
     private var lastOffset = 0
-    private val isDragging get() = pointer != MotionEvent.INVALID_POINTER_ID
+    private val gesture = ScrollThumbGesture(host,
+        grab = { x, y -> hitOffset(x, y) },
+        move = { top ->
+            val range = maxScroll()
+            val height = viewport()
+            if (range > 0 && height > 1) {
+                val travel = height - thumbHeight(height, range)
+                val fraction = (top - trackTop()) / travel
+                scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
+                host.invalidate()
+            }
+        },
+        onGrab = {
+            onGrab()
+            fade.show(keepVisible = true)
+            host.invalidate()
+        },
+        onRelease = {
+            if (maxScroll() > 0 && viewport() > 1) fade.show() else fade.hide()
+            host.invalidate()
+        },
+    )
+    private val isDragging get() = gesture.isDragging
     private val left get() = host.width - edgeInset - thumbWidth
 
     private fun thumbHeight(viewport: Int, range: Int): Float =
@@ -96,62 +116,23 @@ internal class EditorScrollThumb(
         canvas.drawText(label, badgeLeft + badgePaddingX, badgeTop + badgePaddingY - ink.ascent(), ink)
     }
 
-    fun hitTest(event: MotionEvent): Boolean {
+    fun hitTest(event: MotionEvent): Boolean = hitOffset(event.x, event.y) != null
+
+    private fun hitOffset(x: Float, y: Float): Float? {
         if (fade.alpha == 0 || !host.isEnabled ||
-            event.x !in (host.width - contentInset).toFloat()..host.width.toFloat()) return false
+            x !in (host.width - contentInset).toFloat()..host.width.toFloat()) return null
         val range = maxScroll()
         val height = viewport()
-        if (range <= 0 || height <= 1) return false
+        if (range <= 0 || height <= 1) return null
         val size = thumbHeight(height, range)
         val top = trackTop() + (height - size) * scrollFraction(range)
-        return event.y in (top - slop)..(top + size + slop)
+        return (y - top).takeIf { y in (top - slop)..(top + size + slop) }
     }
 
     /** Returns true only for the stream that starts on the thumb. */
-    fun onTouchEvent(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (ownsGesture) reset()
-            if (!hitTest(event)) return false
-            val range = maxScroll()
-            val height = viewport()
-            val top = trackTop() + (height - thumbHeight(height, range)) * scrollFraction(range)
-            ownsGesture = true
-            pointer = event.getPointerId(0)
-            grabOffset = event.y - top
-            host.parent?.requestDisallowInterceptTouchEvent(true)
-            onGrab()
-            fade.show(keepVisible = true)
-            host.invalidate()
-        }
-        if (!ownsGesture) return false
-        val index = event.findPointerIndex(pointer)
-        when (action) {
-            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                if (index >= 0 && host.isEnabled) {
-                    val range = maxScroll()
-                    val height = viewport()
-                    if (range > 0 && height > 1) {
-                        val travel = height - thumbHeight(height, range)
-                        val fraction = (event.getY(index) - grabOffset - trackTop()) / travel
-                        scrollTo((fraction.coerceIn(0f, 1f) * range).roundToInt())
-                        host.invalidate()
-                    }
-                }
-                if (action == MotionEvent.ACTION_UP) reset()
-            }
-            MotionEvent.ACTION_CANCEL -> reset()
-            MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) release()
-        }
-        return true
-    }
+    fun onTouchEvent(event: MotionEvent): Boolean = gesture.onTouchEvent(event)
 
-    fun reset() {
-        if (!ownsGesture) return
-        ownsGesture = false
-        host.parent?.requestDisallowInterceptTouchEvent(false)
-        release()
-    }
+    fun reset() = gesture.reset()
 
     fun detach() {
         reset()
@@ -159,11 +140,4 @@ internal class EditorScrollThumb(
         fade.hide()
     }
 
-    private fun release() {
-        if (!isDragging) return
-        pointer = MotionEvent.INVALID_POINTER_ID
-        if (maxScroll() > 0 && viewport() > 1) fade.show()
-        else fade.hide()
-        host.invalidate()
-    }
 }

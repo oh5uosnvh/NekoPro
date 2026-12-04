@@ -49,6 +49,7 @@ object Key {
     const val APPEND_HTTP_PROXY = "appendHttpProxy"
 
     const val CONNECTION_TEST_URL = "connectionTestURL"
+    const val GROUP_CONNECTION_TEST_URL = "groupConnectionTestURL"
     const val CONNECTION_TEST_CUSTOM_URL = "connectionTestExplicitCustomURL"
     const val CONNECTION_TEST_TIMEOUT = "connectionTestTimeoutMs"
 

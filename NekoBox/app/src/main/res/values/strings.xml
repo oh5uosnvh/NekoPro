@@ -103,6 +103,8 @@
     <string name="require_transproxy">Enable Transproxy Inbound</string>
     <string name="transproxy_mode">Transproxy Mode</string>
     <string name="connection_test_url">Connection Test URL</string>
+    <string name="latency_group_inherit">Custom URL (leave blank to use global settings)</string>
+    <string name="latency_group_inherited">Global: %1$s</string>
     <!-- proxy category -->
     <string name="profile_name">Profile Name</string>
     <string name="server_address">Server</string>
@@ -306,8 +308,7 @@
     <string name="apply">Apply</string>
     <string name="need_reload">Reload proxy service to apply changes</string>
     <string name="license">License</string>
-    <string name="route_warn">Make sure you have read the documentation before adding custom rules,
-        otherwise you may not be able to connect to the Internet.</string>
+    <string name="route_warn">Rule mode checks rules in order. Unmatched traffic uses the current proxy. For a relay that requires a proxy, put a rule for its API hostname above the China domain and IP bypass rules.</string>
     <string name="lines">%d Lines</string>
     <string name="night_mode">Night Mode</string>
     <string name="follow_system">Follow System</string>
@@ -683,6 +684,11 @@
     <string name="error_dialog_open_doh_manager">Open DoH Manager</string>
     <string name="subscription_config_title">Subscription Config</string>
     <string name="group_config_title">Group Configuration</string>
+    <string name="subscription_config_convert_yaml">Convert to YAML</string>
+    <string name="subscription_config_convert_links">Convert to node links</string>
+    <string name="subscription_config_converting">Converting…</string>
+    <string name="subscription_config_convert_failed">Could not convert this configuration without losing nodes or settings. The draft was not changed.</string>
+    <string name="subscription_config_unsupported_format">This source could not be opened as YAML or node links.</string>
     <string name="subscription_config_find_replace">Find and Replace</string>
     <string name="subscription_config_find">Find</string>
     <string name="subscription_config_previous_match">Previous match</string>

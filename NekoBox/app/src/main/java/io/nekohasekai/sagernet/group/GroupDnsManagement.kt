@@ -63,7 +63,7 @@ object GroupDnsManagement {
             runCatching { GroupHosts.fromSubscription(it) }.getOrDefault(emptyMap())
         }.orEmpty()
         val candidates = hosts(SubscriptionConfigStore.readImportedHosts(group.id)) +
-            hosts(SubscriptionConfigStore.read(group.id)?.content)
+            hosts(SubscriptionConfigStore.read(group.id)?.configurationText)
         if (candidates.isEmpty()) return emptyMap()
         return GroupHosts.nodeRelevantHosts(candidates, nodeAddresses(group.id))
     }

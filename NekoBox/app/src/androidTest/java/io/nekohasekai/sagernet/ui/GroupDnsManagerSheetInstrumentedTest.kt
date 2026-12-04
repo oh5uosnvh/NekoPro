@@ -21,7 +21,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupDnsManagerSheetInstrumentedTest {
-    @Test fun editorInputKeepsMonochromeStrokeWhenFocused() {
+    @Test fun editorInputKeepsIdenticalMonochromeStrokeWhenFocused() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             scenario.onActivity { host ->
                 for ((mode, stroke) in listOf(Configuration.UI_MODE_NIGHT_NO to Color.BLACK,
@@ -35,6 +35,8 @@ class GroupDnsManagerSheetInstrumentedTest {
                     val height = host.editorDp(120)
                     outline.setBounds(0, 0, width, height)
                     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val idle = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    outline.draw(Canvas(idle))
                     for (state in listOf(intArrayOf(), intArrayOf(android.R.attr.state_focused))) {
                         outline.state = state
                         bitmap.eraseColor(Color.TRANSPARENT)
@@ -42,8 +44,10 @@ class GroupDnsManagerSheetInstrumentedTest {
                         assertEquals(stroke, bitmap.getPixel(width / 2, 0))
                         assertEquals(stroke, bitmap.getPixel(width / 2, height - 1))
                         assertEquals(Color.TRANSPARENT, bitmap.getPixel(width / 2, height / 2))
+                        assertTrue("Focus must not thicken the border", idle.sameAs(bitmap))
                     }
                     bitmap.recycle()
+                    idle.recycle()
                 }
             }
         }

@@ -20,7 +20,7 @@ import kotlinx.coroutines.asExecutor
         ProxyGroup::class, ProxyEntity::class, RuleEntity::class, DeleteUndoRecord::class,
         UndoProxyGroup::class, UndoProxyEntity::class, UndoRule::class, DeletedBuiltinRoute::class,
     ],
-    version = 17,
+    version = 18,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -126,11 +126,20 @@ abstract class SagerDatabase : RoomDatabase() {
             override fun migrate(database: SupportSQLiteDatabase) = DeleteUndoSchema.create(database)
         }
 
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE `proxy_groups` ADD COLUMN `connectionTestOverride` TEXT")
+                database.execSQL("ALTER TABLE `undo_proxy_groups` ADD COLUMN `connectionTestOverride` TEXT")
+                database.execSQL("ALTER TABLE `rules` ADD COLUMN `legacyRuleSets` TEXT NOT NULL DEFAULT ''")
+                database.execSQL("ALTER TABLE `undo_rules` ADD COLUMN `legacyRuleSets` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()

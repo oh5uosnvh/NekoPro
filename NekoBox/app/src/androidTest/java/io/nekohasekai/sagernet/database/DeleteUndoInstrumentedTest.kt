@@ -26,7 +26,7 @@ class DeleteUndoInstrumentedTest {
     @After fun clean() { context.deleteDatabase(databaseName) }
 
     private fun open() = Room.databaseBuilder(context, SagerDatabase::class.java, databaseName)
-        .addMigrations(SagerDatabase.MIGRATION_16_17).build()
+        .addMigrations(SagerDatabase.MIGRATION_16_17, SagerDatabase.MIGRATION_17_18).build()
 
     private inline fun <T> SagerDatabase.use(block: (SagerDatabase) -> T): T =
         try { block(this) } finally { close() }
@@ -73,6 +73,22 @@ class DeleteUndoInstrumentedTest {
                 assertTrue(it.moveToFirst())
                 assertEquals(listOf("FF0008", "123", "456", "2"), (0..3).map(it::getString))
             }
+        }
+    }
+
+    @Test fun mgFourMigrationAddsGroupEndpointAndLegacyRulesToLiveAndUndoTables() {
+        migration.createDatabase(databaseName, 17).use { old ->
+            old.execSQL("""INSERT INTO proxy_groups (id, userOrder, ungrouped, name, type, `order`,
+                isSelector, frontProxy, landingProxy) VALUES (8, 42, 0, 'original', 0, 0, 0, -1, -1)""")
+        }
+        open().use { db ->
+            val group = requireNotNull(db.groupDao().getById(8))
+            assertNull(group.connectionTestOverride)
+            val ruleId = db.rulesDao().createRule(RuleEntity(name = "legacy", enabled = true,
+                legacyRuleSets = "rssite:https://rules.example/fixture.srs"))
+            assertEquals("rssite:https://rules.example/fixture.srs", db.rulesDao().getById(ruleId)?.legacyRuleSets)
+            db.openHelper.writableDatabase.query("SELECT legacyRuleSets FROM undo_rules LIMIT 0").close()
+            db.openHelper.writableDatabase.query("SELECT connectionTestOverride FROM undo_proxy_groups LIMIT 0").close()
         }
     }
 

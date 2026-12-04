@@ -454,13 +454,10 @@ internal class LargeEditorSheet(
     }
 }
 
-internal fun Context.largeEditorInputOutline() = android.graphics.drawable.StateListDrawable().apply {
-    val outline = editorColor(R.color.large_editor_input_outline)
-    val radius = editorDp(16).toFloat()
-    fun stroke(width: Int) = editorShape(Color.TRANSPARENT, radius).apply { setStroke(editorDp(width), outline) }
-    addState(intArrayOf(android.R.attr.state_focused), stroke(2))
-    addState(intArrayOf(), stroke(1))
-}
+internal fun Context.largeEditorInputOutline() =
+    editorShape(Color.TRANSPARENT, editorDp(16).toFloat()).apply {
+        setStroke(editorDp(1), editorColor(R.color.large_editor_input_outline))
+    }
 
 /** Keep Android in charge of all text gestures. Only the thumb claims its own touch stream. */
 internal class SheetEditText(context: Context) : AppCompatEditText(context) {

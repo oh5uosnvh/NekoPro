@@ -141,4 +141,40 @@ class RemoteRouteConfigTest {
             .single { it.toString().contains("user.example") }
         assertTrue(rule.has("domain")); assertTrue(rule.has("ip_cidr"))
     }
+
+    @Test fun relayExceptionPrecedesChinaBypassAndUnmatchedTrafficUsesProxy() {
+        val root = build(listOf(RuleEntity(domains = "full:relay.example", outbound = 0, enabled = true),
+            RuleEntity(domains = "geosite:cn", outbound = -1, enabled = true),
+            RuleEntity(ip = "geoip:cn", outbound = -1, enabled = true)), "relay-fallback")
+        val route = root.getAsJsonObject("route")
+        assertEquals("proxy", route["final"].asString)
+        val rules = route.getAsJsonArray("rules").map { it.asJsonObject }
+        val explicit = rules.indexOfFirst { it.toString().contains("relay.example") }
+        assertTrue(explicit >= 0 && explicit < rules.indexOfFirst { it.toString().contains("geosite:cn") })
+        assertTrue(explicit < rules.indexOfFirst { it.toString().contains("geoip:cn") })
+        assertEquals("proxy", rules[explicit]["outbound"].asString)
+    }
+
+    @Test fun importedRemoteRuleSetOnlyAddsDnsForItsDomainSet() {
+        val input = "rssite:https://rules.example/domain.json\nrsip:https://rules.example/china.srs"
+        val root = build(listOf(RuleEntity(enabled = true, outbound = -1, legacyRuleSets = input)), "legacy-rules")
+        val entries = LegacyRouteRuleSets.parse(input)
+        val route = root.getAsJsonObject("route")
+        val rules = route.getAsJsonArray("rules").map { it.asJsonObject }
+        val sets = route.getAsJsonArray("rule_set").map { it.asJsonObject }.associateBy { it["tag"].asString }
+        val match = rules.single { rule -> rule.getAsJsonArray("rule_set")?.any { it.asString == entries[0].tag } == true }
+        assertEquals("bypass", match["outbound"].asString)
+        assertEquals(entries.map { it.tag }, match.getAsJsonArray("rule_set").map { it.asString })
+        for (entry in entries) {
+            val set = sets.getValue(entry.tag)
+            assertEquals("remote", set["type"].asString)
+            assertEquals(entry.format, set["format"].asString)
+            assertEquals(entry.url, set["url"].asString)
+        }
+        val dnsRules = root.getAsJsonObject("dns").getAsJsonArray("rules").map { it.asJsonObject }
+        val direct = dnsRules.single { it.toString().contains(entries[0].tag) }
+        assertEquals("dns-direct", direct["server"].asString)
+        assertFalse(dnsRules.any { it.toString().contains(entries[1].tag) })
+        assertFalse(dnsRules.any { it.keySet() == setOf("server") })
+    }
 }

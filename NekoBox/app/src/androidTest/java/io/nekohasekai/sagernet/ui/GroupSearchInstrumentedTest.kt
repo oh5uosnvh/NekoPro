@@ -14,7 +14,7 @@ import org.junit.runner.RunWith
 class GroupSearchInstrumentedTest {
     private fun page(host: MainActivity) = host.supportFragmentManager.fragments.filterIsInstance<GroupFragment>().single()
 
-    @Test fun classifyTypeRecreateAndExitViaBackAndClose() {
+    @Test fun multiKeywordInputSurvivesRecreateAndExitsViaBackAndClose() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { host ->
                 host.displayFragmentWithId(R.id.nav_group)
@@ -23,21 +23,15 @@ class GroupSearchInstrumentedTest {
                 assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_search_groups, 0))
                 val root = page.requireView()
                 assertEquals(View.GONE, page.toolbar.visibility)
-                val pill = root.findViewById<View>(R.id.group_search_classify)
-                assertTrue(pill.isEnabled)
-                assertTrue(pill.performClick())
-                assertTrue(pill.isSelected)
-                assertFalse(pill.isEnabled)
+                root.findViewById<SearchView>(R.id.group_search_input).setQuery("alpha|beta", false)
             }
             scenario.recreate()
             scenario.onActivity { host ->
                 val root = page(host).requireView()
-                val pill = root.findViewById<View>(R.id.group_search_classify)
                 assertEquals(View.VISIBLE, root.findViewById<View>(R.id.group_search_row).visibility)
-                assertTrue(pill.isSelected)
-                root.findViewById<SearchView>(R.id.group_search_input).setQuery("[.*]", false)
-                assertFalse(pill.isSelected)
-                assertFalse(pill.isEnabled)
+                val search = root.findViewById<SearchView>(R.id.group_search_input)
+                assertEquals("alpha|beta", search.query.toString())
+                search.setQuery("[.*]", false)
             }
             scenario.recreate()
             scenario.onActivity { host ->
@@ -51,7 +45,6 @@ class GroupSearchInstrumentedTest {
                 assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_search_groups, 0))
                 val root = page.requireView()
                 assertEquals("", root.findViewById<SearchView>(R.id.group_search_input).query.toString())
-                assertTrue(root.findViewById<View>(R.id.group_search_classify).isEnabled)
                 assertTrue(root.findViewById<View>(R.id.group_search_close).performClick())
             }
             awaitClosed(scenario)

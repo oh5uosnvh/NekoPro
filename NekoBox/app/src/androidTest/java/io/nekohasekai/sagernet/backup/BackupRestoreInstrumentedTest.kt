@@ -45,7 +45,9 @@ class BackupRestoreInstrumentedTest {
         val before = BackupRepository.export(all)
         val broken = envelope().put("profiles", JSONArray()).put("groups", JSONArray())
             .put("settings", JSONArray().put("!not-base64"))
-        assertThrows(Exception::class.java) { BackupRepository.prepare(broken, all) }
+        val failure = assertThrows(LegacyBackupException::class.java) { BackupRepository.prepare(broken, all) }
+        assertTrue(failure.message!!.startsWith("settings #1:"))
+        assertFalse(failure.message!!.contains("!not-base64"))
         assertEquals(before, BackupRepository.export(all))
         // Unselected payloads are not decoded and cannot prevent a profiles-only restore.
         val selected = BackupRepository.prepare(broken, BackupRepository.Selection(true, false, false))
@@ -164,5 +166,25 @@ class BackupRestoreInstrumentedTest {
             parcel.writeLong(-1); parcel.writeInt(1); parcel.writeString("test.app")
         }
         assertEquals(baseline, old)
+    }
+
+    @Test fun stariflyRemoteRuleSetsAreRestoredAndReexportedInCurrentLayout() {
+        val source = "rssite:https://rules.example/app.json\nrsip:https://rules.example/cn.srs"
+        val legacy = Parcel.obtain()
+        val rule = try {
+            legacy.writeLong(77); legacy.writeString("External rule"); legacy.writeString("")
+            legacy.writeLong(3); legacy.writeInt(1)
+            repeat(7) { legacy.writeString("") }
+            legacy.writeString(source)
+            legacy.writeLong(-1); legacy.writeInt(0)
+            legacy.setDataPosition(0)
+            LegacyBackupCodec.rule(legacy)
+        } finally { legacy.recycle() }
+        assertEquals(-1L, rule.outbound)
+        assertEquals(source, rule.legacyRuleSets)
+        assertTrue(rule.hasEffectiveCriteria())
+        val json = envelope().put("rules", array(rule))
+        val plan = BackupRepository.prepare(json, BackupRepository.Selection(false, true, false))
+        assertEquals(rule, plan.rules!!.single())
     }
 }

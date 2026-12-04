@@ -115,4 +115,11 @@
             app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="@string/cag_misc">
+        <Preference
+            app:icon="@drawable/ic_baseline_speed_24"
+            app:key="groupConnectionTestURL"
+            app:persistent="false"
+            app:title="@string/connection_test_url" />
+    </PreferenceCategory>
 </PreferenceScreen>
