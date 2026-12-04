@@ -371,7 +371,9 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var frontProxyTmp by profileCacheStore.stringToInt(Key.GROUP_FRONT_PROXY)
     var landingProxyTmp by profileCacheStore.stringToInt(Key.GROUP_LANDING_PROXY)
 
-    var serverConfig by profileCacheStore.string(Key.SERVER_CONFIG)
+    var serverConfig: String
+        get() = TempDatabase.readServerConfig()
+        set(value) = profileCacheStore.putString(Key.SERVER_CONFIG, value)
     var serverCustom by profileCacheStore.string(Key.SERVER_CUSTOM)
     var serverCustomOutbound by profileCacheStore.string(Key.SERVER_CUSTOM_OUTBOUND)
     var serverUserId by profileCacheStore.string(Key.SERVER_USER_ID)

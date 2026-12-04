@@ -18,8 +18,9 @@ adb logcat -d -T "$start" -v raw -s 'EditorPerf:I' '*:S' > "$log" || {
 cat "$log"
 if (( status != 0 )); then exit "$status"; fi
 
-# AndroidJUnitRunner can otherwise report success after skipping all tests on an older SDK.
-for format in YAML JSON PLAIN; do
+# Group documents exercise YAML, Base64 imports and plain links. The node editor
+# exercises JSON independently. Require all six measurements for each size.
+for format in YAML BASE64 PLAIN JSON; do
     for lines in 30000 70000; do
         for metric in open scroll type find_tail replace_all undo; do
             if ! grep -Eq "^$format/$lines \([0-9]+ bytes\) measured $metric " "$log"; then

@@ -666,11 +666,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
         while (binding.editor.isRebuildingLayout) editorLayoutReady.first { it }
     }
 
-    private suspend fun setOriginalText(content: String) {
-        val document = withContext(Dispatchers.Default) { Content(content, true) }
-        installOriginalText(content, document)
-    }
-
     private fun installOriginalText(content: String, document: Content) {
         previousDocuments.clear()
         nextDocuments.clear()
@@ -682,7 +677,12 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun loadJsonProfileDraft() {
         lifecycleScope.launch {
-            setOriginalText(DataStore.serverConfig)
+            val (text, document) = withContext(Dispatchers.IO) {
+                val text = DataStore.serverConfig
+                text to Content(text, true)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            installOriginalText(text, document)
             ready = true
             updateActions()
         }

@@ -26,6 +26,7 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
@@ -54,6 +55,7 @@ class SubscriptionConfigPerformanceTest {
 
     @Test fun yaml() = benchmark(Format.YAML)
     @Test fun base64() = benchmark(Format.BASE64)
+    @Test fun jsonProfile() = benchmark(Format.JSON)
     @Test fun plain() = benchmark(Format.PLAIN)
 
     @Test fun uncachedSubscriptionWithUrlUsesOnlyStoredNodesAndBackCloses() {
@@ -469,15 +471,10 @@ class SubscriptionConfigPerformanceTest {
     private fun benchmark(format: Format) {
         for (lines in listOf(30_000, 70_000)) {
             val fixture = fixture(format, lines)
-            val group = ProxyGroup(name = "Editor benchmark $format $lines", type = GroupType.SUBSCRIPTION)
-            val id = SagerDatabase.groupDao.createGroup(group)
-            try {
-                val cached = if (format == Format.BASE64) Base64.getMimeEncoder()
-                    .encodeToString(fixture.encodeToByteArray()) else fixture
-                SubscriptionConfigStore.save(id, cached, "editor-benchmark")
+            withBenchmarkSource(format, fixture) { intent ->
                 val label = "$format/$lines (${fixture.toByteArray().size} bytes)"
-                record(label, listOf(exercise(id, fixture)), warmup = true)
-                val runs = List(3) { exercise(id, fixture) }
+                record(label, listOf(exercise(intent, fixture)), warmup = true)
+                val runs = List(3) { exercise(intent, fixture) }
                 val results = record(label, runs)
                 val large = lines == 70_000
                 val limits = listOf(
@@ -494,23 +491,46 @@ class SubscriptionConfigPerformanceTest {
                     else "$name ${summary.describe()} limits typical=$budget max=$ceiling ms"
                 }
                 assertTrue("$label: ${failures.joinToString()}", failures.isEmpty())
-            } finally {
-                try {
-                    SubscriptionConfigStore.delete(id)
-                } finally {
-                    SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
-                }
             }
         }
     }
 
-    private fun exercise(id: Long, fixture: String): Map<String, List<Double>> {
+    private inline fun withBenchmarkSource(format: Format, fixture: String, test: (Intent) -> Unit) {
+        if (format == Format.JSON) {
+            val previousId = DataStore.editingId
+            val previousConfig = DataStore.serverConfig
+            try {
+                DataStore.editingId = 0L // The same draft slot as a new JSON profile.
+                DataStore.serverConfig = fixture
+                assertEquals(fixture, DataStore.serverConfig)
+                test(SubscriptionConfigActivity.jsonProfileIntent(app, 0L))
+            } finally {
+                DataStore.serverConfig = previousConfig
+                DataStore.editingId = previousId
+            }
+            return
+        }
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Editor benchmark $format", type = GroupType.SUBSCRIPTION))
+        try {
+            val cached = if (format == Format.BASE64) Base64.getMimeEncoder()
+                .encodeToString(fixture.encodeToByteArray()) else fixture
+            SubscriptionConfigStore.save(id, cached, "editor-benchmark")
+            test(SubscriptionConfigActivity.intent(app, id))
+        } finally {
+            try { SubscriptionConfigStore.delete(id) }
+            finally { SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup) }
+        }
+    }
+
+    private fun exercise(intent: Intent, fixture: String): Map<String, List<Double>> {
         val opening = CommittedFrame()
         val body = fixture.indexOf(LONG_MARKER)
         val callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 if (activity !is SubscriptionConfigActivity) return
-                if (activity.intent.getLongExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, 0) != id) return
+                val groupKey = SubscriptionConfigActivity.EXTRA_GROUP_ID
+                if (!activity.intent.filterEquals(intent) ||
+                    activity.intent.getLongExtra(groupKey, 0L) != intent.getLongExtra(groupKey, 0L)) return
                 app.unregisterActivityLifecycleCallbacks(this)
                 val editor = activity.findViewById<CodeEditor>(R.id.editor)
                 opening.watch(activity.window.decorView) {
@@ -528,8 +548,6 @@ class SubscriptionConfigPerformanceTest {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         }
-        val intent = Intent(app, SubscriptionConfigActivity::class.java)
-            .putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, id)
         app.registerActivityLifecycleCallbacks(callbacks)
         opening.start = System.nanoTime()
         try {
@@ -727,12 +745,15 @@ class SubscriptionConfigPerformanceTest {
 
     private data class Limit(val name: String, val stats: Stats, val typical: Int, val ceiling: Int)
 
-    private enum class Format { YAML, BASE64, PLAIN }
+    private enum class Format { YAML, BASE64, PLAIN, JSON }
 
     private fun fixture(format: Format, lines: Int): String {
         val domains = List(1300) { "cdn-$it.assets.example" }
         return buildString {
-            if (format == Format.YAML) {
+            if (format == Format.JSON) {
+                appendLine("{\"rules\":[")
+                appendLine(" {\"domain_suffix\":[\"$LONG_MARKER.example\",${domains.joinToString(",") { "\"$it\"" }}]},")
+            } else if (format == Format.YAML) {
                 appendLine("rules:")
                 appendLine("  - [DOMAIN-SUFFIX, $LONG_MARKER.example, ${domains.joinToString(", ")}]")
             } else {
@@ -742,11 +763,17 @@ class SubscriptionConfigPerformanceTest {
             for (row in 2 until lines - 1) {
                 val suffix = if (row % 997 == 0) REPLACE_MARKER else "streaming"
                 val host = "edge-$row.$suffix.example"
-                if (format == Format.YAML) appendLine("  - DOMAIN-SUFFIX,$host,PROXY")
-                else appendLine("socks5://$host:1080#edge-$row")
+                when (format) {
+                    Format.YAML -> appendLine("  - DOMAIN-SUFFIX,$host,PROXY")
+                    Format.JSON -> appendLine(" {\"domain_suffix\":[\"$host\"],\"outbound\":\"proxy\"},")
+                    else -> appendLine("socks5://$host:1080#edge-$row")
+                }
             }
-            if (format == Format.YAML) append("  - DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
-            else append("socks5://$TAIL_MARKER.example:1080#end")
+            when (format) {
+                Format.YAML -> append("  - DOMAIN-SUFFIX,$TAIL_MARKER.example,DIRECT")
+                Format.JSON -> append(" {\"domain_suffix\":[\"$TAIL_MARKER.example\"],\"outbound\":\"direct\"}]}")
+                else -> append("socks5://$TAIL_MARKER.example:1080#end")
+            }
         }
     }
 
