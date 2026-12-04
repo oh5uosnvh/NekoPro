@@ -30,7 +30,14 @@ class TopologyUiWiringTest {
             assertFalse("Retired topology controller: $obsolete", source.contains(obsolete))
         }
         assertTrue(source.contains("profileName.text = proxyEntity.displayName()"))
-        assertTrue(source.contains("pf.alwaysShowAddress && !DataStore.hideNodeAddress"))
+    }
+
+    @Test
+    fun hiddenAddressIsNeitherReadNorAnimated() {
+        val bindAddress = source.substringAfter("fun bindAddress(", "").substringBefore("fun attachLatency()")
+        assertTrue(bindAddress.contains("val hidden = DataStore.hideNodeAddress"))
+        assertTrue(bindAddress.contains("if (pf.alwaysShowAddress && !hidden) entity.displayAddress() else null"))
+        assertTrue(bindAddress.contains("addressMotion.bind(endpoint, animate && !hidden, keepMotion && !hidden)"))
     }
 
     @Test
