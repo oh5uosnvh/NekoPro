@@ -221,6 +221,15 @@ read -r x y <<< "$(wait_for_view text 'Sort and appearance')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 read -r x y <<< "$(wait_for_view text 'Dual Column')"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
+wait_for_view content-desc 'Sort and appearance' >/dev/null
+ui_dump | python3 -c '
+import sys, xml.etree.ElementTree as ET
+rows = [n for n in ET.parse(sys.stdin).iter("node") if n.get("resource-id", "").endswith(":id/action_layout_double")]
+assert len(rows) == 1 and rows[0].get("selected") == "true", "Dual Column must stay selected in the open submenu"
+'
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view text 'TCPing' >/dev/null
+"${adb_cmd[@]}" shell input keyevent 4
 wait_for_view resource-id "$pkg:id/double_column_menu" >/dev/null
 ui_dump | python3 .github/scripts/locate-card-action.py "$marker" profile_status dual >/dev/null
 ui_dump | python3 .github/scripts/locate-card-action.py 'Legacy-XHTTP-Smoke' profile_type >/dev/null
@@ -260,7 +269,9 @@ wait_for_view text 'DoH and Hosts' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 fields = [n.get("text", "") for n in ET.parse(sys.stdin).iter("node") if n.get("class") == "android.widget.EditText"]
-assert fields == ["https://resolver.fixture.example/dns-query"], "Only the scoped DoH should be automatically filled"
+assert len(fields) == 1, "Expected one DoH editor"
+lines = [line.strip() for line in fields[0].splitlines() if line.strip()]
+assert lines == ["nameserver-policy:", "fixture.example:", "- https://resolver.fixture.example/dns-query"], "The draft must retain the scoped DoH rule without the public default"
 '
 position=$(wait_for_view text 'Hosts')
 read -r x y <<< "$position"
