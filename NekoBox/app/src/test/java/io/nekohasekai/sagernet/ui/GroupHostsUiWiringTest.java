@@ -42,7 +42,9 @@ public class GroupHostsUiWiringTest {
         assertFalse(helper.contains("reloadService()"));
         assertTrue(helper.contains("detectionJob?.cancel()"));
         assertTrue(helper.contains("draftSource: String? = null"));
-        assertTrue(helper.contains("draftSource ?: snapshot?.content"));
+        assertTrue(helper.contains("draftSource ?: snapshot?.configurationText"));
+        assertTrue(source("src/main/java/io/nekohasekai/sagernet/group/SubscriptionConfigStore.kt")
+            .contains("configurationText: String get() = editorYaml ?: content"));
         assertTrue(helper.contains("allowFetch = !automatic"));
         assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
         assertTrue(helper.contains("val dialog = LargeEditorSheet("));
