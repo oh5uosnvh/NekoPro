@@ -189,7 +189,8 @@ class GroupDnsManagerSheetInstrumentedTest {
                         assertNull(choice.background)
                         assertTrue("Candidate starts selected", choice.isChecked)
                         assertEquals(selectedLabel, choice.text.toString())
-                        assertTrue(choice.performClick())
+                        // Hosts uses a checked-change listener; a toggle need not consume a click listener.
+                        choice.performClick()
                         assertFalse(choice.isChecked)
                         assertEquals(unselectedLabel, choice.text.toString())
                         assertTrue(picker.findViewById<View>(R.id.dns_candidate_smart)!!.performClick())

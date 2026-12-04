@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -15,6 +16,7 @@ import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
@@ -30,6 +32,13 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ThemePickerInstrumentedTest {
     @Test fun spectrumPreviewsWithoutSavingAndConfirmedColorSurvivesRecreation() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            // Keep the debug host resumed when MainActivity starts on a fresh emulator.
+            instrumentation.uiAutomation.grantRuntimePermission(
+                instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
+            )
+        }
         val oldSelection = DataStore.appTheme
         try {
             DataStore.appTheme = Theme.PINK_SSR
