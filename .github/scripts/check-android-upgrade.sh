@@ -227,7 +227,9 @@ import sys, xml.etree.ElementTree as ET
 rows = [n for n in ET.parse(sys.stdin).iter("node") if n.get("resource-id", "").endswith(":id/action_layout_double")]
 assert len(rows) == 1 and rows[0].get("selected") == "true", "Dual Column must stay selected in the open submenu"
 '
-"${adb_cmd[@]}" shell input keyevent 4
+# Android Back can dismiss the entire popup. Use the submenu's own back row,
+# like the TCPing/URL Test checks above, before checking the root menu.
+tap_view content-desc 'Sort and appearance'
 wait_for_view text 'TCPing' >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
 wait_for_view resource-id "$pkg:id/double_column_menu" >/dev/null
