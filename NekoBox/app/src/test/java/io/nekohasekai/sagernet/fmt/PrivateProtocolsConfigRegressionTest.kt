@@ -6,6 +6,7 @@ import com.esotericsoftware.kryo.io.ByteBufferInput
 import com.esotericsoftware.kryo.io.ByteBufferOutput
 import io.nekohasekai.sagernet.IPv6Mode
 import io.nekohasekai.sagernet.backup.LegacyBackupCodec
+import io.nekohasekai.sagernet.backup.LegacyProfileBackup
 import io.nekohasekai.sagernet.fmt.shadowsocksr.ShadowsocksRBean
 import io.nekohasekai.sagernet.ktx.parseProxies
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
@@ -157,10 +158,16 @@ class PrivateProtocolsConfigRegressionTest {
             writeBytes(legacy)
             writeBoolean(false) // dirty
         }.toBytes()
-        val input = ByteBufferInput(LegacyBackupCodec.profileBytes(payload, pre26 = true))
-        val entity = ProxyEntity().apply { deserializeFromBufferStrict(input) }
-        assertEquals(payload.size, input.position())
+        val groups = mapOf(1L to LegacyBackupCodec.Group(ProxyGroup(id = 1), LegacyBackupCodec.Format.PRE26))
+        val entity = LegacyProfileBackup.decode(payload, groups)
+        assertThrows(IllegalArgumentException::class.java) {
+            LegacyProfileBackup.decode(payload.copyOf(payload.size - 1), groups)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            LegacyProfileBackup.decode(payload + byteArrayOf(0), groups)
+        }
         assertEquals(9L, entity.id)
+        assertEquals(1L, entity.groupId)
         assertEquals(3, entity.type)
         val bean = entity.requireBean() as ShadowsocksRBean
         assertEquals("Legacy SSR", bean.name)
