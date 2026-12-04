@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.group
 
 import android.annotation.SuppressLint
+import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.*
@@ -501,6 +502,7 @@ object RawUpdater : GroupUpdater() {
             byUser = byUser,
             suggestedTitle = suggestedTitle ?: SubscriptionNames.fromUrl(link),
             rawSource = downloadedRawText?.let { it to winningUserAgent },
+            restoreSubscriptionOrder = true,
         )
     }
 
@@ -513,6 +515,7 @@ object RawUpdater : GroupUpdater() {
         byUser: Boolean,
         suggestedTitle: String? = null,
         rawSource: Pair<String, String>? = null,
+        restoreSubscriptionOrder: Boolean = false,
     ): Int {
         val savedManualDns = proxyGroup.manualNodeDns()
         val templateRules = BuiltInTemplates.rules(app)
@@ -658,10 +661,12 @@ object RawUpdater : GroupUpdater() {
                 val currentGroup = checkNotNull(SagerDatabase.groupDao.getById(proxyGroup.id))
                 check(currentGroup.type == proxyGroup.type && currentGroup.subscription?.link == subscription.link)
                 val dao = SagerDatabase.proxyDao
+                val insertedIdsByName = HashMap<String, Long>(toAdd.size)
                 if (toAdd.isNotEmpty()) {
                     var rank = dao.nextOrder(proxyGroup.id) ?: 1L
                     toAdd.forEach { it.userOrder = rank++ }
-                    dao.insert(toAdd)
+                    val ids = dao.insertAndGetIds(toAdd)
+                    added.forEachIndexed { index, name -> insertedIdsByName[name] = ids[index] }
                 }
                 // Ranks may have changed since we read the profiles before parsing.
                 if (toUpdate.isNotEmpty()) {
@@ -671,9 +676,20 @@ object RawUpdater : GroupUpdater() {
                 }
                 SagerDatabase.proxyDao.deleteProxy(toDelete)
 
+                if (restoreSubscriptionOrder) {
+                    for ((index, name) in nameMap.keys.withIndex()) {
+                        val id = toReplace[name]?.id ?: checkNotNull(insertedIdsByName[name])
+                        dao.updateUserOrder(proxyGroup.id, id, index + 1L)
+                    }
+                    if (currentGroup.order == GroupOrder.CUSTOM || currentGroup.order == GroupOrder.CUSTOM_MANUAL) {
+                        currentGroup.order = GroupOrder.ORIGIN
+                    }
+                }
+
                 subscription.adoptedNodeDns = adoptedNodeDnsCandidate.joinToString("\n")
                 subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
                 proxyGroup.name = SubscriptionNames.afterRefresh(currentGroup.name, suggestedTitle)
+                proxyGroup.order = currentGroup.order
                 // Keep group settings changed while the download was in flight.
                 currentGroup.name = proxyGroup.name
                 currentGroup.subscription?.apply {

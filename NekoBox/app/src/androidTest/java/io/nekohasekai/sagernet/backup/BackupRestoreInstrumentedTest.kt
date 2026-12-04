@@ -77,6 +77,79 @@ class BackupRestoreInstrumentedTest {
         assertEquals(before, BackupRepository.export(all))
     }
 
+    @Test fun appendKeepsExistingRowsAndSettingsAndRemapsConflictingReferences() {
+        val existingNode = node(7, 42, "existing")
+        val existingGroup = ProxyGroup(id = 42, userOrder = 320, ungrouped = true, name = "existing")
+        val existingRule = RuleEntity(id = 41, userOrder = 450, enabled = true,
+            domains = "before.example", outbound = 7, builtinKey = "block_ads")
+        BackupRepository.restore(BackupRepository.RestorePlan(listOf(existingNode), listOf(existingGroup),
+            listOf(existingRule), listOf(setting("before"))))
+        DataStore.selectedGroup = 42
+        DataStore.selectedProxy = 7
+        val settingsBefore = BackupRepository.export(BackupRepository.Selection(false, false, true))
+        val first = node(7, 42, "imported")
+        val second = node(8, 43, "landing")
+        val chain = ProxyEntity(id = 9, groupId = 43).putBean(io.nekohasekai.sagernet.fmt.internal.ChainBean().apply {
+            initializeDefaultValues(); proxies = mutableListOf(7L, 8L)
+        })
+        val json = envelope().put("profiles", array(first, second, chain))
+            .put("groups", array(ProxyGroup(id = 42, userOrder = 80, ungrouped = true, name = "imported", frontProxy = 7, landingProxy = 8),
+                ProxyGroup(id = 43, userOrder = 90, name = "second")))
+            .put("rules", array(RuleEntity(id = 41, userOrder = 1, enabled = true, domains = "after.example", outbound = 9, builtinKey = "block_ads"),
+                RuleEntity(id = 42, userOrder = 2, domains = "direct.example", outbound = -1)))
+            .put("settings", array(setting("do not overwrite")))
+        val plan = BackupRepository.prepare(json, BackupRepository.Selection(true, true, false))
+        val added = BackupRepository.append(plan)
+
+        val groups = SagerDatabase.groupDao.allGroups()
+        val profiles = SagerDatabase.proxyDao.getAll()
+        val importedNode = profiles.single { it.requireBean().name == "imported" }
+        val landing = profiles.single { it.requireBean().name == "landing" }
+        val importedChain = profiles.single { it.type == ProxyEntity.TYPE_CHAIN }
+        assertEquals(existingGroup, groups[0])
+        assertEquals("existing", profiles.single { it.id == 7L }.requireBean().name)
+        assertEquals(42L, DataStore.selectedGroup)
+        assertEquals(7L, DataStore.selectedProxy)
+        assertEquals(settingsBefore, BackupRepository.export(BackupRepository.Selection(false, false, true)))
+        assertEquals(groups.drop(1), added)
+        assertFalse(added[0].ungrouped)
+        assertNotEquals(42L, added[0].id)
+        assertNotEquals(7L, importedNode.id)
+        assertEquals(added[0].id, importedNode.groupId)
+        assertEquals(added[1].id, landing.groupId)
+        assertEquals(added[1].id, importedChain.groupId)
+        assertEquals(importedNode.id, added[0].frontProxy)
+        assertEquals(landing.id, added[0].landingProxy)
+        assertEquals(listOf(importedNode.id, landing.id), importedChain.chainBean!!.proxies)
+        assertEquals(listOf(7L, 8L), plan.profiles!!.last().chainBean!!.proxies)
+        val rules = SagerDatabase.rulesDao.allRules()
+        assertEquals(existingRule, rules[0])
+        assertEquals(importedChain.id, rules[1].outbound)
+        assertEquals("", rules[1].builtinKey)
+        assertEquals(-1L, rules[2].outbound)
+        assertEquals(listOf(450L, 451L, 452L), rules.map { it.userOrder })
+    }
+
+    @Test fun appendRejectsExternalIdsAndRollsBackAfterLateOrderFailure() {
+        BackupRepository.restore(BackupRepository.RestorePlan(listOf(node(7, 42, "existing")),
+            listOf(ProxyGroup(id = 42)), listOf(RuleEntity(id = 9, userOrder = Long.MAX_VALUE)), listOf(setting("before"))))
+        val before = BackupRepository.export(all)
+        val missing = BackupRepository.RestorePlan(null, null, listOf(RuleEntity(id = 19, outbound = 7)), null)
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.append(missing) }
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupRepository.append(BackupRepository.RestorePlan(null, null, null, listOf(setting("overwrite"))))
+        }
+        val late = BackupRepository.RestorePlan(listOf(node(7, 42, "rollback")), listOf(ProxyGroup(id = 42)),
+            listOf(RuleEntity(id = 19, outbound = 7)), null)
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.append(late) }
+        assertEquals(before, BackupRepository.export(all))
+    }
+
+    private fun node(id: Long, groupId: Long, label: String): ProxyEntity = ProxyEntity(id = id, groupId = groupId)
+        .putBean(io.nekohasekai.sagernet.fmt.socks.SOCKSBean().apply {
+            initializeDefaultValues(); name = label; serverAddress = "proxy.example"
+        })
+
     @Test fun baselineAndPre26RuleLayoutsDecodeWithoutChangingRuleEntity() {
         val baseline = RuleEntity(id = 7, name = "fixture", domains = "example.test", outbound = -1, packages = setOf("test.app"))
         fun decode(write: (Parcel) -> Unit): RuleEntity {

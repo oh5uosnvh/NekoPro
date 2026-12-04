@@ -14,4 +14,8 @@
     <string name="backup_unified_select">Select backup (newest first)</string>
     <string name="backup_unified_no_files">No JSON or ZIP backups found</string>
     <string name="backup_unified_privacy">Backups are not encrypted. They may include node passwords, private DNS and WebDAV credentials. Use a trusted server and HTTPS. Raw subscription cache files are not included.</string>
+    <string name="backup_import_overwrite">Overwrite from backup</string>
+    <string name="backup_import_append">Append from backup</string>
+    <string name="backup_import_append_summary">Adds groups, profiles and rules after existing entries. Global settings stay as they are and cannot be appended.</string>
+    <string name="backup_import_append_success">Backup appended</string>
 </resources>

@@ -2,12 +2,10 @@ package io.nekohasekai.sagernet.backup
 
 import android.os.Parcel
 import android.os.Parcelable
-import com.esotericsoftware.kryo.io.ByteBufferInput
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.database.preference.KeyValuePair
 import io.nekohasekai.sagernet.database.preference.PublicDatabase
-import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.ktx.app
 import moe.matsuri.nb4a.utils.Util
 import org.json.JSONArray
@@ -85,17 +83,11 @@ object BackupRepository {
             LegacyBackupCodec.group(requireNotNull(parcel.createByteArray()) { "Missing group payload" })
         } else null
         val groups = decodedGroups?.map { it.value }
-        val pre26 = decodedGroups?.any { it.pre26 } == true
-        val profiles = if (groups != null) decode(content.getJSONArray("profiles")) { parcel ->
-            val bytes = LegacyBackupCodec.profileBytes(requireNotNull(parcel.createByteArray()) { "Missing profile payload" }, pre26)
+        val groupCodecs = decodedGroups?.associateBy { it.value.id }
+        val profiles = if (groupCodecs != null) decode(content.getJSONArray("profiles")) { parcel ->
+            val bytes = requireNotNull(parcel.createByteArray()) { "Missing profile payload" }
             require(bytes.isNotEmpty()) { "Empty profile payload" }
-            val input = ByteBufferInput(bytes)
-            ProxyEntity().apply {
-                deserializeFromBufferStrict(input)
-                require(input.position() == bytes.size) { "Trailing profile payload" }
-                initializeDefaultValues()
-                requireBean()
-            }
+            LegacyProfileBackup.decode(bytes, groupCodecs)
         } else null
         val rules = if (selection.rules && content.has("rules")) decode(content.getJSONArray("rules"), LegacyBackupCodec::rule) else null
         val settings = if (selection.settings && content.has("settings")) decode(content.getJSONArray("settings"), KeyValuePair.CREATOR::createFromParcel) else null
@@ -137,6 +129,81 @@ object BackupRepository {
             }
             else -> error("Unsupported setting value type")
         }
+    }
+
+    /** Append copies only; leave the active service, preferences, caches and undo history alone. */
+    @Synchronized
+    fun append(plan: RestorePlan): List<ProxyGroup> {
+        require(plan.settings == null) { "Append does not import global settings" }
+        val groups = plan.groups.orEmpty()
+        val profiles = plan.profiles.orEmpty()
+        val rules = plan.rules.orEmpty()
+        require(plan.groups != null || plan.rules != null) { "Select groups and profiles or routing rules" }
+        val profileIds = profiles.map(ProxyEntity::id).toSet()
+        fun validateReference(id: Long) {
+            require(id <= 0 || id in profileIds) { "Append requires the referenced profiles in the same import" }
+        }
+        groups.forEach { validateReference(it.frontProxy); validateReference(it.landingProxy) }
+        profiles.forEach { profile ->
+            profile.chainBean?.proxies.orEmpty().forEach {
+                require(it in profileIds) { "Append requires all chain members in the same import" }
+            }
+        }
+        rules.forEach { validateReference(it.outbound) }
+
+        val added = mutableListOf<ProxyGroup>()
+        SagerDatabase.instance.runInTransaction {
+            val groupDao = SagerDatabase.groupDao
+            val proxyDao = SagerDatabase.proxyDao
+            val ruleDao = SagerDatabase.rulesDao
+            fun nextOrder(max: Long, index: Int): Long {
+                val offset = index.toLong() + 1
+                require(max <= Long.MAX_VALUE - offset) { "No space to append backup ordering" }
+                return max + offset
+            }
+            val groupIdMap = mutableMapOf<Long, Long>()
+            val groupMax = if (groups.isEmpty()) 0 else groupDao.allGroups().maxOfOrNull { it.userOrder } ?: 0
+            for ((index, group) in groups.sortedWith(compareBy(ProxyGroup::userOrder, ProxyGroup::id)).withIndex()) {
+                val copy = group.copy(id = 0, userOrder = nextOrder(groupMax, index),
+                    ungrouped = false, frontProxy = -1, landingProxy = -1)
+                copy.id = groupDao.createGroup(copy)
+                groupIdMap[group.id] = copy.id
+                added += copy
+            }
+            val profileIdMap = mutableMapOf<Long, Long>()
+            val copies = profiles.map { profile ->
+                // Clone chain beans so the source plan is reusable after success or rollback.
+                profile.copy(id = 0, groupId = groupIdMap.getValue(profile.groupId), chainBean = profile.chainBean?.clone())
+            }
+            val insertedIds = if (copies.isEmpty()) emptyList() else proxyDao.insertAndGetIds(copies)
+            profiles.zip(insertedIds).forEach { (profile, id) -> profileIdMap[profile.id] = id }
+            fun remap(id: Long): Long = if (id > 0) profileIdMap.getValue(id) else id
+            val chains = copies.zip(insertedIds).mapNotNull { (profile, id) ->
+                val chain = profile.chainBean ?: return@mapNotNull null
+                chain.proxies = chain.proxies.orEmpty().map(::remap).toMutableList()
+                profile.copy(id = id)
+            }
+            if (chains.isNotEmpty()) check(proxyDao.updateProxy(chains) == chains.size)
+            groups.sortedWith(compareBy(ProxyGroup::userOrder, ProxyGroup::id)).zip(added).forEach { (group, copy) ->
+                copy.frontProxy = remap(group.frontProxy)
+                copy.landingProxy = remap(group.landingProxy)
+                groupDao.updateGroup(copy)
+            }
+            if (rules.isNotEmpty()) {
+                val existingRules = ruleDao.allRules()
+                val ruleMax = existingRules.maxOfOrNull { it.userOrder } ?: 0
+                val builtinKeys = existingRules.mapNotNull { it.builtinKey.takeIf(String::isNotEmpty) }.toMutableSet()
+                ruleDao.insert(rules.sortedWith(compareBy(RuleEntity::userOrder, RuleEntity::id)).mapIndexed { index, rule ->
+                    // A catalog key is a singleton identity. Keep duplicates as independent rules.
+                    val key = rule.builtinKey.takeIf { it.isNotEmpty() && builtinKeys.add(it) }.orEmpty()
+                    require(key.isNotEmpty() || !rule.hasCatalogSource || rule.sourceUrl.isNotBlank()) {
+                        "Cannot append a duplicate catalog rule without its source URL"
+                    }
+                    rule.copy(id = 0, userOrder = nextOrder(ruleMax, index), outbound = remap(rule.outbound), builtinKey = key)
+                })
+            }
+        }
+        return added
     }
 
     /**

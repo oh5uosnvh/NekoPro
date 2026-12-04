@@ -153,7 +153,11 @@ class GroupDnsManagerSheetInstrumentedTest {
                         assertEquals(candidateColor, color(card))
                         val rows = picker.findViewById<android.view.ViewGroup>(R.id.large_editor_candidate_list)!!.getChildAt(0) as LinearLayout
                         val firstChoice = (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<CheckBox>().first()
+                        assertEquals(null, firstChoice.background)
                         assertTrue(firstChoice.performClick())
+                        assertTrue(picker.findViewById<View>(R.id.dns_candidate_smart)!!.performClick())
+                        assertTrue(picker.findViewById<View>(R.id.dns_candidate_clear)!!.performClick())
+                        assertTrue(!firstChoice.isChecked)
                         assertTrue(picker.findViewById<View>(android.R.id.button2)!!.performClick())
                     }
                     await(scenario) { !picker.isShowing && color(editorCard()) == original }

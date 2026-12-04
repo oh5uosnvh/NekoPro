@@ -30,7 +30,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
         assertTrue(helper.contains("candidates.chunked(2)"));
         assertTrue(helper.contains("val picker = BottomChoiceSheet("));
-        assertTrue(helper.contains("val picker = candidateSheet(activity, R.string.group_dns_candidates_title"));
+        assertTrue(helper.contains("picker = candidateSheet(activity, R.string.group_dns_candidates_title"));
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_manager_hosts_candidates"));
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
@@ -40,7 +40,8 @@ public class GroupHostsUiWiringTest {
         assertFalse(helper.contains("reloadService()"));
         assertTrue(helper.contains("detectionJob?.cancel()"));
         assertTrue(helper.contains("draftSource: String? = null"));
-        assertTrue(helper.contains("draftSource ?: SubscriptionConfigStore.read(group.id)?.content"));
+        assertTrue(helper.contains("draftSource ?: snapshot?.content"));
+        assertTrue(helper.contains("allowFetch = !automatic"));
         assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
         assertTrue(helper.contains("val dialog = LargeEditorSheet("));
         assertTrue(helper.contains("dialog.setDetails(root)"));
@@ -64,8 +65,8 @@ public class GroupHostsUiWiringTest {
         assertTrue(shell.contains("setHorizontallyScrolling(false)"));
         assertTrue(helper.contains("maxLines = Int.MAX_VALUE"));
         assertTrue(helper.contains("ellipsize = null"));
-        assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    wrapCandidate()"));
-        assertTrue(helper.contains("container.addView(CheckBox(activity).apply {\n                wrapCandidate()"));
+        assertTrue(helper.contains("val box = CheckBox(context).apply {\n                    background = null\n                    wrapCandidate()"));
+        assertTrue(helper.contains("container.addView(CheckBox(activity).apply {\n                background = null\n                wrapCandidate()"));
     }
     @Test public void templatesUseSharedShellAndSeparateImportFromSave() throws Exception {
         String screen = source("src/main/java/io/nekohasekai/sagernet/ui/BuiltInTemplatesFragment.kt");

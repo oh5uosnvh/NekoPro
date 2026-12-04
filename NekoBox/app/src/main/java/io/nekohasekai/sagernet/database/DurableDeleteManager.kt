@@ -89,7 +89,7 @@ object DurableDeleteManager {
                     removeNodesInTransaction(db, store, groupId, ids, null)
                 }
             }
-            batch?.also { GroupManager.postReload(groupId) }
+            batch?.also { GroupManager.postMembershipChange(groupId) }
         }
 
     private fun removeNodesInTransaction(
@@ -161,7 +161,7 @@ object DurableDeleteManager {
                 }
                 SubscriptionUpdater.reconfigureUpdater()
             }
-            DeleteKind.NODES, DeleteKind.CLEAR_GROUP -> GroupManager.postReload(batch.groupId)
+            DeleteKind.NODES, DeleteKind.CLEAR_GROUP -> GroupManager.postMembershipChange(batch.groupId)
             DeleteKind.ROUTES -> ProfileManager.ruleIterator { onRestored() }
         }
         true
@@ -215,6 +215,6 @@ object DurableDeleteManager {
                 removeNodesInTransaction(db, store, groupId, null, preview)
             }
         }
-        batch?.also { GroupManager.postReload(groupId) }
+        batch?.also { GroupManager.postMembershipChange(groupId) }
     }
 }

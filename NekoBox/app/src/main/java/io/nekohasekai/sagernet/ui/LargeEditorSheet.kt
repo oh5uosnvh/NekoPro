@@ -41,7 +41,9 @@ import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.widget.useCardSurface
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import kotlin.math.roundToInt
 
@@ -154,6 +156,12 @@ internal open class RoundedBottomSheet(
         setCancelable(enabled)
     }
 
+    fun showNotice(@StringRes message: Int) = showNotice(context.getText(message))
+
+    fun showNotice(message: CharSequence) {
+        if (isShowing) Snackbar.make(backdrop, message, Snackbar.LENGTH_SHORT).useCardSurface().show()
+    }
+
     private fun showParentScrim(show: Boolean) {
         val parentPanel = parentSheet?.panel ?: return
         val scrim = parentScrim ?: return
@@ -210,6 +218,8 @@ internal class BottomChoiceSheet(
     heightFraction: Float = 0.62f,
     @StringRes confirmLabel: Int = 0,
     parentSheet: RoundedBottomSheet? = null,
+    onClear: (() -> Unit)? = null,
+    onSmart: (() -> Unit)? = null,
     onConfirm: () -> Unit = {},
 ) : RoundedBottomSheet(activity, title, anchor, heightFraction, parentSheet) {
     private val inset = activity.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
@@ -241,6 +251,8 @@ internal class BottomChoiceSheet(
             val vertical = activity.editorDp(4)
             setPaddingRelative(inset, vertical, inset, vertical)
             addView(action(android.R.id.button2, android.R.string.cancel, R.attr.buttonBarNegativeButtonStyle) { dismiss() })
+            onClear?.let { addView(action(R.id.dns_candidate_clear, R.string.clear, R.attr.buttonBarNegativeButtonStyle, it)) }
+            onSmart?.let { addView(action(R.id.dns_candidate_smart, R.string.group_dns_candidates_smart, R.attr.buttonBarNegativeButtonStyle, it)) }
             confirmButton?.let(::addView)
         }, LinearLayout.LayoutParams(-1, -2))
     }

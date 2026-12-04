@@ -107,6 +107,12 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
         private set
     private var decoration: SettingsCardDecoration? = null
     private var observing = false
+    private val summaries = java.util.WeakHashMap<PreferenceViewHolder, SummaryBinding>()
+
+    private class SummaryBinding(val parent: ViewGroup) {
+        val motion = ContentSwap(parent)
+        var preference: Preference? = null
+    }
 
     private fun buildIndex() = SettingsCardIndex(List(source.itemCount) {
         source.getItem(it)!!.also { preference ->
@@ -180,8 +186,19 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
         val preference = getItem(position)!!
         val sourcePosition = index.sourcePositions[position]
         val switch = holder.findViewById(android.R.id.switch_widget) as? ReferenceSwitch
-        if (switch == null) source.onBindViewHolder(holder, sourcePosition)
-        else switch.bind(preference) { source.onBindViewHolder(holder, sourcePosition) }
+        val summary = holder.findViewById(android.R.id.summary) as? TextView
+        val summaryParent = summary?.parent as? ViewGroup
+        val summaryBinding = summaryParent?.let { summaries.getOrPut(holder) { SummaryBinding(it) } }
+        val bind = {
+            if (switch == null) source.onBindViewHolder(holder, sourcePosition)
+            else switch.bind(preference) { source.onBindViewHolder(holder, sourcePosition) }
+        }
+        if (summary != null && summaryBinding != null && summaryBinding.preference === preference &&
+            summary.parent === summaryBinding.parent &&
+            !android.text.TextUtils.equals(summary.text, preference.summary)) {
+            summaryBinding.motion.change(summary, summary, update = bind)
+        } else bind()
+        summaryBinding?.preference = preference
 
         holder.itemView.apply {
             // AndroidX restores its original selector in resetState() on each bind.
@@ -279,7 +296,13 @@ class SettingsCardAdapter(screen: PreferenceScreen) : RecyclerView.Adapter<Prefe
         super.onDetachedFromRecyclerView(recyclerView)
     }
 
-    override fun onViewRecycled(holder: PreferenceViewHolder) = source.onViewRecycled(holder)
+    override fun onViewRecycled(holder: PreferenceViewHolder) {
+        summaries[holder]?.apply {
+            motion.finish()
+            preference = null
+        }
+        source.onViewRecycled(holder)
+    }
     override fun onFailedToRecycleView(holder: PreferenceViewHolder): Boolean = source.onFailedToRecycleView(holder)
     override fun onViewAttachedToWindow(holder: PreferenceViewHolder) = source.onViewAttachedToWindow(holder)
     override fun onViewDetachedFromWindow(holder: PreferenceViewHolder) = source.onViewDetachedFromWindow(holder)

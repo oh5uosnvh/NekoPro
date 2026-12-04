@@ -12,7 +12,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatImageView
@@ -148,8 +147,9 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
             ).apply {
                 draft.text?.let { replaceDraft(it, draft.cursor) }
                 input.doAfterTextChanged { draft.text = it.toString() }
-                trash.setOnClickListener { this@EditorDialog.replaceDraft("") }
+                trash.setOnClickListener { if (!operationInProgress) this@EditorDialog.replaceDraft("") }
                 secondary?.setOnClickListener { gear ->
+                    if (operationInProgress) return@setOnClickListener
                     val actions = PopupMenu(gear.context, gear).menu.apply {
                         add(0, R.string.built_in_templates_reset, 0, R.string.built_in_templates_reset)
                         add(0, R.string.built_in_templates_upload, 1, R.string.built_in_templates_upload)
@@ -180,7 +180,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
             sheet?.endEditing()
             edit(R.string.built_in_templates_read_failed, {
                 app.assets.open("built-in-templates/${kind.fileName}").use(::readTemplateText)
-            }, onSuccess = ::replaceDraft)
+            }, disableActions = false, onSuccess = ::replaceDraft)
         }
 
         private fun chooseDocument() {
@@ -189,7 +189,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 // Config and script MIME types vary across document providers.
                 openDocument.launch(arrayOf("*/*"))
             } catch (_: ActivityNotFoundException) {
-                Toast.makeText(requireContext(), R.string.built_in_templates_upload_failed, Toast.LENGTH_SHORT).show()
+                sheet?.showNotice(R.string.built_in_templates_upload_failed)
             }
         }
 
@@ -214,10 +214,16 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
 
         private var operationInProgress = false
 
-        private fun <T> edit(error: Int, operation: () -> T, onFailure: (() -> Unit)? = null, onSuccess: (T) -> Unit) {
+        private fun <T> edit(
+            error: Int,
+            operation: () -> T,
+            onFailure: (() -> Unit)? = null,
+            disableActions: Boolean = true,
+            onSuccess: (T) -> Unit,
+        ) {
             if (operationInProgress) return
             operationInProgress = true
-            sheet?.renderBusy(true)
+            if (disableActions) sheet?.renderBusy(true) else sheet?.input?.isEnabled = false
             lifecycleScope.launch {
                 try {
                     val result = try {
@@ -227,7 +233,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                     } catch (e: Exception) {
                         context?.let {
                             val message = (e as? BuiltInTemplates.TemplateException)?.localizedMessage(it) ?: it.getText(error)
-                            Toast.makeText(it, message, Toast.LENGTH_SHORT).show()
+                            sheet?.showNotice(message)
                         }
                         onFailure?.invoke()
                         return@launch

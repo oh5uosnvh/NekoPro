@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.view.OneShotPreDrawListener
 import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -17,6 +18,33 @@ class ConfigurationNodeList @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0,
 ) : AccentScrollRecyclerView(context, attrs, defStyleAttr) {
     private val decoratedBounds = Rect()
+    private var modePreDraw: OneShotPreDrawListener? = null
+
+    internal fun revealLayoutChange() {
+        finishLayoutChange()
+        if (!canAnimateContent() || childCount == 0) return
+        // The layout manager and mode-dependent bindings change in the same traversal.
+        // Set the starting alpha before that traversal draws the new cards.
+        modePreDraw = OneShotPreDrawListener.add(this) {
+            modePreDraw = null
+            if (canAnimateContent() && childCount > 0) {
+                alpha = .6f
+                animate().alpha(1f).setDuration(180L).setInterpolator(ContentMotion.easing).start()
+            }
+        }
+    }
+
+    private fun finishLayoutChange() {
+        modePreDraw?.removeListener()
+        modePreDraw = null
+        animate().cancel()
+        alpha = 1f
+    }
+
+    override fun onDetachedFromWindow() {
+        finishLayoutChange()
+        super.onDetachedFromWindow()
+    }
     private var groupCapsuleBottom = 0
     private var firstRowInset: Int? = null
     private var clipTop = 0
@@ -84,9 +112,23 @@ internal class NodeCardAnimator : DefaultItemAnimator() {
 
     init { supportsChangeAnimations = false }
 
+    override fun animateRemove(holder: RecyclerView.ViewHolder): Boolean {
+        if (holder.itemView.context.motionEnabled()) return super.animateRemove(holder)
+        dispatchRemoveFinished(holder)
+        return false
+    }
+
+    override fun animateAdd(holder: RecyclerView.ViewHolder): Boolean {
+        if (holder.itemView.context.motionEnabled()) return super.animateAdd(holder)
+        dispatchAddFinished(holder)
+        return false
+    }
+
     override fun animateMove(holder: RecyclerView.ViewHolder, fromX: Int, fromY: Int,
         toX: Int, toY: Int): Boolean {
-        if (holder !in touchOwned) return super.animateMove(holder, fromX, fromY, toX, toY)
+        if (holder !in touchOwned && holder.itemView.context.motionEnabled()) {
+            return super.animateMove(holder, fromX, fromY, toX, toY)
+        }
         dispatchMoveFinished(holder)
         return false
     }

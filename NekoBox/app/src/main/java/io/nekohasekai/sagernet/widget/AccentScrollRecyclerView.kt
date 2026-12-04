@@ -22,8 +22,8 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private fun dp(value: Int) = value * resources.displayMetrics.density
 
     private val edgeInset = dp(2)
-    private val thumbWidth = dp(4)
-    private val edgeHitWidth = dp(8)
+    private val thumbWidth = dp(8)
+    private val edgeHitWidth = dp(16)
     private val verticalHitSlop = dp(6)
     private val minThumb = dp(32)
     private val maxThumb = dp(52)

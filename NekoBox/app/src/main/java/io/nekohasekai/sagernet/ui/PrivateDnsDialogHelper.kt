@@ -15,7 +15,6 @@ import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatTextView
@@ -35,6 +34,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupHosts
+import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
@@ -49,6 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One editor for a group's DoH and Hosts, with the subscription DNS candidate picker shared. */
 object PrivateDnsDialogHelper {
@@ -64,7 +65,7 @@ object PrivateDnsDialogHelper {
             }
             fun canShow() = fragment.viewLifecycleOwnerLiveData.value === owner && !activity.isFinishing && !activity.isDestroyed
             if (!canShow()) return@launch
-            if (selected != null && GroupDnsTargetPolicy.hasContent(selected.target)) {
+            if (selected != null && (GroupDnsTargetPolicy.hasContent(selected.target) || selected.canFetch)) {
                 presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = onSaved)
                 return@launch
             }
@@ -198,6 +199,7 @@ object PrivateDnsDialogHelper {
         val source: LocalGroupDnsSource?,
         val dnsNodes: List<String>,
         val hostsNodes: List<String>,
+        val canFetch: Boolean,
     )
 
     private fun hasMatchingCachedYaml(group: ProxyGroup): Boolean {
@@ -208,10 +210,15 @@ object PrivateDnsDialogHelper {
     }
 
     private fun loadTarget(group: ProxyGroup, draftSource: String? = null): EditorTarget {
-        val source = LocalGroupDnsSource.parse(draftSource ?: SubscriptionConfigStore.read(group.id)?.content)
+        val snapshot = if (draftSource == null) SubscriptionConfigStore.read(group.id) else null
+        val source = LocalGroupDnsSource.parse(draftSource ?: snapshot?.content)
+        val canFetch = draftSource == null && group.type == GroupType.SUBSCRIPTION &&
+            snapshot?.userAgent != SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT &&
+            group.subscription?.link?.let { it.startsWith("https://", true) ||
+                it.startsWith("http://", true) || it.startsWith("content://") } == true
         val addresses = when {
-            source == null -> emptyList()
-            draftSource != null -> source.inlineNodes
+            draftSource != null -> source?.inlineNodes.orEmpty()
+            source == null && !canFetch -> emptyList()
             else -> GroupDnsManagement.nodeAddresses(group.id)
         }
         val dnsNodes = if (group.type == GroupType.BASIC && !source?.inlineNodes.isNullOrEmpty()) {
@@ -228,7 +235,7 @@ object PrivateDnsDialogHelper {
         val detected = if (group.dohOverride == null && group.manualNodeDns() == null && doh.isBlank()) {
             source?.doh(dnsNodes)?.let(::recommendedDohDraft).orEmpty()
         } else ""
-        return EditorTarget(Target(group, doh, hosts, detected.isNotEmpty(), detected), source, dnsNodes, addresses)
+        return EditorTarget(Target(group, doh, hosts, detected.isNotEmpty(), detected), source, dnsNodes, addresses, canFetch)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
@@ -303,11 +310,14 @@ object PrivateDnsDialogHelper {
         rows: LinearLayout,
         managerSheet: LargeEditorSheet?,
         actionsRow: View?,
+        onClear: () -> Unit,
+        onSmart: () -> Unit,
         onConfirm: () -> Unit,
     ) = BottomChoiceSheet(
         activity, title, rows, anchor = actionsRow ?: activity.dnsSheetAnchor(),
         heightFraction = if (managerSheet != null) 1f else 0.62f,
-        confirmLabel = R.string.group_dns_candidates_use, parentSheet = managerSheet,
+        confirmLabel = R.string.save, parentSheet = managerSheet,
+        onClear = onClear, onSmart = onSmart,
         onConfirm = onConfirm,
     )
 
@@ -359,10 +369,7 @@ object PrivateDnsDialogHelper {
 
         val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
-
-        val picker = candidateSheet(activity, R.string.group_dns_candidates_title, container, managerSheet, actionsRow) {
-            if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
-        }
+        lateinit var picker: BottomChoiceSheet
 
         fun refreshOrderLabels() {
             val orderByEndpoint = selection.chosen.withIndex().associate { it.value to (it.index + 1) }
@@ -378,6 +385,13 @@ object PrivateDnsDialogHelper {
             picker.confirmButton?.isEnabled = selection.canConfirm(allowEmpty = manager)
         }
 
+        picker = candidateSheet(activity, R.string.group_dns_candidates_title, container, managerSheet, actionsRow,
+            onClear = { selection.clear(); refreshOrderLabels() },
+            onSmart = { selection.selectRecommended(); refreshOrderLabels() },
+        ) {
+            if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
+        }
+
         var previousCategory: ClashDnsCandidates.Category? = null
         for (row in profile.rows) {
             if (row.category != previousCategory) {
@@ -388,6 +402,7 @@ object PrivateDnsDialogHelper {
             val endpoint = row.selectable
             if (endpoint != null) {
                 val box = CheckBox(context).apply {
+                    background = null
                     wrapCandidate()
                     setTextColor(context.getColour(R.color.surge_text_primary))
                     setOnClickListener {
@@ -535,7 +550,7 @@ object PrivateDnsDialogHelper {
         var busy = false
         var detectionJob: Job? = null
         var candidatePicker: BottomChoiceSheet? = null
-        val canDetect = editorTarget.source != null
+        val canDetect = editorTarget.source != null || editorTarget.canFetch
         detect.visibility = if (canDetect) View.VISIBLE else View.GONE
         config.setOnClickListener {
             dialog.endEditing()
@@ -647,7 +662,7 @@ object PrivateDnsDialogHelper {
                                 showTab(true)
                                 input.error = activity.getText(R.string.group_dns_manager_invalid_hosts)
                             }
-                            else -> Toast.makeText(activity, failure, Toast.LENGTH_SHORT).show()
+                            else -> dialog.showNotice(failure)
                         }
                     }
                     return@launch
@@ -667,8 +682,8 @@ object PrivateDnsDialogHelper {
                 mapped = applied
                 draft.hosts.markSaved(text.trim())
                 showTab(isHosts = true)
-                Toast.makeText(activity, if (applied) R.string.group_dns_manager_mapping_on
-                    else R.string.group_dns_manager_mapping_off, Toast.LENGTH_SHORT).show()
+                dialog.showNotice(if (applied) R.string.group_dns_manager_mapping_on
+                    else R.string.group_dns_manager_mapping_off)
             })
         }
         save.setOnClickListener {
@@ -686,11 +701,11 @@ object PrivateDnsDialogHelper {
             val forHosts = hostsTab
             if (!automatic) {
                 dialog.endEditing()
-                Toast.makeText(activity, R.string.group_dns_candidates_loading, Toast.LENGTH_SHORT).show()
+                dialog.showNotice(R.string.group_dns_candidates_loading)
             }
             val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val result = withContext(Dispatchers.IO) { loadCandidates(editorTarget, forHosts) }
+                    val result = withContext(Dispatchers.IO) { loadCandidates(editorTarget, forHosts, allowFetch = !automatic) }
                     if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed || hostsTab != forHosts || busy) return@launch
                     if (automatic && !forHosts && result.doh != null && group.manualNodeDns() == null &&
                         draft.doh.autofill(recommendedDohDraft(result.doh))
@@ -700,7 +715,7 @@ object PrivateDnsDialogHelper {
                         return@launch
                     } else if (forHosts && result.hosts.isNotEmpty()) {
                         val current = runCatching { GroupHosts.parseHosts(draft.hosts.text) }.getOrElse {
-                            Toast.makeText(activity, R.string.group_dns_manager_save_failed, Toast.LENGTH_SHORT).show()
+                            dialog.showNotice(R.string.group_dns_manager_save_failed)
                             return@launch
                         }
                         val checked = if (draft.hosts.shouldDefaultPolicies) null else current.keys
@@ -727,13 +742,13 @@ object PrivateDnsDialogHelper {
                             showTab(hostsTab)
                         }
                     } else {
-                        Toast.makeText(activity, R.string.group_dns_manager_empty_candidates, Toast.LENGTH_SHORT).show()
+                        dialog.showNotice(R.string.group_dns_manager_empty_candidates)
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     if (!automatic && dialog.isShowing) {
-                        Toast.makeText(activity, R.string.group_dns_candidates_failed, Toast.LENGTH_SHORT).show()
+                        dialog.showNotice(R.string.group_dns_candidates_failed)
                     }
                 } finally {
                     detectionJob = null
@@ -755,10 +770,28 @@ object PrivateDnsDialogHelper {
 
     private data class Detection(val doh: ClashDnsCandidates.Profile? = null, val hosts: Map<String, List<String>> = emptyMap())
 
-    private fun loadCandidates(target: EditorTarget, forHosts: Boolean): Detection {
-        val source = target.source ?: return Detection()
-        return if (forHosts) Detection(hosts = source.hosts(target.hostsNodes))
-        else Detection(doh = source.doh(target.dnsNodes))
+    private suspend fun loadCandidates(target: EditorTarget, forHosts: Boolean, allowFetch: Boolean): Detection {
+        fun read(source: LocalGroupDnsSource?): Detection {
+            source ?: return Detection()
+            return if (forHosts) Detection(hosts = source.hosts(target.hostsNodes.ifEmpty { source.inlineNodes }))
+            else Detection(doh = source.doh(target.dnsNodes.ifEmpty { source.inlineNodes }))
+        }
+        fun Detection.hasOptions() = hosts.isNotEmpty() || doh?.rows?.any { it.selectable != null } == true
+        val local = read(target.source)
+        if (local.hasOptions() || !allowFetch || !target.canFetch) return local
+        val subscription = target.target.group.subscription ?: return local
+        val link = subscription.link ?: return local
+        return withTimeoutOrNull(15_000L) {
+            var detected: Detection? = null
+            val (text, _) = RawUpdater.fetchSubscriptionConfigText(link, customUserAgent = subscription.customUserAgent,
+                preferDocument = { document ->
+                    val result = read(LocalGroupDnsSource.parse(document))
+                    if (result.hasOptions()) detected = result
+                    result.hasOptions()
+                },
+            )
+            detected ?: read(LocalGroupDnsSource.parse(text)).takeIf { it.hasOptions() } ?: local
+        } ?: local
     }
 
     internal fun showHostsCandidatePicker(
@@ -771,15 +804,21 @@ object PrivateDnsDialogHelper {
     ): BottomChoiceSheet {
         val container = candidateRows(activity)
         val chosen = (previouslySelected?.intersect(candidates.keys) ?: candidates.keys).toMutableSet()
+        val checkBoxes = ArrayList<CheckBox>()
         for ((name, values) in candidates) {
             container.addView(CheckBox(activity).apply {
+                background = null
                 wrapCandidate()
                 text = hostsText(mapOf(name to values))
                 isChecked = name in chosen
                 setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(name) else chosen.remove(name) }
+                checkBoxes.add(this)
             }, LinearLayout.LayoutParams(-1, -2))
         }
-        return candidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container, managerSheet, actionsRow) {
+        return candidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container, managerSheet, actionsRow,
+            onClear = { checkBoxes.forEach { it.isChecked = false } },
+            onSmart = { checkBoxes.forEach { it.isChecked = true } },
+        ) {
             onSelected(chosen.toSet())
         }.apply { show() }
     }

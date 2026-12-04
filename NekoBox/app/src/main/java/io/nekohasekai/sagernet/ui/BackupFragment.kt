@@ -18,6 +18,8 @@ import io.nekohasekai.sagernet.backup.BackupArchive
 import io.nekohasekai.sagernet.backup.BackupRepository
 import io.nekohasekai.sagernet.backup.WebDavClient
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.GroupManager
+import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.databinding.BackupUnifiedBinding
 import io.nekohasekai.sagernet.databinding.LayoutImportBinding
 import io.nekohasekai.sagernet.databinding.LayoutProgressBinding
@@ -104,6 +106,11 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
             if (name.startsWith("pending_backup_") && '/' !in name) pendingExport = File(app.cacheDir, name).takeIf { it.isFile }
         }
         val ui = requireNotNull(binding)
+        if (savedInstanceState == null) {
+            ui.backupConfigurations.isChecked = true
+            ui.backupRules.isChecked = false
+            ui.backupSettings.isChecked = false
+        }
         ui.actionExport.setOnClickListener {
             val selected = selection()
             operation {
@@ -200,17 +207,28 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
         choices.backupConfigurations.isVisible = json.has("profiles")
         choices.backupConfigurations.isChecked = json.has("profiles")
         choices.backupRules.isVisible = json.has("rules")
-        choices.backupRules.isChecked = json.has("rules")
+        choices.backupRules.isChecked = false
         choices.backupSettings.isVisible = json.has("settings")
-        choices.backupSettings.isChecked = json.has("settings")
+        choices.backupSettings.isChecked = false
+        val mode = BackupImportMode(choices)
         MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.backup_import).setView(choices.root)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.backup_import) { _, _ ->
                 val selected = BackupRepository.Selection(choices.backupConfigurations.isChecked,
                     choices.backupRules.isChecked, choices.backupSettings.isChecked)
                 val activity = requireActivity()
+                val appendMode = mode.append
                 operation {
                     val plan = withContext(Dispatchers.IO) { BackupRepository.prepare(json, selected) }
+                    if (appendMode) {
+                        val added = withContext(Dispatchers.IO) { BackupRepository.append(plan) }
+                        added.firstOrNull()?.let { group ->
+                            GroupManager.iterator { groupRestored(group) }
+                        }
+                        if (!plan.rules.isNullOrEmpty()) ProfileManager.ruleIterator { onRestored() }
+                        snackbar(getString(R.string.backup_import_append_success)).show()
+                        return@operation
+                    }
                     SagerNet.stopService()
                     kotlinx.coroutines.withTimeout(15000) {
                         while (DataStore.serviceState != io.nekohasekai.sagernet.bg.BaseService.State.Idle &&
@@ -234,5 +252,30 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
 
     fun finishImport(content: JSONObject, profile: Boolean, rule: Boolean, setting: Boolean) {
         BackupRepository.restore(BackupRepository.prepare(content, BackupRepository.Selection(profile, rule, setting)))
+    }
+}
+
+/** Two square controls act as one mutually exclusive choice. */
+internal class BackupImportMode(private val choices: LayoutImportBinding) {
+    var append = false
+        private set
+    private var overwriteSettings = false
+
+    init {
+        choices.importOverwrite.setOnClickListener { choose(false) }
+        choices.importAppend.setOnClickListener { choose(true) }
+        choose(false)
+    }
+
+    private fun choose(appendMode: Boolean) {
+        if (appendMode != append) {
+            if (appendMode) overwriteSettings = choices.backupSettings.isChecked
+            append = appendMode
+            choices.backupSettings.isChecked = !append && overwriteSettings
+        }
+        choices.importOverwrite.isChecked = !append
+        choices.importAppend.isChecked = append
+        choices.backupSettings.isEnabled = !append
+        choices.importSummary.setText(if (append) R.string.backup_import_append_summary else R.string.backup_import_summary)
     }
 }

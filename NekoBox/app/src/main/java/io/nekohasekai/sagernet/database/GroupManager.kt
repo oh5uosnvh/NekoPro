@@ -13,6 +13,7 @@ object GroupManager {
 
         suspend fun groupRemoved(groupId: Long)
         suspend fun groupUpdated(groupId: Long)
+        suspend fun groupMembershipChanged(groupId: Long) = groupUpdated(groupId)
     }
 
     interface Interface {
@@ -78,6 +79,10 @@ object GroupManager {
 
     suspend fun postReload(groupId: Long) {
         iterator { groupUpdated(groupId) }
+    }
+
+    internal suspend fun postMembershipChange(groupId: Long) {
+        iterator { groupMembershipChanged(groupId) }
     }
 
     suspend fun createGroup(group: ProxyGroup): ProxyGroup {

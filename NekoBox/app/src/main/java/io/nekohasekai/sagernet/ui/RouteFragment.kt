@@ -30,6 +30,7 @@ import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
+import io.nekohasekai.sagernet.widget.ContentSwap
 import kotlinx.coroutines.CancellationException
 
 class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItemClickListener {
@@ -428,18 +429,28 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             val profileName = binding.profileName
             val profileType = binding.profileType
             val routeOutbound = binding.routeOutbound
+            private val outboundMotion by lazy { ContentSwap(routeOutbound.parent as ViewGroup) }
             val editButton = binding.edit
             val shareLayout = binding.share
             val enableSwitch = binding.enable
 
             fun bind(ruleEntity: RuleEntity) {
+                val sameRule = ::rule.isInitialized && rule.id == ruleEntity.id
                 rule = ruleEntity
                 profileName.text = rule.displayName()
                 profileType.text = rule.mkSummary()
-                routeOutbound.text = rule.displayOutbound()
-
-                routeOutbound.setTextColor(ContextCompat.getColor(itemView.context,
-                    RouteOutboundMenu.color(rule.outbound)))
+                val label = rule.displayOutbound()
+                val color = ContextCompat.getColor(itemView.context, RouteOutboundMenu.color(rule.outbound))
+                val bindOutbound = {
+                    routeOutbound.text = label
+                    routeOutbound.setTextColor(color)
+                }
+                if (sameRule && (routeOutbound.text.toString() != label || routeOutbound.currentTextColor != color)) {
+                    outboundMotion.change(routeOutbound, routeOutbound, update = bindOutbound)
+                } else {
+                    if (!sameRule) outboundMotion.finish()
+                    bindOutbound()
+                }
                 routeOutbound.isClickable = true
                 routeOutbound.isFocusable = true
                 routeOutbound.contentDescription = getString(R.string.route_quick_choose, rule.displayOutbound())

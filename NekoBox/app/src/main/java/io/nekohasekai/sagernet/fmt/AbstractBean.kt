@@ -62,13 +62,17 @@ abstract class AbstractBean : Serializable(), Cloneable {
         }
     }
 
-    override fun deserializeFromBuffer(input: ByteBufferInput) {
+    override fun deserializeFromBuffer(input: ByteBufferInput) = readBuffer(input, null)
+
+    internal fun readBuffer(input: ByteBufferInput, checkBackupTrailer: ((Int, String?) -> Unit)?) {
         deserialize(input)
         val extraVersion = input.readInt()
+        if (checkBackupTrailer != null) require(extraVersion in 0..4) { "Unsupported profile data version" }
         name = input.readString()
         customOutboundJson = input.readString()
         customConfigJson = input.readString()
-        if (extraVersion >= 2) input.readString() // pre26 subscription DNS metadata
+        val snapshot = if (extraVersion >= 2) input.readString() else null // pre26 subscription DNS metadata
+        checkBackupTrailer?.invoke(extraVersion, snapshot)
         if (extraVersion >= 3) input.readString()
         mappedOriginalAddress = if (extraVersion >= 3) input.readString()?.takeIf { it.isNotBlank() } else null
         mappedTargetAddress = if (extraVersion >= 3) input.readString()?.takeIf { it.isNotBlank() } else null

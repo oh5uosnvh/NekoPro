@@ -183,18 +183,9 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         addPreferencesFromResource(R.xml.global_preferences)
         configureLatencyPreferences()
 
-        val appTheme = findPreference<ColorPickerPreference>(Key.APP_THEME)!!
-        appTheme.setOnPreferenceChangeListener { _, newTheme ->
-            if (DataStore.serviceState.started) {
-                SagerNet.reloadService()
-            }
-            val theme = Theme.getTheme(newTheme as Int)
-            app.setTheme(theme)
-            requireActivity().apply {
-                setTheme(theme)
-                ActivityCompat.recreate(this)
-            }
-            true
+        findPreference<ColorPickerPreference>(Key.APP_THEME)!!.onThemeSaved = {
+            Theme.apply(app)
+            ActivityCompat.recreate(requireActivity())
         }
 
         val nightTheme = findPreference<SimpleMenuPreference>(Key.NIGHT_THEME)!!

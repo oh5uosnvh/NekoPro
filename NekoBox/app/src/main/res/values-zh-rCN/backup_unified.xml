@@ -14,4 +14,8 @@
     <string name="backup_unified_select">选择备份（最新在前）</string>
     <string name="backup_unified_no_files">未找到 JSON 或 ZIP 备份</string>
     <string name="backup_unified_privacy">备份未加密，可能包含节点密码、私有 DNS 和 WebDAV 凭据。请使用可信服务器和 HTTPS。原始订阅缓存文件不在备份范围内。</string>
+    <string name="backup_import_overwrite">覆盖导入备份</string>
+    <string name="backup_import_append">追加导入备份</string>
+    <string name="backup_import_append_summary">分组、配置和规则将添加到现有条目之后。全局设置保持原样，无法追加。</string>
+    <string name="backup_import_append_success">已追加导入备份</string>
 </resources>

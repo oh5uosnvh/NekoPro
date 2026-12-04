@@ -31,6 +31,7 @@
 
                 <CheckBox
                     android:id="@+id/backup_configurations"
+                android:background="@null"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:checked="true"
@@ -39,17 +40,17 @@
 
                 <CheckBox
                     android:id="@+id/backup_rules"
+                android:background="@null"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:checked="true"
                     android:text="@string/backup_rules"
                     android:textAppearance="?attr/textAppearanceSubtitle2" />
 
                 <CheckBox
                     android:id="@+id/backup_settings"
+                android:background="@null"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:checked="true"
                     android:text="@string/backup_settings"
                     android:textAppearance="?attr/textAppearanceSubtitle2" />
 

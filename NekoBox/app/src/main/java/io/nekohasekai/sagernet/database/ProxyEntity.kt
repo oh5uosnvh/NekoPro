@@ -234,10 +234,13 @@ data class ProxyEntity(
             ipInfoUpdatedAt = input.readLong()
         }
         val payloadSize = input.readVarInt(true)
-        if (payloadSize < 0 || (isStrict && payloadSize == 0)) {
+        if (payloadSize < 0 || (isStrict && (payloadSize == 0 || payloadSize >= input.limit() - input.position()))) {
             throw IllegalArgumentException("Invalid ProxyEntity bean payload size: $payloadSize")
         }
-        putByteArray(input.readBytes(payloadSize), isStrict = isStrict)
+        val payload = input.readBytes(payloadSize)
+        if (isStrict) putByteArrayForBackup(payload) { _, snapshot ->
+            require(snapshot.isNullOrBlank()) { "Unsupported per-profile DNS policy; no data was changed" }
+        } else putByteArray(payload)
 
         dirty = input.readBoolean()
     }
@@ -250,10 +253,21 @@ data class ProxyEntity(
      * @throws IllegalArgumentException When [type] is not recognized by this build.
      */
     @JvmOverloads
-    fun putByteArray(byteArray: ByteArray, isStrict: Boolean = false) {
-        fun <T : AbstractBean> decodeBean(bean: T): T =
-            if (isStrict) KryoConverters.deserializeStrict(bean, byteArray)
-            else KryoConverters.deserialize(bean, byteArray)
+    fun putByteArray(byteArray: ByteArray, isStrict: Boolean = false) = putByteArray(byteArray, isStrict, null)
+
+    internal fun putByteArrayForBackup(byteArray: ByteArray, checkTrailer: (Int, String?) -> Unit) =
+        putByteArray(byteArray, true, checkTrailer)
+
+    private fun putByteArray(byteArray: ByteArray, isStrict: Boolean, checkTrailer: ((Int, String?) -> Unit)?) {
+        fun <T : AbstractBean> decodeBean(bean: T): T {
+            if (checkTrailer == null) return if (isStrict) KryoConverters.deserializeStrict(bean, byteArray)
+                else KryoConverters.deserialize(bean, byteArray)
+            val input = ByteBufferInput(byteArray)
+            bean.readBuffer(input, checkTrailer)
+            require(input.position() == byteArray.size) { "Trailing protocol profile data; no data was changed" }
+            bean.initializeDefaultValues()
+            return bean
+        }
 
         when (type) {
             TYPE_SOCKS -> socksBean = if (byteArray.isEmpty() && !isStrict) null else decodeBean(SOCKSBean())

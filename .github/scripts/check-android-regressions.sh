@@ -8,7 +8,17 @@ if [[ ${ANDROID_SERIAL:-} != emulator-5554 ]] ||
 fi
 
 instrumentation_status=0
-bash .github/scripts/check-editor-perf.sh "$1" || instrumentation_status=$?
+extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.GroupDnsManagerSheetInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.ThemePickerInstrumentedTest
+extra+=,io.nekohasekai.sagernet.widget.NodeFeedbackMotionInstrumentedTest
+bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
+
+# The restore fixtures replace the debug app's database. Run them in a separate
+# instrumentation invocation after other UI tests, before the signed upgrade.
+backup_status=0
+bash NekoBox/gradlew -p NekoBox :app:connectedOssDebugAndroidTest --no-daemon \
+    -Pandroid.testInstrumentationRunnerArguments.class=io.nekohasekai.sagernet.backup.BackupRestoreInstrumentedTest || backup_status=$?
 
 upgrade_status=0
 case "$GITHUB_REF" in
@@ -17,5 +27,5 @@ case "$GITHUB_REF" in
     ;;
 esac
 
-printf 'Android regression exit codes: instrumentation=%s upgrade=%s\n' "$instrumentation_status" "$upgrade_status"
-(( instrumentation_status == 0 && upgrade_status == 0 ))
+printf 'Android regression exit codes: instrumentation=%s backup=%s upgrade=%s\n' "$instrumentation_status" "$backup_status" "$upgrade_status"
+(( instrumentation_status == 0 && backup_status == 0 && upgrade_status == 0 ))

@@ -5,9 +5,12 @@ import com.esotericsoftware.kryo.io.ByteBufferInput
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.*
 
+internal class LegacyBackupException(message: String) : IllegalArgumentException(message)
+
 /** pre26 and baseline reuse group v2 with different layouts: only accept a fully consumed parse. */
 internal object LegacyBackupCodec {
-    data class Group(val value: ProxyGroup, val pre26: Boolean)
+    enum class Format { UPSTREAM, PRE26, CURRENT }
+    data class Group(val value: ProxyGroup, val format: Format, val dnsSnapshot: String? = null)
 
     fun group(bytes: ByteArray): Group {
         require(bytes.isNotEmpty()) { "Empty group payload" }
@@ -15,18 +18,28 @@ internal object LegacyBackupCodec {
             val input = ByteBufferInput(bytes)
             ProxyGroup().apply {
                 deserializeFromBuffer(input)
+                require(type in GroupType.BASIC..GroupType.SUBSCRIPTION) { "Unsupported group type" }
                 require(input.position() == bytes.size) { "Trailing group payload" }
                 initializeDefaultValues()
             }
         }
-        if (current.isSuccess) return Group(current.getOrThrow(), false)
+        if (current.isSuccess) {
+            val version = ByteBufferInput(bytes).readInt()
+            val format = if (version == 0) Format.UPSTREAM else Format.CURRENT
+            return Group(current.getOrThrow(), format)
+        }
         val input = ByteBufferInput(bytes)
         val version = input.readInt()
         require(version in 0..2) { "Unsupported group version" }
+        var snapshot: String? = null
+        fun readSubscription(group: ProxyGroup): SubscriptionBean = subscription(input, group) { snapshot = it }
         val group = ProxyGroup(id = input.readLong(), userOrder = input.readLong(),
             ungrouped = input.readBoolean(), name = input.readString(), type = input.readInt())
         require(group.type in GroupType.BASIC..GroupType.SUBSCRIPTION) { "Unsupported group type" }
-        if (group.type == GroupType.SUBSCRIPTION) group.subscription = subscription(input, group)
+        val groupTailSize = if (version == 0) 4 else 21
+        if (group.type == GroupType.SUBSCRIPTION && bytes.size - input.position() != groupTailSize) {
+            group.subscription = readSubscription(group)
+        }
         group.order = input.readInt()
         if (version >= 1) {
             group.isSelector = input.readBoolean()
@@ -34,14 +47,19 @@ internal object LegacyBackupCodec {
             group.landingProxy = input.readLong()
         }
         if (version >= 2 && group.type != GroupType.SUBSCRIPTION && input.readBoolean()) {
-            group.subscription = subscription(input, group)
+            val metadata = readSubscription(group)
+            if (metadata.link.orEmpty().isNotBlank() || metadata.forceResolve == true || metadata.deduplication == true ||
+                metadata.updateWhenConnectedOnly == true || !metadata.customUserAgent.isNullOrBlank() || metadata.autoUpdate == true ||
+                metadata.autoUpdateDelay != 1440 || metadata.lastUpdated != 0 || !metadata.subscriptionUserinfo.isNullOrBlank() || metadata.type != 0) {
+                throw LegacyBackupException("Unsupported subscription metadata on a pre26 basic group; no data was changed")
+            }
         }
         require(input.position() == bytes.size) { "Invalid legacy group payload" }
         group.initializeDefaultValues()
-        return Group(group, true)
+        return Group(group, if (version == 0) Format.UPSTREAM else Format.PRE26, snapshot)
     }
 
-    private fun subscription(input: ByteBufferInput, group: ProxyGroup): SubscriptionBean {
+    private fun subscription(input: ByteBufferInput, group: ProxyGroup, snapshot: (String?) -> Unit): SubscriptionBean {
         val version = input.readInt()
         require(version in 0..5) { "Unsupported pre26 subscription version" }
         val sub = SubscriptionBean().apply {
@@ -56,45 +74,16 @@ internal object LegacyBackupCodec {
             val regex = input.readString().orEmpty()
             require(mode == 0 && regex.isEmpty()) { "Legacy subscription filters are not supported by this build; deselect profiles" }
         }
-        if (version >= 3) group.outboundDns = input.readString()?.takeIf { it.isNotBlank() }
-        if (version >= 4) {
-            val direct = input.readString().orEmpty()
-            val privateDns = input.readString().orEmpty()
-            val hosts = input.readString().orEmpty()
-            val importedDns = input.readString().orEmpty()
-            // These are different policies, not aliases for current node DNS. Never silently drop
-            // tokens/overrides or import pre26's address-rewrite applyHosts as current DNS applyHosts.
-            require(direct.isEmpty() && privateDns.isEmpty() && importedDns.isEmpty()) {
-                "Legacy private DNS policy requires migration; deselect profiles rather than lose DNS settings"
-            }
-            group.hostsOverride = hosts.takeIf { it.isNotEmpty() }
-        }
-        if (version >= 5) {
-            input.readString() // origin label, not an active policy
-            val rewriteAddress = input.readBoolean()
-            require(group.hostsOverride.isNullOrEmpty()) {
-                "Legacy hosts address-rewrite policy requires migration; deselect profiles"
-            }
-            // rewriteAddress intentionally NOT assigned to current group.applyHosts.
-        }
-        return sub.apply { initializeDefaultValues() }
-    }
-
-    /** Convert numeric IDs only when the backup's group layout positively identifies pre26. */
-    fun profileBytes(bytes: ByteArray, pre26: Boolean): ByteArray {
-        if (!pre26) return bytes
-        val input = ByteBufferInput(bytes)
-        require(input.readInt() == 0) { "Unexpected pre26 profile version" }
-        input.readLong(); input.readLong()
-        val position = input.position()
-        val oldType = input.readInt()
-        require(oldType != 27) { "Legacy Oppa profile is not supported by this build" }
-        val newType = when (oldType) { 23 -> ProxyEntity.TYPE_JUICITY; 24 -> ProxyEntity.TYPE_SNELL; else -> oldType }
-        if (oldType == newType) return bytes
-        val copy = bytes.copyOf()
-        // Kryo ByteBufferInput/Output fixed integers are little-endian.
-        for (offset in 0..3) copy[position + offset] = (newType ushr (offset * 8)).toByte()
-        return copy
+        if (version >= 3) group.outboundDns = input.readString()
+        val direct = if (version >= 4) input.readString().orEmpty() else ""
+        val privateDns = if (version >= 4) input.readString().orEmpty() else ""
+        val hosts = if (version >= 4) input.readString().orEmpty() else ""
+        val importedDns = if (version >= 4) input.readString().orEmpty() else ""
+        if (version >= 5) input.readString() // origin label
+        val rewriteAddress = if (version >= 5) input.readBoolean() else version == 4
+        LegacyDnsBackup.apply(group, direct, privateDns, hosts, importedDns, rewriteAddress)
+        snapshot(importedDns.takeIf(String::isNotBlank))
+        return sub.apply { autoAdoptNodeDns = false; initializeDefaultValues() }
     }
 
     /**
@@ -104,7 +93,8 @@ internal object LegacyBackupCodec {
      */
     fun rule(parcel: Parcel): RuleEntity {
         val start = parcel.dataPosition()
-        for (extraCount in listOf(0, 7, 6)) {
+        var unsupported: LegacyBackupException? = null
+        for (extraCount in listOf(0, 1, 6, 7)) {
             parcel.setDataPosition(start)
             val decoded = runCatching {
                 val rule = RuleEntity(id = parcel.readLong(), name = requireNotNull(parcel.readString()),
@@ -114,27 +104,26 @@ internal object LegacyBackupCodec {
                     port = requireNotNull(parcel.readString()), sourcePort = requireNotNull(parcel.readString()),
                     network = requireNotNull(parcel.readString()), source = requireNotNull(parcel.readString()),
                     protocol = requireNotNull(parcel.readString()))
-                val fields = linkedMapOf<String, Any>()
-                if (extraCount == 7) fields["ruleset"] = requireNotNull(parcel.readString())
-                if (extraCount != 0) {
-                    for (key in listOf("builtinKey", "sourceUrl", "subscriptionState", "lastUpdateError")) fields[key] = requireNotNull(parcel.readString())
-                    fields["cachedRuleCount"] = parcel.readInt()
-                    fields["skippedRuleCount"] = parcel.readInt()
+                val ruleset = if (extraCount == 1 || extraCount == 7) requireNotNull(parcel.readString()) else ""
+                if (extraCount >= 6) {
+                    rule.builtinKey = requireNotNull(parcel.readString())
+                    rule.sourceUrl = requireNotNull(parcel.readString())
+                    rule.subscriptionState = requireNotNull(parcel.readString())
+                    rule.lastUpdateError = requireNotNull(parcel.readString())
+                    rule.cachedRuleCount = parcel.readInt()
+                    rule.skippedRuleCount = parcel.readInt()
                 }
                 rule.outbound = parcel.readLong()
                 val size = parcel.readInt()
                 require(size in 0..100000 && size <= parcel.dataAvail() / 4) { "Invalid package count" }
                 rule.packages = (0 until size).map { requireNotNull(parcel.readString()) }.toSet()
                 require(parcel.dataAvail() == 0) { "Trailing rule payload" }
-                for ((key, value) in fields) {
-                    val setter = rule.javaClass.methods.firstOrNull { it.name == "set" + key.replaceFirstChar(Char::uppercaseChar) }
-                    if (setter != null) setter.invoke(rule, value)
-                    else require(value == "" || value == 0) { "Unsupported legacy rule field $key; deselect rules" }
-                }
+                if (ruleset.isNotBlank()) throw LegacyBackupException("Unsupported legacy remote rule set; no data was changed")
                 rule
             }
             if (decoded.isSuccess) return decoded.getOrThrow()
+            unsupported = (decoded.exceptionOrNull() as? LegacyBackupException) ?: unsupported
         }
-        throw IllegalArgumentException("Unsupported or corrupt rule parcel; no data was changed")
+        throw unsupported ?: IllegalArgumentException("Unsupported or corrupt rule parcel; no data was changed")
     }
 }

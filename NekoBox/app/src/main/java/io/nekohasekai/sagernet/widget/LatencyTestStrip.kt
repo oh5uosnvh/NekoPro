@@ -47,6 +47,10 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var retire: Runnable? = null
     private var travelAnimator: ValueAnimator? = null
     private var contentAnimator: ValueAnimator? = null
+    private var counterAnimator: ValueAnimator? = null
+    private var counterOpacity = 1f
+    private var drawnCounter = counterText
+    private var drawnFailed = failedText
     private var travel = 1f
     private var exiting = false
     private var entering = false
@@ -128,6 +132,8 @@ class LatencyTestStrip @JvmOverloads constructor(
         counterText = "$displayedDone/$displayedTotal"
         failedText = displayedFailed.toString()
         contentDescription = "延迟测试：$counterText，失败 $failedText，可取消"
+        if (starting || !canAnimateContent()) settleCounter()
+        else animateCounter()
         invalidate()
     }
 
@@ -172,8 +178,16 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private fun startSummaryWhenSettled() {
         if (entering || travelAnimator != null || contentAnimator != null || contentProgress >= 1f) return
+        if (!canAnimateContent()) {
+            collapseRunning = false
+            spinner.setActive(false)
+            contentProgress = 1f
+            invalidate()
+            scheduleRetire()
+            return
+        }
         contentAnimator = ValueAnimator.ofFloat(contentProgress, 1f).apply {
-            duration = if (collapseRunning) 380L else 240L
+            duration = if (collapseRunning) ContentMotion.EXIT_MS + ContentMotion.ENTER_MS else ContentMotion.ENTER_MS
             interpolator = LinearInterpolator()
             addUpdateListener {
                 contentProgress = it.animatedValue as Float
@@ -185,12 +199,56 @@ class LatencyTestStrip @JvmOverloads constructor(
             }
             onFinished {
                 contentAnimator = null
-                retire = Runnable(::retract)
-                    .also { postDelayed(it, 2000L) }
+                scheduleRetire()
             }
         }
         contentAnimator?.start()
     }
+
+    private fun scheduleRetire() {
+        retire = Runnable(::retract).also { postDelayed(it, 2000L) }
+    }
+
+    private fun animateCounter() {
+        // A fast batch can publish many results in a single frame. Coalesce during the
+        // exit phase, and keep the latest count live through the entrance phase.
+        if (counterAnimator != null) {
+            if (counterAnimator?.animatedFraction?.let { it >= COLLAPSE_END } == true) {
+                drawnCounter = counterText
+                drawnFailed = failedText
+            }
+            return
+        }
+        counterAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = ContentMotion.EXIT_MS + ContentMotion.ENTER_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val phase = it.animatedFraction
+                if (phase < COLLAPSE_END) {
+                    counterOpacity = 1f - ContentMotion.easing.getInterpolation(phase / COLLAPSE_END)
+                } else {
+                    drawnCounter = counterText
+                    drawnFailed = failedText
+                    counterOpacity = enterOpacity(phase)
+                }
+                invalidate()
+            }
+            onFinished { counterAnimator = null }
+        }
+        counterAnimator?.start()
+    }
+
+    private fun settleCounter() {
+        counterAnimator?.cancel()
+        counterAnimator = null
+        counterOpacity = 1f
+        drawnCounter = counterText
+        drawnFailed = failedText
+    }
+
+    private fun enterOpacity(phase: Float) = ContentMotion.easing.getInterpolation(
+        ((phase - COLLAPSE_END) / (1f - COLLAPSE_END)).coerceIn(0f, 1f),
+    )
 
     private fun showStrip() {
         if (visibility != VISIBLE) {
@@ -215,7 +273,14 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private fun animateTravel(target: Float, millis: Long, end: () -> Unit = {}) {
         travelAnimator?.cancel()
+        travelAnimator = null
         exiting = target == 0f
+        if (!context.motionEnabled()) {
+            travel = target
+            applyTravel()
+            end()
+            return
+        }
         travelAnimator = ValueAnimator.ofFloat(travel, target).apply {
             duration = millis
             interpolator = FastOutSlowInInterpolator()
@@ -262,10 +327,10 @@ class LatencyTestStrip @JvmOverloads constructor(
         val cy = height / 2f
         val collapsed = collapseRunning
         val save = if (collapsed) {
-            val fraction = contentProgress / COLLAPSE_END
+            val opacity = 1f - ContentMotion.easing.getInterpolation(contentProgress / COLLAPSE_END)
             val layer = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(),
-                ((1f - fraction) * 255f).roundToInt())
-            val scale = 1f - .30f * fraction
+                (opacity * 255f).roundToInt())
+            val scale = ContentMotion.scale(opacity)
             canvas.scale(scale, scale, width / 2f, cy)
             layer
         } else canvas.save()
@@ -285,28 +350,29 @@ class LatencyTestStrip @JvmOverloads constructor(
         val available = (cancel - textGap - start).coerceAtLeast(1f)
         val scale = (available / (counterWidth + textGap + failedWidth)).coerceAtMost(1f)
         val save = canvas.save()
-        canvas.scale(scale, 1f, start, cy)
-        paintText(canvas, counterText, start, cy, ink)
-        paintText(canvas, failedText, start + counterWidth + textGap, cy, red)
+        val contentScale = ContentMotion.scale(counterOpacity)
+        canvas.scale(scale * contentScale, contentScale, start, cy)
+        paintText(canvas, drawnCounter, start, cy, ink, counterOpacity)
+        paintText(canvas, drawnFailed, start + counterWidth + textGap, cy, red, counterOpacity)
         canvas.restoreToCount(save)
         paintText(canvas, "取消", cancel, cy, ink)
     }
 
     private fun drawResult(canvas: Canvas, cy: Float) {
-        val phase = ((contentProgress - COLLAPSE_END) / (1f - COLLAPSE_END)).coerceIn(0f, 1f)
-        val remaining = (1f - phase) * (1f - phase)
+        val opacity = enterOpacity(contentProgress)
+        val scale = ContentMotion.scale(opacity)
         val room = (width - 2f * textInset).coerceAtLeast(1f)
-        canvas.translate(-(textInset + room) * remaining, 0f)
-        canvas.scale((room / resultWidth.coerceAtLeast(1f)).coerceAtMost(1f), 1f, textInset.toFloat(), cy)
+        canvas.scale(scale * (room / resultWidth.coerceAtLeast(1f)).coerceAtMost(1f), scale, textInset.toFloat(), cy)
         var x = textInset.toFloat()
         for ((text, color) in resultText) {
-            paintText(canvas, text, x, cy, color)
+            paintText(canvas, text, x, cy, color, opacity)
             x += textPaint.measureText(text) + textGap
         }
     }
 
-    private fun paintText(canvas: Canvas, text: String, x: Float, cy: Float, color: Int) {
+    private fun paintText(canvas: Canvas, text: String, x: Float, cy: Float, color: Int, opacity: Float = 1f) {
         textPaint.color = color
+        if (opacity < 1f) textPaint.alpha = (textPaint.alpha * opacity).roundToInt()
         canvas.drawText(text, x, cy - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
     }
 
@@ -337,6 +403,7 @@ class LatencyTestStrip @JvmOverloads constructor(
     }
 
     private fun stopPendingWork() {
+        settleCounter()
         retire?.let(::removeCallbacks)
         retire = null
         contentAnimator?.cancel()
@@ -370,6 +437,6 @@ class LatencyTestStrip @JvmOverloads constructor(
     }
 
     private companion object {
-        const val COLLAPSE_END = .36f
+        const val COLLAPSE_END = .375f
     }
 }

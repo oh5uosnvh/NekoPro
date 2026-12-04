@@ -30,6 +30,8 @@ import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.utils.ThemeColor
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -63,7 +65,7 @@ class VpnControlBar @JvmOverloads constructor(
     private val latencyIndicator = object : ImageView(context) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            if (spinnerDrawnAt == null) {
+            if (spinnerDrawnAt == null && alpha > 0f) {
                 spinnerDrawnAt = SystemClock.uptimeMillis()
                 scheduleLatencyResult()
             }
@@ -78,6 +80,7 @@ class VpnControlBar @JvmOverloads constructor(
         addView(latency, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
         addView(latencyIndicator, LayoutParams(dp(16), dp(16), Gravity.END or Gravity.CENTER_VERTICAL))
     }
+    private val latencySwap = ContentSwap(latencySlot)
     private val down = RateRow("\u25bc", R.id.vpn_bar_down_arrow)
     private val up = RateRow("\u25b2", R.id.vpn_bar_up_arrow)
     private val toggle = VpnToggle(context)
@@ -93,6 +96,7 @@ class VpnControlBar @JvmOverloads constructor(
             topMargin = dp(4)
         })
     }
+    private val statusSwap = ContentSwap(status.parent as LinearLayout)
     private val rates = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -123,7 +127,6 @@ class VpnControlBar @JvmOverloads constructor(
     private var pendingLatency: LatencyResult? = null
     private val showLatencyResult = Runnable {
         pendingLatency?.let { result ->
-            stopLatencyIndicator()
             updateLatencyText(result.ms, result.failed)
         }
     }
@@ -220,11 +223,14 @@ class VpnControlBar @JvmOverloads constructor(
             next == BaseService.State.Stopping -> R.string.vpn_bar_stopping
             else -> R.string.vpn_bar_idle
         })
-        if (status.text != statusText) {
-            status.text = statusText
-            requestLayout()
+        val statusColor = color(if (failed) R.color.vpn_bar_red else R.color.vpn_bar_text)
+        if (status.text != statusText || status.currentTextColor != statusColor) {
+            statusSwap.change(status, status, animate = status.text.isNotEmpty()) {
+                status.text = statusText
+                status.setTextColor(statusColor)
+                requestLayout()
+            }
         }
-        status.setTextColor(color(if (failed) R.color.vpn_bar_red else R.color.vpn_bar_text))
         statusDot.background = shape(color(when {
             failed -> R.color.vpn_bar_red
             next.connected -> R.color.vpn_bar_green
@@ -235,7 +241,6 @@ class VpnControlBar @JvmOverloads constructor(
         panel.isClickable = canTest && panel.hasOnClickListeners()
         panel.isFocusable = panel.isClickable
         if (!next.connected) {
-            stopLatencyIndicator()
             updateLatencyText(null, failed = false)
             renderSpeed(null, null)
         }
@@ -246,9 +251,13 @@ class VpnControlBar @JvmOverloads constructor(
             // A replacement test supersedes any result still waiting for display.
             latencyHandler.removeCallbacks(showLatencyResult)
             pendingLatency = null
-            latency.visibility = INVISIBLE
-            latencyIndicator.visibility = VISIBLE
-            updateLatencyAnimation()
+            if (latencyIndicator.visibility != VISIBLE) {
+                latencySwap.change(latency, latencyIndicator) {
+                    latency.visibility = INVISIBLE
+                    latencyIndicator.visibility = VISIBLE
+                    updateLatencyAnimation()
+                }
+            }
         } else if (latencyIndicator.visibility == VISIBLE) {
             pendingLatency = LatencyResult(ms, failed)
             scheduleLatencyResult()
@@ -277,7 +286,7 @@ class VpnControlBar @JvmOverloads constructor(
 
     private fun updateLatencyAnimation() {
         if (latencyIndicator.visibility == VISIBLE && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
-            latencySpinner.start()
+            if (context.motionEnabled()) latencySpinner.start()
         } else {
             latencySpinner.stop()
             latencyHandler.removeCallbacks(showLatencyResult)
@@ -289,17 +298,22 @@ class VpnControlBar @JvmOverloads constructor(
         val band = vpnLatencyBand(ms)
         val readout = if (failed) context.getString(R.string.vpn_bar_latency_failed)
         else context.getString(R.string.vpn_bar_latency, if (band == 0) "--" else ms.toString())
-        if (latency.text != readout) {
-            latency.text = readout
-            // The fixed-width TextView can update its text without remeasuring the bar.
-            requestLayout()
-        }
-        latency.setTextColor(color(when {
+        val readoutColor = color(when {
             failed || band == 3 -> R.color.vpn_bar_red
             band == 1 -> R.color.vpn_bar_green
             band == 2 -> R.color.vpn_bar_yellow
             else -> R.color.vpn_bar_muted
-        }))
+        })
+        val checking = latencyIndicator.visibility == VISIBLE
+        if (!checking && latency.text == readout && latency.currentTextColor == readoutColor) return
+        latencySwap.change(if (checking) latencyIndicator else latency, latency, animate = latency.text.isNotEmpty()) {
+            stopLatencyIndicator()
+            if (latency.text != readout) {
+                latency.text = readout
+                requestLayout()
+            }
+            latency.setTextColor(readoutColor)
+        }
     }
 
     fun renderSpeed(tx: Long?, rx: Long?, direct: Boolean = false) {
@@ -350,7 +364,7 @@ class VpnControlBar @JvmOverloads constructor(
 
     private fun renderDotAnimation(starting: Boolean) {
         breathe = starting
-        val animate = starting && isAttachedToWindow && isShown && windowVisibility == VISIBLE
+        val animate = starting && isAttachedToWindow && isShown && windowVisibility == VISIBLE && context.motionEnabled()
         if (animate && dotAnimator != null) return
         dotAnimator?.cancel()
         dotAnimator = null
@@ -403,11 +417,19 @@ class VpnControlBar @JvmOverloads constructor(
     }
 }
 
-private class VpnToggle(context: Context) : View(context) {
+internal class VpnToggle(context: Context, private val preview: Boolean = false) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shape = Path()
-    private val fill = ContextCompat.getColor(context, R.color.vpn_bar_button)
-    private val ink = ContextCompat.getColor(context, R.color.vpn_bar_button_ink)
+    private val customColor = if (preview) null else ThemeColor.customColor(DataStore.appTheme)
+    private var fill = customColor ?: ContextCompat.getColor(context, R.color.vpn_bar_button)
+    private var ink = customColor?.let(ThemeColor::contrastingInk)
+        ?: ContextCompat.getColor(context, R.color.vpn_bar_button_ink)
+
+    fun setPreviewColor(color: Int, glyphColor: Int) {
+        fill = color
+        ink = glyphColor
+        invalidate()
+    }
     private val play = floatArrayOf(8.3f, 5.6f, 18.8f, 12f, 18.8f, 12f, 8.3f, 12f,
         8.3f, 12f, 18.8f, 12f, 18.8f, 12f, 8.3f, 18.4f)
     private val pause = floatArrayOf(5.9f, 6.9f, 18.1f, 6.9f, 18.1f, 9.1f, 5.9f, 9.1f,
@@ -424,9 +446,14 @@ private class VpnToggle(context: Context) : View(context) {
     private var ready = false
 
     init {
-        id = R.id.vpn_bar_toggle
-        isFocusable = true
-        if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
+        if (preview) {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            setRunning(true)
+        } else {
+            id = R.id.vpn_bar_toggle
+            isFocusable = true
+            if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
+        }
         ready = true
     }
 

@@ -41,7 +41,7 @@ class EditorScrollThumbInstrumentedTest {
                 val down = SystemClock.uptimeMillis()
                 val x = host.width - context.editorDp(4)
                 val y = context.editorDp(16)
-                val badgeX = host.width - context.editorDp(13)
+                val badgeX = host.width - context.editorDp(17)
                 fun touch(action: Int, touchX: Float, y: Float): Boolean {
                     val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, touchX, y, 0)
                     return try { thumb.onTouchEvent(event) } finally { event.recycle() }
@@ -49,7 +49,7 @@ class EditorScrollThumbInstrumentedTest {
 
                 thumb.draw(canvas)
                 assertTrue(labels.isEmpty())
-                assertEquals(context.editorDp(12), thumb.contentInset)
+                assertEquals(context.editorDp(2) + context.editorDp(8) + context.editorDp(6), thumb.contentInset)
                 assertEquals(thumb.accent, bitmap.getPixel(x, y))
                 assertEquals(Color.TRANSPARENT, bitmap.getPixel(badgeX, y))
                 assertFalse(touch(MotionEvent.ACTION_DOWN, badgeX.toFloat(), y.toFloat()))
@@ -113,7 +113,7 @@ class EditorScrollThumbInstrumentedTest {
                     val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x.toFloat(), touchY, 0)
                     return try { input.onTouchEvent(event) } finally { event.recycle() }
                 }
-                assertTrue(input.paddingRight <= context.editorDp(15))
+                assertTrue(input.paddingRight <= context.editorDp(18))
                 input.draw(Canvas(idle))
                 assertEquals(input.accent, idle.getPixel(x, y))
                 assertTrue(touch(MotionEvent.ACTION_DOWN, y.toFloat()))

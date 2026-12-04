@@ -46,7 +46,9 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.widget.ConfigurationNodeList
+import io.nekohasekai.sagernet.widget.NodeAddressMotion
 import io.nekohasekai.sagernet.widget.NodeCardAnimator
+import io.nekohasekai.sagernet.widget.canAnimateContent
 import io.nekohasekai.sagernet.widget.NodeCardDragCallback
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
@@ -600,7 +602,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         val currentHidden = DataStore.hideNodeAddress
         if (lastHideNodeAddress != currentHidden && ::adapter.isInitialized) {
             lastHideNodeAddress = currentHidden
-            adapter.groupFragments.values.forEach { it.adapter?.notifyDataSetChanged() }
+            adapter.groupFragments.values.forEach {
+                it.refreshAddresses(animate = false, force = true)
+                it.adapter?.notifyDataSetChanged()
+            }
         }
         updateDisplayMenuItems()
 
@@ -616,7 +621,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun refreshCardDisplay() {
         updateDisplayMenuItems()
         if (::adapter.isInitialized) {
-            adapter.groupFragments.values.forEach { it.adapter?.notifyDataSetChanged() }
+            val current = getCurrentGroupFragment()
+            adapter.groupFragments.values.forEach { it.refreshAddresses(animate = it === current) }
         }
     }
 
@@ -1958,16 +1964,30 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         fun applyLayoutMode() {
-            if (!::configurationListView.isInitialized) return
+            if (!::configurationListView.isInitialized || view == null) return
+            val list = configurationListView as ConfigurationNodeList
+            val dual = DataStore.profileLayoutMode == 1
+            val old = list.layoutManager as? LinearLayoutManager
+            if (old != null && (old is GridLayoutManager) == dual) return
+            val anchor = old?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+            val offset = old?.let { manager ->
+                manager.findViewByPosition(anchor)?.let {
+                    manager.getDecoratedTop(it) - (it.layoutParams as RecyclerView.LayoutParams).topMargin - list.paddingTop
+                }
+            } ?: 0
             cancelCardDrag()
-            val mode = DataStore.profileLayoutMode
-            layoutManager = if (mode == 1) {
-                GridLayoutManager(context, 2)
-            } else {
-                FixedLinearLayoutManager(configurationListView)
+            list.itemAnimator?.endAnimations()
+            if (old != null && (parentFragment as? ConfigurationFragment)?.getCurrentGroupFragment() === this) {
+                list.revealLayoutChange()
             }
-            configurationListView.layoutManager = layoutManager
+            layoutManager = if (dual) GridLayoutManager(context, 2) else FixedLinearLayoutManager(list)
+            list.layoutManager = layoutManager
+            if (anchor != RecyclerView.NO_POSITION) layoutManager.scrollToPositionWithOffset(anchor, offset)
             adapter?.notifyDataSetChanged()
+        }
+
+        fun refreshAddresses(animate: Boolean, force: Boolean = false) {
+            adapter?.refreshAddresses(animate && !DataStore.hideNodeAddress && configurationListView.canAnimateContent(), force)
         }
 
         private var baseCardTopPadding = 0
@@ -2163,6 +2183,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         }
 
+        private object AddressPayload
+
         inner class ConfigurationAdapter(private var coldStart: Boolean) : RecyclerView.Adapter<ConfigurationHolder>(),
             ProfileManager.Listener,
             GroupManager.Listener {
@@ -2256,6 +2278,26 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (position % boundPageSize < 8 && position >= boundPageSize) loadCards(position - 8)
             }
 
+            private var addressSetting = DataStore.alwaysShowAddress && !DataStore.hideNodeAddress
+
+            fun refreshAddresses(animate: Boolean, force: Boolean) {
+                val next = DataStore.alwaysShowAddress && !DataStore.hideNodeAddress
+                if (!force && next == addressSetting) return
+                addressSetting = next
+                // Animate attached rows only. The payload also invalidates cached holders.
+                for (index in 0 until configurationListView.childCount) {
+                    val holder = configurationListView.getChildViewHolder(configurationListView.getChildAt(index))
+                    if (holder is ConfigurationHolder && holder.bindingAdapter === this) holder.bindAddress(animate)
+                }
+                if (!force && itemCount > 0) notifyItemRangeChanged(0, itemCount, AddressPayload)
+            }
+
+            override fun onBindViewHolder(holder: ConfigurationHolder, position: Int, payloads: MutableList<Any>) {
+                if (payloads.isNotEmpty() && payloads.all { it === AddressPayload } && !holder.isWaiting &&
+                    holder.entity.id == getItemId(position)) holder.bindAddress(animate = false, keepMotion = true)
+                else super.onBindViewHolder(holder, position, payloads)
+            }
+
             override fun onViewAttachedToWindow(holder: ConfigurationHolder) {
                 holder.attachLatency()
             }
@@ -2277,11 +2319,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             private var dragId: Long? = null
             private var moveOrder = GroupOrder.ORIGIN
             private var deferredFilter: ProfileSearchQuery? = null
+            private var deferredMembershipChange = false
             private var optimisticOrder: Int? = null
 
             private val searchGeneration = ProfileSearchGeneration()
             private var searchLoading: Job? = null
             private var appliedSearch: ProfileSearchGeneration.Request? = null
+            private var membershipReloadPending = false
             fun hasCurrentSearchResult(): Boolean = appliedSearch?.let { searchGeneration.accepts(it) } == true
             fun cancelSearch() {
                 searchLoading?.cancel()
@@ -2290,15 +2334,23 @@ class ConfigurationFragment @JvmOverloads constructor(
                 searchGeneration.invalidate()
                 appliedSearch = null
             }
-            fun filter(name: String, global: Boolean = false) {
+            fun filter(name: String, global: Boolean = false, membershipChanged: Boolean = false) {
                 val query = pageQuery(name, global)
                 if (beforeMove != null) {
                     deferredFilter = query
+                    deferredMembershipChange = membershipChanged
                     return
                 }
+                val base = configurationIdList.takeIf {
+                    membershipChanged && !coldStart && appliedSearch?.query == query &&
+                        (hasCurrentSearchResult() || membershipReloadPending) &&
+                        configurationListView.canAnimateContent() && configurationListView.itemAnimator is NodeCardAnimator
+                }
+                val oldIds = base?.toList()
                 val request = searchGeneration.begin(query)
                 val staged = coldStart && name.isBlank()
-                appliedSearch = null
+                membershipReloadPending = base != null
+                if (!membershipReloadPending) appliedSearch = null
                 searchLoading?.cancel()
                 val owner = viewLifecycleOwnerLiveData.value ?: return
                 val templateContext = requireContext().applicationContext
@@ -2362,6 +2414,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (customKey == null) labels.map { it.first }
                         else BuiltInTemplates.orderedIds(customLabels)
                     }
+                    val changes = oldIds?.let { NodeMembershipChanges.between(it, ordered) }
                     var start = 0
                     for (stage in GroupCardLoading.plan(ordered.size, staged)) {
                         ensureActive()
@@ -2374,18 +2427,37 @@ class ConfigurationFragment @JvmOverloads constructor(
                             if (!isAdded || view == null || adapter !== this@ConfigurationAdapter ||
                                 !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress
                             ) return@onMainDispatcher false
+                            val membership = changes?.takeIf { start == 0 && base === configurationIdList &&
+                                optimisticOrder == order }
                             if (start == 0) {
                                 optimisticOrder = order
                                 pendingLoads.values.toList().forEach { it.cancel() }
                                 pendingLoads.clear()
-                                configurationList.clear()
+                                if (membership == null) configurationList.clear()
+                                else for (range in membership.removals) {
+                                    for (index in range) configurationList.remove(configurationIdList[index])
+                                }
                                 configurationIdList = additions.toMutableList()
                             } else {
                                 configurationIdList.addAll(additions)
                             }
                             for (row in rows) if (row.id !in configurationList) configurationList[row.id] = row
                             appliedSearch = request
-                            if (start == 0) notifyDataSetChanged()
+                            membershipReloadPending = false
+                            if (membership != null) {
+                                membership.removals.asReversed().forEach { notifyItemRangeRemoved(it.first, it.count()) }
+                                membership.insertions.forEach { notifyItemRangeInserted(it.first, it.count()) }
+                                // A retained waiting card may have had its old page load cancelled above.
+                                // Rebind only those attached survivors; insertions bind on their own.
+                                for (childIndex in 0 until configurationListView.childCount) {
+                                    val holder = configurationListView.getChildViewHolder(configurationListView.getChildAt(childIndex))
+                                        as? ConfigurationHolder ?: continue
+                                    val position = holder.bindingAdapterPosition
+                                    if (holder.isWaiting && configurationIdList.getOrNull(position) == holder.itemId) {
+                                        notifyItemChanged(position)
+                                    }
+                                }
+                            } else if (start == 0) notifyDataSetChanged()
                             else notifyItemRangeInserted(start, additions.size)
                             if (stage.visibleThrough == ordered.size) {
                                 coldStart = false
@@ -2444,7 +2516,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 deferredFilter?.let {
                     deferredFilter = null
-                    filter(it.text, it.isGlobal)
+                    val membership = deferredMembershipChange
+                    deferredMembershipChange = false
+                    filter(it.text, it.isGlobal, membership)
                 }
             }
 
@@ -2553,14 +2627,23 @@ class ConfigurationFragment @JvmOverloads constructor(
                 reloadProfiles()
             }
 
-            fun reloadProfiles() {
+            override suspend fun groupMembershipChanged(groupId: Long) {
+                if (groupId == proxyGroup.id || searchGeneration.currentQuery?.isGlobal == true) {
+                    reloadProfiles(membershipChanged = true)
+                }
+            }
+
+            fun reloadProfiles() = reloadProfiles(membershipChanged = false)
+
+            private fun reloadProfiles(membershipChanged: Boolean) {
                 val host = parentFragment as? ConfigurationFragment
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
                     val active = host?.takeIf {
                         it.coldPageId == proxyGroup.id || it.getCurrentGroupFragment()?.adapter === this
                     }
-                    filter(active?.searchQueryText.orEmpty(), active?.searchScope?.current == SearchScopeController.Scope.GLOBAL)
+                    filter(active?.searchQueryText.orEmpty(), active?.searchScope?.current == SearchScopeController.Scope.GLOBAL,
+                        membershipChanged = membershipChanged)
                 }
             }
 
@@ -2587,7 +2670,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                             host.nodeUndo?.show(batch)
                         }
                     }
-                    host.getCurrentGroupFragment()?.adapter?.reloadProfiles()
                     if (!removed) host.snackbar(R.string.configuration_no_cleanup).show()
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -2611,6 +2693,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 indexLatency(null)
                 isWaiting = true
                 cardLatency.reset()
+                addressMotion.bind(null, animate = false)
                 renderedLatency = null
                 view.visibility = View.INVISIBLE
                 view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -2621,7 +2704,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val profileName: ProfileNameTextView = view.findViewById(R.id.profile_name)
             val profileType: TextView = view.findViewById(R.id.profile_type)
             private val profileAddress: EndpointTextView = view.findViewById(R.id.profile_address)
-            private val addressRow: View = view.findViewById(R.id.address_row)
+            private val addressMotion = NodeAddressMotion(view.findViewById(R.id.address_row), profileAddress)
             private val titleContainer: View = view.findViewById(R.id.title_text_container)
             private val profileStatus: TextView = view.findViewById(R.id.profile_status)
             private val defaultStatusColors = profileStatus.textColors
@@ -2638,10 +2721,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             val removeButton: ImageView = view.findViewById(R.id.remove)
 
             fun bind(proxyEntity: ProxyEntity) {
-                val pf = parentFragment as? ConfigurationFragment ?: return
+                if (parentFragment !is ConfigurationFragment) return
                 val isDualColumn = layoutManager is GridLayoutManager
-
-                if (isWaiting || !::entity.isInitialized || entity.id != proxyEntity.id) {
+                val sameCard = !isWaiting && ::entity.isInitialized && entity.id == proxyEntity.id
+                if (!sameCard) {
                     cardLatency.reset()
                     renderedLatency = null
                 }
@@ -2712,25 +2795,33 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileType.contentDescription = fullProtocol
 
                 bindTraffic(proxyEntity)
-                val showAddress = pf.alwaysShowAddress && !DataStore.hideNodeAddress
-                profileAddress.text = if (showAddress) proxyEntity.displayAddress() else ""
-                addressRow.isVisible = showAddress
+                bindAddress(animate = false, keepMotion = sameCard)
 
                 if (latencyAttached) indexLatency(entity.id)
-                refreshLatency(force = true)
+                refreshLatency(force = true, animate = sameCard && latencyAttached)
                 bindActions(proxyEntity, isDualColumn)
+            }
+
+            fun bindAddress(animate: Boolean, keepMotion: Boolean = false) {
+                if (isWaiting) return
+                val pf = parentFragment as? ConfigurationFragment ?: return
+                val hidden = DataStore.hideNodeAddress
+                val endpoint = if (pf.alwaysShowAddress && !hidden) entity.displayAddress() else null
+                addressMotion.bind(endpoint, animate && !hidden, keepMotion && !hidden)
             }
 
             fun attachLatency() {
                 latencyAttached = true
                 if (!isWaiting && ::entity.isInitialized) indexLatency(entity.id)
-                refreshLatency()
+                refreshLatency(animate = false)
             }
 
             fun detachLatency() {
                 latencyAttached = false
                 indexLatency(null)
                 cardLatency.reset()
+                renderedLatency = null
+                addressMotion.finish()
             }
 
             private fun indexLatency(id: Long?) {
@@ -2744,21 +2835,32 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
             }
 
-            internal fun refreshLatency(force: Boolean = false, result: LatencyMeasurement? = null) {
+            internal fun refreshLatency(force: Boolean = false, result: LatencyMeasurement? = null,
+                                        animate: Boolean = true) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
                 val live = pf.cardLatencyResults
                 if (result == null && live?.isPending(itemId) == true) {
-                    cardLatency.showPending(defaultStatusColors.defaultColor)
+                    cardLatency.showPending(defaultStatusColors.defaultColor, animate && latencyAttached)
                     return
                 }
-                cardLatency.reset()
                 val measurement = result ?: live?.result(itemId) ?: LatencyMeasurement(
                     proxyEntity.id, proxyEntity.status, proxyEntity.ping, proxyEntity.error,
                 )
-                if (!force && renderedLatency == measurement) return
+                val changed = renderedLatency != measurement
+                if (!force && !changed && !cardLatency.isPending) return
+                if (!changed && !cardLatency.isPending) {
+                    // Refresh click handlers for a newly bound entity without replaying the motion.
+                    bindLatencyResult(pf, proxyEntity, measurement)
+                    return
+                }
                 renderedLatency = measurement
+                cardLatency.showResult(animate && latencyAttached) { bindLatencyResult(pf, proxyEntity, measurement) }
+            }
+
+            private fun bindLatencyResult(pf: ConfigurationFragment, proxyEntity: ProxyEntity,
+                                          measurement: LatencyMeasurement) {
                 profileStatus.setOnClickListener(null)
                 profileStatus.isClickable = false
                 if (measurement.status == 1) {

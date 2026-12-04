@@ -24,7 +24,7 @@ internal class EditorScrollThumb(
     private val context = host.context
     val accent = MaterialColors.getColor(host, R.attr.colorPrimary)
     private val edgeInset = context.editorDp(edgeInsetDp)
-    private val thumbWidth = context.editorDp(4).toFloat()
+    private val thumbWidth = context.editorDp(8).toFloat()
     private val slop = context.editorDp(6)
     // Only the thumb and its touch margin need real space. The label floats over the text.
     val contentInset = edgeInset + thumbWidth.roundToInt() + slop
