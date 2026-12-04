@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.group
 
+import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.fmt.shadowsocks.ShadowsocksBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
@@ -49,7 +50,7 @@ class GroupYamlPrivateProtocolsTest {
         assertEquals("packet-up", x365.xhttpMode)
         assertEquals("edge.example.test", x365.host)
         assertEquals("tls.example.test", x365.sni)
-        assertEquals("""{"no_sse_header":true}""", x365.xhttpExtra)
+        assertEquals(JsonParser.parseString("""{"no_sse_header":true}"""), JsonParser.parseString(x365.xhttpExtra))
         assertEquals("example%2Bkeep#viewTurbo", (reparsed[1] as ShadowsocksBean).password)
         val fastup = reparsed[2] as TrojanBean
         assertEquals("example#fastup", fastup.password)
@@ -66,7 +67,7 @@ class GroupYamlPrivateProtocolsTest {
         assertEquals("0203", blackstone.auth)
         assertEquals("decoy", blackstone.uuid)
         assertEquals("12-61", blackstone.paddingLen)
-        assertEquals("""{"connect_timeout":"9s"}""", blackstone.outboundExtraJson)
+        assertEquals(JsonParser.parseString("""{"connect_timeout":"9s"}"""), JsonParser.parseString(blackstone.outboundExtraJson))
         val plain = reparsed[4] as VMessBean
         assertFalse(plain.isX365)
         assertEquals(id, plain.uuid)

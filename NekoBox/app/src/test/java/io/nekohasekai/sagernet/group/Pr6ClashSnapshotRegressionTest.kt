@@ -64,7 +64,8 @@ class Pr6ClashSnapshotRegressionTest {
                 appendLine("  - {name: vmess-$index, type: vmess, server: vmess.example, port: 443, uuid: '$uuid', alterId: 0, cipher: auto, tls: true, network: ws, ws-opts: {path: /fixture}}")
             }
             appendLine("hosts: {ss.example: 192.0.2.8, vmess.example: 192.0.2.9}")
-            appendLine("dns: {enable: true, proxy-server-nameserver: ['$resolver']}")
+            appendLine("dns: {enable: true, proxy-server-nameserver: ['$resolver'], " +
+                "proxy-server-nameserver-policy: {ss.example: '$resolver', vmess.example: '$resolver'}}")
             appendLine("proxy-groups: [{name: fixture, type: select, proxies: [ss-0, vmess-0]}]")
             appendLine("rules:")
             repeat(12000) { appendLine("  - DOMAIN,synthetic-rule-$it.example,fixture") }
