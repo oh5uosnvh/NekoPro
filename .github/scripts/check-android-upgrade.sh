@@ -279,7 +279,11 @@ ui_dump | python3 -c '
 import re, sys, xml.etree.ElementTree as ET
 nodes = list(ET.parse(sys.stdin).iter("node"))
 confirm, = [n for n in nodes if n.get("resource-id") == "android:id/button1"]
-assert confirm.get("text", "").casefold() == "use selection", "Unexpected Hosts confirmation action"
+actions = {"android:id/button2": "cancel", "dns_candidate_clear": "clear", "dns_candidate_smart": "smart", "android:id/button1": "save"}
+visible = [(rid if rid.startswith("android:") else rid.rsplit("/", 1)[-1], n.get("text", "").casefold())
+           for n in nodes if (rid := n.get("resource-id", ""))]
+assert [(key, value) for key, value in visible if key in actions] == list(actions.items()), "Missing or reordered Hosts actions"
+assert confirm.get("enabled") == "true", "Save should be enabled"
 assert any("fixture.example" in n.get("text", "") and n.get("checked") == "true"
            for n in nodes), "Imported Hosts mapping was not preselected"
 assert not any(n.get("class") == "android.widget.EditText" for n in nodes), "Detect should show a choice dialog"

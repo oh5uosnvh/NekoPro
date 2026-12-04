@@ -245,16 +245,22 @@ internal class BottomChoiceSheet(
             isVerticalScrollBarEnabled = true
             addView(rows, FrameLayout.LayoutParams(-1, -2))
         }, LinearLayout.LayoutParams(-1, 0, 1f))
-        panel.addView(ButtonBarLayout(activity, null).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            val vertical = activity.editorDp(4)
-            setPaddingRelative(inset, vertical, inset, vertical)
-            addView(action(android.R.id.button2, android.R.string.cancel, R.attr.buttonBarNegativeButtonStyle) { dismiss() })
-            onClear?.let { addView(action(R.id.dns_candidate_clear, R.string.clear, R.attr.buttonBarNegativeButtonStyle, it)) }
-            onSmart?.let { addView(action(R.id.dns_candidate_smart, R.string.group_dns_candidates_smart, R.attr.buttonBarNegativeButtonStyle, it)) }
-            confirmButton?.let(::addView)
-        }, LinearLayout.LayoutParams(-1, -2))
+        val actions = buildList {
+            add(action(android.R.id.button2, android.R.string.cancel, R.attr.buttonBarNegativeButtonStyle) { dismiss() })
+            onClear?.let { add(action(R.id.dns_candidate_clear, R.string.clear, R.attr.buttonBarNegativeButtonStyle, it)) }
+            onSmart?.let { add(action(R.id.dns_candidate_smart, R.string.group_dns_candidates_smart, R.attr.buttonBarNegativeButtonStyle, it)) }
+            confirmButton?.let(::add)
+        }
+        val actionBar = if (actions.size > 2) CandidateActionBar(activity, actions) else {
+            ButtonBarLayout(activity, null).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                actions.forEach { addView(it) }
+            }
+        }
+        val vertical = activity.editorDp(4)
+        actionBar.setPaddingRelative(inset, vertical, inset, vertical)
+        panel.addView(actionBar, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun action(id: Int, @StringRes label: Int, style: Int, click: () -> Unit) =
@@ -266,6 +272,49 @@ internal class BottomChoiceSheet(
             layoutParams = LinearLayout.LayoutParams(-2, -2)
             setOnClickListener { if (isEnabled) click() }
         }
+}
+
+/** Keep all candidate actions reachable at 320dp and with larger system text. */
+private class CandidateActionBar(context: Context, private val actions: List<MaterialButton>) : LinearLayout(context) {
+    private fun actionRow() = LinearLayout(context).apply {
+        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    private val first = actionRow()
+    private val second = actionRow()
+    private var stacked = false
+
+    init {
+        orientation = VERTICAL
+        addView(first, LayoutParams(-1, -2))
+        addView(second, LayoutParams(-1, -2))
+        second.visibility = GONE
+        actions.forEach { button ->
+            button.minWidth = context.editorDp(48)
+            button.minimumWidth = context.editorDp(48)
+            val padding = context.editorDp(6)
+            button.setPaddingRelative(padding, button.paddingTop, padding, button.paddingBottom)
+            first.addView(button)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        val desired = actions.sumOf { button -> button.measure(free, free); button.measuredWidth }
+        val wrap = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+            desired > MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        if (wrap != stacked) {
+            stacked = wrap
+            val from = if (wrap) first else second
+            val to = if (wrap) second else first
+            actions.drop((actions.size + 1) / 2).forEach { button ->
+                from.removeView(button)
+                to.addView(button)
+            }
+            second.visibility = if (wrap) VISIBLE else GONE
+            actions.forEach { it.layoutParams = if (wrap) LayoutParams(0, -2, 1f) else LayoutParams(-2, -2) }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
 }
 
 internal class LargeEditorSheet(

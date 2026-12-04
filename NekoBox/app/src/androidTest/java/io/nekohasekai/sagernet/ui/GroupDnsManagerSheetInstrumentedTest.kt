@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.widget.NestedScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.nekohasekai.sagernet.R
@@ -93,6 +94,22 @@ class GroupDnsManagerSheetInstrumentedTest {
             lateinit var preview: TextView
             lateinit var picker: BottomChoiceSheet
             var confirmed = 0
+            val endpoint = "https://fixture.example/dns-query"
+            val profile = ClashDnsCandidates.parse("""
+                proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]
+                dns:
+                  enable: true
+                  nameserver: [system]
+                  nameserver-policy: {entry.example: '$endpoint'}
+            """.trimIndent())
+            assertTrue("Fixture must parse as a DNS profile", profile.hasDns)
+            assertEquals(
+                listOf(ClashDnsCandidates.Status.LOCAL, ClashDnsCandidates.Status.SELECTABLE),
+                profile.rows.map { it.status },
+            )
+            assertEquals(listOf(endpoint), profile.rows.mapNotNull { it.selectable })
+            assertEquals(listOf(endpoint), profile.recommended)
+
             scenario.onActivity { host ->
                 editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true)
                 actions = LinearLayout(host).apply {
@@ -136,8 +153,8 @@ class GroupDnsManagerSheetInstrumentedTest {
                             ) { confirmed++ }
                         } else {
                             PrivateDnsDialogHelper.showCandidatePickerDialog(
-                                host, ClashDnsCandidates.parse("dns:\n  nameserver: [https://fixture.example/dns-query]"),
-                                "", manager = true, suggestDefaults = true, managerSheet = editor, actionsRow = actions,
+                                host, profile, "", manager = true, suggestDefaults = true,
+                                managerSheet = editor, actionsRow = actions,
                             ) { confirmed++ }
                         }
                     }
@@ -151,13 +168,36 @@ class GroupDnsManagerSheetInstrumentedTest {
                         assertTrue(bottom(card) >= bottom(editor.input))
                         assertNotEquals(original, color(editorCard()))
                         assertEquals(candidateColor, color(card))
-                        val rows = picker.findViewById<android.view.ViewGroup>(R.id.large_editor_candidate_list)!!.getChildAt(0) as LinearLayout
-                        val firstChoice = (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<CheckBox>().first()
-                        assertEquals(null, firstChoice.background)
-                        assertTrue(firstChoice.performClick())
+                        val list = requireNotNull(picker.findViewById<NestedScrollView>(R.id.large_editor_candidate_list))
+                        val rows = list.getChildAt(0) as LinearLayout
+                        val rowViews = (0 until rows.childCount).map(rows::getChildAt)
+                        val choices = rowViews.filterIsInstance<CheckBox>()
+                        assertEquals("${if (forHosts) "Hosts" else "DoH"} selectable rows", 1, choices.size)
+                        val choice = choices.single()
+                        val unselectedLabel = if (forHosts) "fixture.example: 192.0.2.1" else endpoint
+                        val selectedLabel = if (forHosts) unselectedLabel
+                            else host.getString(R.string.group_dns_candidates_order, 1, endpoint)
+                        if (!forHosts) {
+                            val unavailable = host.getString(
+                                R.string.group_dns_candidates_unavailable, "system",
+                                host.getText(R.string.group_dns_candidates_local),
+                            )
+                            assertTrue("Local resolver must be informational, not selectable", rowViews.any {
+                                it is TextView && it !is CheckBox && it.text.toString() == unavailable && !it.isClickable
+                            })
+                        }
+                        assertNull(choice.background)
+                        assertTrue("Candidate starts selected", choice.isChecked)
+                        assertEquals(selectedLabel, choice.text.toString())
+                        assertTrue(choice.performClick())
+                        assertFalse(choice.isChecked)
+                        assertEquals(unselectedLabel, choice.text.toString())
                         assertTrue(picker.findViewById<View>(R.id.dns_candidate_smart)!!.performClick())
+                        assertTrue("Smart must reselect the candidate", choice.isChecked)
+                        assertEquals(selectedLabel, choice.text.toString())
                         assertTrue(picker.findViewById<View>(R.id.dns_candidate_clear)!!.performClick())
-                        assertTrue(!firstChoice.isChecked)
+                        assertFalse(choice.isChecked)
+                        assertEquals(unselectedLabel, choice.text.toString())
                         assertTrue(picker.findViewById<View>(android.R.id.button2)!!.performClick())
                     }
                     await(scenario) { !picker.isShowing && color(editorCard()) == original }

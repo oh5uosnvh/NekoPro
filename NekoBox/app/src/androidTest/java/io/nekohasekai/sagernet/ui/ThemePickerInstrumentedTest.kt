@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ScrollView
 import androidx.appcompat.app.AlertDialog
@@ -44,7 +45,7 @@ class ThemePickerInstrumentedTest {
                     val palette = dialogOf(preference)
                     val scroll = palette.findViewById<ScrollView>(R.id.theme_palette_scroll)!!
                     val child = scroll.getChildAt(0)
-                    assertTrue(child.layoutParams.height == android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                    assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, child.layoutParams.height)
                     palette.findViewById<View>(R.id.theme_color_add)!!.performClick()
                     val dialog = dialogOf(preference)
                     val spectrum = dialog.findViewById<View>(R.id.theme_color_spectrum)!!
@@ -56,10 +57,9 @@ class ThemePickerInstrumentedTest {
                     assertEquals("#FFFFFF", hex.text.toString())
                     assertEquals(Theme.PINK_SSR, DataStore.appTheme)
                     val preview = dialog.findViewById<View>(R.id.theme_color_preview)!!
-                    val size = (64 * activity.resources.displayMetrics.density).toInt()
-                    preview.layout(0, 0, size, size)
-                    assertEquals(Color.WHITE, pixel(preview, .25f, .5f))
-                    assertEquals(Color.BLACK, pixel(preview, .5f, .4f))
+                    // Detach after the spectrum updates this exact view, stopping its blink animation.
+                    (preview.parent as ViewGroup).removeView(preview)
+                    assertToggleColors(preview, 64, Color.WHITE, Color.BLACK, "spectrum preview")
                     dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
                     assertEquals(Theme.PINK_SSR, DataStore.appTheme)
                     preference.performClick()
@@ -78,14 +78,13 @@ class ThemePickerInstrumentedTest {
                         }
                         val themed = ContextThemeWrapper(activity.createConfigurationContext(config), R.style.Theme_SagerNet)
                         Theme.apply(themed)
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            assertEquals(0xff121234.toInt(), MaterialColors.getColor(themed, R.attr.colorPrimary, 0))
+                        val state = if (mode == Configuration.UI_MODE_NIGHT_YES) "night" else "day"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            assertEquals("$state colorPrimary", 0xff121234.toInt(),
+                                MaterialColors.getColor(themed, R.attr.colorPrimary, 0))
                         }
                         val toggle = VpnControlBar(themed).findViewById<View>(R.id.vpn_bar_toggle)!!
-                        val size = (60 * activity.resources.displayMetrics.density).toInt()
-                        toggle.layout(0, 0, size, size)
-                        assertEquals(0xff121234.toInt(), pixel(toggle, .25f, .5f))
-                        assertEquals(Color.WHITE, pixel(toggle, .5f, .5f))
+                        assertToggleColors(toggle, 60, 0xff121234.toInt(), Color.WHITE, "$state VPN toggle")
                     }
                 }
             }
@@ -106,11 +105,23 @@ class ThemePickerInstrumentedTest {
         }
     }
 
-    private fun pixel(view: View, x: Float, y: Float): Int {
-        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    private fun assertToggleColors(view: View, sizeDp: Int, fill: Int, ink: Int, label: String) {
+        val size = (sizeDp * view.resources.displayMetrics.density).toInt()
+        val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+        view.measure(spec, spec)
+        view.layout(0, 0, size, size)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         try {
             view.draw(Canvas(bitmap))
-            return bitmap.getPixel((view.width * x).toInt(), (view.height * y).toInt())
+            assertEquals("$label fill", fill, bitmap.getPixel(size / 4, size / 2))
+
+            // The running glyph rotates its pause bars away from the centerline. Search the
+            // interior (away from the rim) rather than a single possibly empty/antialiased pixel.
+            val start = size / 4
+            val span = size - 2 * start
+            val pixels = IntArray(span * span)
+            bitmap.getPixels(pixels, 0, span, start, start, span, span)
+            assertTrue("$label glyph has no pixels in the expected ink color", ink in pixels)
         } finally {
             bitmap.recycle()
         }

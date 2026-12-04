@@ -14,6 +14,14 @@ extra+=,io.nekohasekai.sagernet.ui.ThemePickerInstrumentedTest
 extra+=,io.nekohasekai.sagernet.widget.NodeFeedbackMotionInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
 
+# The next Gradle invocation replaces connected test reports, including on failure.
+results=NekoBox/app/build/outputs/androidTest-results/connected
+if [[ -d "$results" ]]; then
+  evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
+  mkdir -p "$evidence"
+  cp -a "$results" "$evidence/ui-connected"
+fi
+
 # The restore fixtures replace the debug app's database. Run them in a separate
 # instrumentation invocation after other UI tests, before the signed upgrade.
 backup_status=0
