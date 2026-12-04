@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -15,6 +16,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -49,10 +51,12 @@ internal open class RoundedBottomSheet(
     @StringRes title: Int,
     private val anchor: View? = null,
     private val heightFraction: Float = 1f,
+    private val parentSheet: RoundedBottomSheet? = null,
 ) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
     private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
     private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
     private val screenPosition = IntArray(2)
+    private val anchorRect = Rect()
     private var sheetInsets = WindowInsetsCompat.CONSUMED
     private var allowDismiss = true
     protected val panel = LinearLayout(activity).apply {
@@ -67,7 +71,37 @@ internal open class RoundedBottomSheet(
         isClickable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
+    private val parentScrim = parentSheet?.let { parent ->
+        val percent = parent.context.resources.getInteger(R.integer.dialog_backdrop_dim_percent)
+        ColorDrawable(Color.BLACK).apply { alpha = (255 * percent / 100f).roundToInt() }
+    }
+    private val resizeScrim = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        parentScrim?.setBounds(0, 0, view.width, view.height)
+    }
+    private var parentScrimShown = false
     private val backdrop: FrameLayout = object : FrameLayout(activity) {
+        private val anchorLayout = ViewTreeObserver.OnGlobalLayoutListener { requestLayout() }
+        private var parentTree: ViewTreeObserver? = null
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            // Ancestor layout (e.g. hiding the editor's IME) can move the row without resizing it.
+            parentTree = parentSheet?.panel?.viewTreeObserver?.also { it.addOnGlobalLayoutListener(anchorLayout) }
+            showParentScrim(windowVisibility == View.VISIBLE)
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            showParentScrim(visibility == View.VISIBLE && isAttachedToWindow)
+        }
+
+        override fun onDetachedFromWindow() {
+            parentTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(anchorLayout)
+            parentTree = null
+            showParentScrim(false)
+            super.onDetachedFromWindow()
+        }
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             // Measure and place the card with the same margins. Changing parent padding
             // from a layout listener can clip children still positioned by the old pass.
@@ -120,18 +154,39 @@ internal open class RoundedBottomSheet(
         setCancelable(enabled)
     }
 
+    private fun showParentScrim(show: Boolean) {
+        val parentPanel = parentSheet?.panel ?: return
+        val scrim = parentScrim ?: return
+        if (parentScrimShown == show) return
+        parentScrimShown = show
+        if (show) {
+            scrim.setBounds(0, 0, parentPanel.width, parentPanel.height)
+            parentPanel.overlay.add(scrim)
+            parentPanel.addOnLayoutChangeListener(resizeScrim)
+        } else {
+            parentPanel.removeOnLayoutChangeListener(resizeScrim)
+            parentPanel.overlay.remove(scrim)
+        }
+    }
+
     private fun updatePanelMargins(container: View, height: Int) {
         val bars = sheetInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val ime = sheetInsets.getInsets(WindowInsetsCompat.Type.ime())
-        val titleBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
+        val anchorBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
+            // A manager row can be partly clipped by its details scroller on short screens.
+            val bottom = when {
+                parentSheet == null -> it.height
+                it.getLocalVisibleRect(anchorRect) -> anchorRect.bottom
+                else -> return@let null
+            }
             container.getLocationOnScreen(screenPosition)
             val windowTop = screenPosition[1]
             it.getLocationOnScreen(screenPosition)
-            screenPosition[1] + it.height - windowTop
+            screenPosition[1] + bottom - windowTop
         } ?: (bars.top + context.editorDp(56))
         val bottom = maxOf(ime.bottom, bars.bottom) + bottomMargin
         val safeTop = bars.top + bottomMargin
-        var top = maxOf(titleBottom + bottomMargin, safeTop)
+        var top = maxOf(anchorBottom + bottomMargin, safeTop)
         if (height > 0) {
             val available = (height - bottom - safeTop).coerceAtLeast(0)
             val minimum = minOf(context.editorDp(168), available)
@@ -154,8 +209,9 @@ internal class BottomChoiceSheet(
     anchor: View? = null,
     heightFraction: Float = 0.62f,
     @StringRes confirmLabel: Int = 0,
+    parentSheet: RoundedBottomSheet? = null,
     onConfirm: () -> Unit = {},
-) : RoundedBottomSheet(activity, title, anchor, heightFraction) {
+) : RoundedBottomSheet(activity, title, anchor, heightFraction, parentSheet) {
     private val inset = activity.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
     val confirmButton = confirmLabel.takeIf { it != 0 }?.let {
         action(android.R.id.button1, it, R.attr.buttonBarPositiveButtonStyle) {
@@ -206,6 +262,7 @@ internal class LargeEditorSheet(
     anchor: View?,
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
+    centerTitle: Boolean = false,
 ) : RoundedBottomSheet(activity, title, anchor) {
     private val ink = activity.editorColor(R.color.surge_text_primary)
     private val inset = activity.editorDp(16)
@@ -250,23 +307,47 @@ internal class LargeEditorSheet(
             topMargin = activity.editorDp(6)
             bottomMargin = activity.editorDp(2)
         })
-        panel.addView(FrameLayout(activity).apply {
+        val titleView = activity.editorTitle(title)
+        val gap = activity.editorDp(2)
+        val startReserve = 2 * buttonSize + gap
+        val endReserve = (if (secondary == null) buttonSize else 2 * buttonSize) + gap
+        val titleParams = FrameLayout.LayoutParams(-1, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            if (!centerTitle) {
+                marginStart = startReserve
+                marginEnd = endReserve
+            }
+        }
+        val startParams = FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL)
+        val endParams = FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL)
+        panel.addView(object : FrameLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                if (centerTitle) {
+                    val reserve = maxOf(startReserve, endReserve)
+                    val width = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+                    val stacked = width - 2 * reserve < activity.editorDp(96)
+                    // Reserve the wider side on both ends. On narrow cards the title gets its own row.
+                    val titleInset = if (stacked) activity.editorDp(8) else reserve
+                    val vertical = if (stacked) Gravity.TOP else Gravity.CENTER_VERTICAL
+                    titleParams.setMargins(titleInset, if (stacked) buttonSize else 0, titleInset, 0)
+                    titleParams.gravity = Gravity.START or vertical
+                    startParams.gravity = Gravity.START or vertical
+                    endParams.gravity = Gravity.END or vertical
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
             val sidePadding = activity.editorDp(4)
             minimumHeight = buttonSize
             setPaddingRelative(sidePadding, 0, sidePadding, 0)
-            addView(activity.editorTitle(title), FrameLayout.LayoutParams(-1, -2, Gravity.START or Gravity.CENTER_VERTICAL).apply {
-                val gap = activity.editorDp(2)
-                marginStart = 2 * buttonSize + gap
-                marginEnd = (if (secondary == null) buttonSize else 2 * buttonSize) + gap
-            })
+            addView(titleView, titleParams)
             addView(LinearLayout(activity).apply {
                 addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
                 addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
+            }, startParams)
             addView(LinearLayout(activity).apply {
                 secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
                 addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+            }, endParams)
         }, LinearLayout.LayoutParams(-1, -2))
         panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             val textInset = activity.editorDp(8)

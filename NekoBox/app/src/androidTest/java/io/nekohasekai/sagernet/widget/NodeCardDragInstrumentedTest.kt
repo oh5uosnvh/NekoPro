@@ -1,12 +1,14 @@
 package io.nekohasekai.sagernet.widget
 
 import android.graphics.PointF
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.view.doOnPreDraw
 import androidx.recyclerview.widget.GridLayoutManager
@@ -15,6 +17,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
+import io.nekohasekai.sagernet.ui.DragScrollPolicy
 import io.nekohasekai.sagernet.ui.NodeCardOrder
 import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.assertEquals
@@ -144,6 +148,177 @@ class NodeCardDragInstrumentedTest {
         }
     }
 
+    @Test fun singleColumnKeepsLiftedCardAcrossBothEdgesAndCommitsOnRelease() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            val cards = Cards(count = 60, unevenHeights = true)
+            val finishes = mutableListOf<Boolean>()
+            val commits = mutableListOf<List<Long>>()
+            lateinit var list: ConfigurationNodeList
+            lateinit var layout: LinearLayoutManager
+            lateinit var lifted: CountDownLatch
+            var starts = 0
+            var scrollY = 0
+            scenario.onActivity { host ->
+                list = ConfigurationNodeList(host).apply {
+                    clipToPadding = false
+                    setPadding(8, 24, 8, 32)
+                    layout = FixedLinearLayoutManager(this)
+                    layoutManager = layout
+                    adapter = cards
+                    val motion = NodeCardAnimator()
+                    itemAnimator = motion
+                    val drag = NodeCardDragCallback(motion, canStart = { true }, start = {
+                        starts++
+                        lifted.countDown()
+                    }, move = cards::move, finish = { cancelled ->
+                        finishes += cancelled
+                        if (!cancelled) commits += cards.ids.toList()
+                    }, scroll = { _, edge -> DragScrollPolicy.pixels(12, edge, 1f) })
+                    onDragCancelled = drag::cancelGesture
+                    ItemTouchHelper(drag).attachToRecyclerView(this)
+                    addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) { scrollY += dy }
+                    })
+                }
+                host.setContentView(FrameLayout(host).apply {
+                    addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 536))
+                })
+            }
+
+            for ((gesture, direction) in listOf(1, -1).withIndex()) {
+                val stage = if (direction > 0) "first drag down" else "second drag up"
+                val source = if (direction > 0) 0 else cards.itemCount - 1
+                val positioned = CountDownLatch(1)
+                scenario.onActivity {
+                    layout.scrollToPositionWithOffset(source, 0)
+                    list.doOnPreDraw { positioned.countDown() }
+                }
+                assertTrue("$stage: start viewport", positioned.await(5, TimeUnit.SECONDS))
+
+                val pressed = CountDownLatch(1)
+                val from = PointF()
+                val interior = PointF()
+                val edge = PointF()
+                var down = 0L
+                var sourceId = 0L
+                var boundary = 0
+                var anchorEdge = 0
+                var destinationEdge = 0
+                lateinit var sourceHolder: RecyclerView.ViewHolder
+                lateinit var before: List<Long>
+                scenario.onActivity {
+                    before = cards.ids.toList()
+                    sourceId = before[source]
+                    sourceHolder = checkNotNull(list.findViewHolderForAdapterPosition(source))
+                    val card = sourceHolder.itemView
+                    from.set(card.left + card.width / 2f, card.top + card.height / 2f)
+                    val neighbour = checkNotNull(layout.findViewByPosition(source + direction))
+                    interior.set(from.x, neighbour.top + neighbour.height / 2f)
+                    val bounds = Rect()
+                    layout.getDecoratedBoundsWithMargins(card, bounds)
+                    anchorEdge = if (direction > 0) bounds.top else bounds.bottom
+                    layout.getDecoratedBoundsWithMargins(neighbour, bounds)
+                    destinationEdge = if (direction > 0) bounds.bottom else bounds.top
+                    edge.set(from.x, if (direction > 0) (list.height - list.paddingBottom - 8).toFloat()
+                        else (list.paddingTop + 8).toFloat())
+                    boundary = if (direction > 0) layout.findLastVisibleItemPosition()
+                        else layout.findFirstVisibleItemPosition()
+                    scrollY = 0
+                    lifted = pressed
+                    down = SystemClock.uptimeMillis()
+                    assertTrue("$stage: DOWN", send(list, down, MotionEvent.ACTION_DOWN, from))
+                    assertEquals(gesture, starts)
+                }
+                assertTrue("$stage: long press", pressed.await(ViewConfiguration.getLongPressTimeout() + 3_000L,
+                    TimeUnit.MILLISECONDS))
+
+                val moved = CountDownLatch(1)
+                scenario.onActivity {
+                    send(list, down, MotionEvent.ACTION_MOVE, from)
+                    assertTrue("$stage: interior MOVE", send(list, down, MotionEvent.ACTION_MOVE, interior))
+                    list.doOnPreDraw { moved.countDown() }
+                }
+                assertTrue("$stage: interior move layout", moved.await(5, TimeUnit.SECONDS))
+
+                val crossed = CountDownLatch(1)
+                val otherFinger = PointF()
+                scenario.onActivity {
+                    otherFinger.set(edge.x, if (direction > 0) (list.paddingTop + 8).toFloat()
+                        else (list.height - list.paddingBottom - 8).toFloat())
+                    val anchor = if (direction > 0) layout.findFirstVisibleItemPosition()
+                        else layout.findLastVisibleItemPosition()
+                    assertEquals("$stage: interior swap must keep the viewport anchored", source, anchor)
+                    assertEquals("$stage: interior swap", source + direction, cards.ids.indexOf(sourceId))
+                    val bounds = Rect()
+                    layout.getDecoratedBoundsWithMargins(checkNotNull(layout.findViewByPosition(anchor)), bounds)
+                    assertEquals("$stage: anchored row must keep its outer edge", anchorEdge,
+                        if (direction > 0) bounds.top else bounds.bottom)
+                    layout.getDecoratedBoundsWithMargins(sourceHolder.itemView, bounds)
+                    assertEquals("$stage: lifted row must occupy its destination slot", destinationEdge,
+                        if (direction > 0) bounds.bottom else bounds.top)
+                    assertEquals("$stage: interior swap must not scroll", 0, scrollY)
+                    assertEquals(gesture, finishes.size)
+
+                    // The second finger is at the opposite edge. The original pointer still
+                    // controls the selected card and must keep scrolling even without MOVE events.
+                    assertTrue(sendTwoPointers(list, down,
+                        MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        interior, otherFinger))
+                    assertTrue(sendTwoPointers(list, down, MotionEvent.ACTION_MOVE, edge, otherFinger))
+                    list.postOnAnimation(object : Runnable {
+                        override fun run() {
+                            if (finishes.size != gesture ||
+                                (cards.ids.indexOf(sourceId) - boundary) * direction >= 2 &&
+                                !list.hasPendingAdapterUpdates()) {
+                                crossed.countDown()
+                            } else if (crossed.count > 0) list.postOnAnimation(this)
+                        }
+                    })
+                }
+                val didCross = crossed.await(5, TimeUnit.SECONDS)
+                scenario.onActivity {
+                    crossed.countDown()
+                    val position = cards.ids.indexOf(sourceId)
+                    assertEquals("$stage: still dragging while pointer is down", gesture, finishes.size)
+                    assertTrue("$stage: held at edge did not cross $boundary (at $position, scroll=$scrollY)",
+                        didCross && (position - boundary) * direction >= 2)
+                    assertTrue("$stage: scroll direction", scrollY * direction > 0)
+                    assertEquals("$stage: original holder stayed attached", sourceHolder,
+                        list.findViewHolderForAdapterPosition(position))
+                    assertEquals(gesture, commits.size)
+
+                    assertTrue(sendTwoPointers(list, down,
+                        MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                        edge, otherFinger))
+                    assertEquals("$stage: lifting the other finger must not finish", gesture, finishes.size)
+                    assertTrue("$stage: UP", send(list, down, MotionEvent.ACTION_UP, edge))
+                    assertEquals(List(gesture + 1) { false }, finishes)
+                    assertEquals(gesture + 1, starts)
+                    assertEquals(gesture + 1, commits.size)
+                    val expected = before.toMutableList().apply { add(position, removeAt(source)) }
+                    assertEquals("$stage: only the lifted card was moved", expected, commits.last())
+                }
+            }
+        }
+    }
+
+    private fun sendTwoPointers(list: RecyclerView, down: Long, action: Int, primary: PointF,
+        secondary: PointF): Boolean {
+        val ids = Array(2) { index -> MotionEvent.PointerProperties().apply {
+            id = if (index == 0) 0 else 2
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        } }
+        val coords = arrayOf(primary, secondary).map { point -> MotionEvent.PointerCoords().apply {
+            x = point.x
+            y = point.y
+            pressure = 1f
+            size = 1f
+        } }.toTypedArray()
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, ids.size, ids, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        return try { list.dispatchTouchEvent(event) } finally { event.recycle() }
+    }
+
     private fun send(list: RecyclerView, down: Long, action: Int, point: PointF): Boolean {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
@@ -152,8 +327,8 @@ class NodeCardDragInstrumentedTest {
 
     private class Card(val label: TextView) : RecyclerView.ViewHolder(label)
 
-    private class Cards : RecyclerView.Adapter<Card>() {
-        var ids = (1L..8L).toMutableList()
+    private class Cards(count: Int = 8, private val unevenHeights: Boolean = false) : RecyclerView.Adapter<Card>() {
+        var ids = (1L..count.toLong()).toMutableList()
         init { setHasStableIds(true) }
         override fun getItemId(position: Int) = ids[position]
         override fun getItemCount() = ids.size
@@ -162,7 +337,13 @@ class NodeCardDragInstrumentedTest {
             // Like the production card, accept DOWN and hold the touch until RecyclerView intercepts it.
             isClickable = true
         })
-        override fun onBindViewHolder(holder: Card, position: Int) { holder.label.text = ids[position].toString() }
+        override fun onBindViewHolder(holder: Card, position: Int) {
+            val id = ids[position]
+            holder.label.text = id.toString()
+            if (unevenHeights) holder.label.layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, if (id % 2 == 0L) 112 else 88,
+            ).apply { setMargins(0, 3, 0, 5) }
+        }
         fun move(from: Int, to: Int): Boolean {
             if (!NodeCardOrder.move(ids, from, to)) return false
             notifyItemMoved(from, to)

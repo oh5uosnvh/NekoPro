@@ -24,6 +24,7 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.isOss
 import io.nekohasekai.sagernet.ktx.isPreview
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.ktx.runOnIoDispatcher
 import io.nekohasekai.sagernet.ui.MainActivity
 import io.nekohasekai.sagernet.utils.*
 import kotlinx.coroutines.DEBUG_PROPERTY_NAME
@@ -43,6 +44,7 @@ class SagerNet : Application(),
         super.attachBaseContext(base)
 
         application = this
+        CrashHandler.install(this, process)
     }
 
     private val nativeInterface = NativeInterface()
@@ -54,8 +56,6 @@ class SagerNet : Application(),
 
     override fun onCreate() {
         super.onCreate()
-
-        Thread.setDefaultUncaughtExceptionHandler(CrashHandler)
 
         if (isMainProcess || isBgProcess) {
             externalAssets.mkdirs()
@@ -80,6 +80,7 @@ class SagerNet : Application(),
         }
 
         if (isMainProcess) {
+            runOnIoDispatcher { CrashReports.collectSystemCrashes(this@SagerNet) }
             Theme.apply(this)
             Theme.applyNightTheme()
             runOnDefaultDispatcher {

@@ -320,6 +320,85 @@ class SubscriptionConfigPerformanceTest {
         }
     }
 
+    @Test
+    fun replacementsRevealTheirNewPositionsAcrossDistantRows() {
+        val gap = "# padding\n".repeat(150)
+        val first = "target-short\nend"
+        val last = "target-much-longer\nend"
+        val original = "$gap$first\n$gap$last\n$gap"
+        val id = SagerDatabase.groupDao.createGroup(ProxyGroup(name = "Replacement viewport", type = GroupType.SUBSCRIPTION))
+        try {
+            SubscriptionConfigStore.save(id, original, "editor-test")
+            ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
+                lateinit var editor: CodeEditor
+                lateinit var panel: ViewGroup
+                lateinit var query: EditText
+                lateinit var replacement: EditText
+                frame(scenario, "ready for replacement", { editor.isEditable && editor.text.toString() == original }) { activity ->
+                    editor = activity.findViewById(R.id.editor)
+                    panel = activity.findViewById(R.id.search_panel)
+                    query = panel.findViewById(R.id.config_find_input)
+                    replacement = panel.findViewById(R.id.config_replacement_input)
+                    editor.setWordwrap(true)
+                }
+                fun revealed(start: Int, end: Int): Boolean {
+                    if (!editor.isEditable || editor.selection() != (start to end)) return false
+                    return listOf(start, end).all { offset ->
+                        val position = editor.text.indexer.getCharPosition(offset)
+                        val x = editor.getCharOffsetX(position.line, position.column)
+                        val y = editor.getCharOffsetY(position.line, position.column)
+                        x >= 0f && x < editor.width && y >= editor.rowHeight && y <= editor.height
+                    }
+                }
+                val firstNew = "new-$first!"
+                val afterSingle = original.replaceFirst(first, firstNew)
+                val singleStart = afterSingle.indexOf(firstNew)
+                frame(scenario, "single replace reveals its own multiline insertion", {
+                    editor.text.toString() == afterSingle && revealed(singleStart, singleStart + firstNew.length)
+                }) { activity ->
+                    val find = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
+                        .findItem(R.id.action_config_search)
+                    assertTrue(activity.onOptionsItemSelected(find))
+                    editor.requestFocus()
+                    activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(editor.windowToken, 0)
+                    click(panel, R.string.config_editor_regex)
+                    query.setText("(target-[a-z-]+\\nend)")
+                    replacement.setText("new-\$1!")
+                    click(panel, R.string.subscription_config_replace)
+                }
+                val finalNew = "[$last]"
+                val afterAll = afterSingle.replace(first, "[$first]").replace(last, finalNew)
+                val finalStart = afterAll.indexOf(finalNew)
+                frame(scenario, "replace all reveals the expanded last capture", {
+                    editor.text.toString() == afterAll && revealed(finalStart, finalStart + finalNew.length)
+                }) {
+                    replacement.setText("[\$1]")
+                    click(panel, R.string.subscription_config_replace_all)
+                }
+                val removed = afterAll.replace("[$first]", "").replace(finalNew, "")
+                val finalDeletion = finalStart - "[$first]".length
+                frame(scenario, "replace all with empty text reveals the final deletion caret", {
+                    editor.text.toString() == removed && revealed(finalDeletion, finalDeletion)
+                }) {
+                    query.setText("\\[target-[a-z-]+\\nend\\]")
+                    replacement.setText("")
+                    click(panel, R.string.subscription_config_replace_all)
+                }
+                frame(scenario, "undo restores the document before the empty replacement", {
+                    editor.isEditable && editor.text.toString() == afterAll
+                }) { activity ->
+                    assertTrue(activity.findViewById<View>(R.id.action_editor_undo).performClick())
+                }
+            }
+        } finally {
+            try {
+                SubscriptionConfigStore.delete(id)
+            } finally {
+                SagerDatabase.groupDao.getById(id)?.let(SagerDatabase.groupDao::deleteGroup)
+            }
+        }
+    }
+
     private fun benchmark(format: Format) {
         for (lines in listOf(30_000, 70_000)) {
             val fixture = fixture(format, lines)

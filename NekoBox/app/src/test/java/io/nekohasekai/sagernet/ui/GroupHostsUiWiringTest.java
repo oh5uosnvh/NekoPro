@@ -46,10 +46,10 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("dialog.setDetails(root)"));
         assertTrue(helper.contains("dialog.setDismissEnabled(!busy)"));
         assertTrue(helper.contains("detect.setOnClickListener { detectCandidates() }"));
-        assertTrue(helper.contains("tabs.measure(free, free)"));
-        assertTrue(helper.contains("addView(hosts, LinearLayout.LayoutParams(-2, actionHeight))"));
-        assertTrue(helper.contains("R.string.group_dns_manager_detect, capsule = true"));
-        assertTrue(helper.contains("R.string.subscription_config_card_btn, capsule = true"));
+        assertTrue(helper.contains("centerTitle = true"));
+        assertTrue(helper.contains("tabs.measure(free, MeasureSpec.makeMeasureSpec(actionHeight, MeasureSpec.EXACTLY))"));
+        assertTrue(helper.contains("R.string.group_dns_manager_detect)).apply"));
+        assertTrue(helper.contains("R.string.subscription_config_card_btn)).apply"));
         assertTrue(helper.contains("val save = dialog.save"));
         assertTrue(helper.contains("draft.hasChanges"));
         assertTrue(source("src/main/res/values/group_dns_manager.xml").contains(">DoH and Hosts</string>"));
@@ -70,6 +70,9 @@ public class GroupHostsUiWiringTest {
     @Test public void templatesUseSharedShellAndSeparateImportFromSave() throws Exception {
         String screen = source("src/main/java/io/nekohasekai/sagernet/ui/BuiltInTemplatesFragment.kt");
         String shell = source("src/main/java/io/nekohasekai/sagernet/ui/LargeEditorSheet.kt");
+        assertTrue(screen.contains("inflater.inflate(R.layout.layout_appbar, this, false)"));
+        assertTrue(screen.contains("toolbar.setTitle(R.string.built_in_templates_title)"));
+        assertTrue(screen.contains("showNavigationPopup(anchor)"));
         assertTrue(screen.contains("listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.SCRIPT)"));
         assertTrue(screen.contains("ActivityResultContracts.OpenDocument()"));
         assertTrue(screen.contains("BuiltInTemplates.read(app, kind)"));

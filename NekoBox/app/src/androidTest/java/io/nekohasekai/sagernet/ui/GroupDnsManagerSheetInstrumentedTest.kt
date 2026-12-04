@@ -1,0 +1,183 @@
+package io.nekohasekai.sagernet.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.SystemClock
+import android.view.View
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.ui.PrivateDnsDialogHelper.selectManagerTab
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class GroupDnsManagerSheetInstrumentedTest {
+    @Test fun managerTitleStaysCenteredAtBothWidths() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true)
+                val header = (editor.close.parent as View).parent as android.widget.FrameLayout
+                val title = header.getChildAt(0)
+                for ((width, stacked) in listOf(360 to false, 250 to true)) {
+                    header.measure(
+                        View.MeasureSpec.makeMeasureSpec(host.editorDp(width), View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    )
+                    header.layout(0, 0, header.measuredWidth, header.measuredHeight)
+                    assertEquals(header.width, title.left + title.right)
+                    val closeCluster = editor.close.parent as View
+                    val saveCluster = editor.save.parent as View
+                    assertTrue(if (stacked) title.top >= maxOf(closeCluster.bottom, saveCluster.bottom)
+                    else title.left >= closeCluster.right && title.right <= saveCluster.left)
+                }
+            }
+        }
+    }
+
+    @Test fun onlyOnePressedNeutralCapsuleMovesBetweenUnequalTabs() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val tabs = PrivateDnsDialogHelper.managerTabs(host)
+                val doh = requireNotNull(tabs.getTabAt(0)).view
+                val hosts = requireNotNull(tabs.getTabAt(1)).view
+                tabs.onGroupTap = { tabs.selectManagerTab(it, animated = true) }
+                tabs.selectManagerTab(0, animated = false)
+                tabs.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(host.editorDp(48), View.MeasureSpec.EXACTLY),
+                )
+                tabs.layout(0, 0, tabs.measuredWidth, tabs.measuredHeight)
+                assertEquals(0, requireNotNull(tabs.tabRippleColor).defaultColor)
+                assertNotEquals(doh.width, hosts.width)
+
+                fun render(): IntArray {
+                    val bitmap = Bitmap.createBitmap(tabs.width, tabs.height, Bitmap.Config.ARGB_8888)
+                    tabs.draw(Canvas(bitmap))
+                    val pixels = IntArray(tabs.width)
+                    // Read a scanline inside the capsule and above the changing label weights.
+                    bitmap.getPixels(pixels, 0, tabs.width, 0, tabs.height / 2 - host.editorDp(12), tabs.width, 1)
+                    bitmap.recycle()
+                    return pixels
+                }
+                val initial = render()
+                hosts.isPressed = true
+                assertArrayEquals(initial, render())
+                hosts.isPressed = false
+                assertTrue(hosts.performClick())
+                assertTrue(hosts.isSelected)
+                // No clock frame has run yet. The animating indicator must start at the old tab.
+                if (android.os.Build.VERSION.SDK_INT >= 26 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    assertArrayEquals(initial, render())
+                }
+                assertTrue(doh.performClick())
+                assertTrue(hosts.performClick())
+                assertTrue(doh.performClick())
+                assertEquals(0, tabs.selectedTabPosition)
+                assertTrue(doh.isSelected)
+                assertFalse(hosts.isSelected)
+                assertArrayEquals(initial, render())
+            }
+        }
+    }
+
+    @Test fun nestedPickersAnchorBelowTheWholeRowAndReleaseTheManagerScrim() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var editor: LargeEditorSheet
+            lateinit var actions: LinearLayout
+            lateinit var preview: TextView
+            lateinit var picker: BottomChoiceSheet
+            var confirmed = 0
+            scenario.onActivity { host ->
+                editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true)
+                actions = LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(PrivateDnsDialogHelper.managerTabs(host), LinearLayout.LayoutParams(-2, host.editorDp(48)))
+                    addView(TextView(host).apply { text = "Detect / Config" }, LinearLayout.LayoutParams(-1, host.editorDp(48)))
+                }
+                preview = TextView(host).apply {
+                    setText(R.string.group_dns_manager_preview)
+                    minimumHeight = host.editorDp(32)
+                }
+                editor.setDetails(LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(actions)
+                    addView(preview)
+                })
+                editor.show()
+            }
+            val editorCard = { editor.input.parent as LinearLayout }
+            fun bottom(view: View): Int = IntArray(2).also(view::getLocationOnScreen)[1] + view.height
+            fun top(view: View) = bottom(view) - view.height
+            fun color(view: View): Int {
+                val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                canvas.translate(-view.width / 2f, -2f)
+                view.draw(canvas)
+                return bitmap.getPixel(0, 0).also { bitmap.recycle() }
+            }
+            try {
+                await(scenario) { editor.input.height > 0 && actions.height > 0 }
+                for (forHosts in listOf(false, true)) {
+                    var original = 0
+                    var candidateColor = 0
+                    scenario.onActivity { host ->
+                        if (forHosts) preview.visibility = View.GONE
+                        original = color(editorCard())
+                        candidateColor = host.editorColor(R.color.pre26_card_surface)
+                        picker = if (forHosts) {
+                            PrivateDnsDialogHelper.showHostsCandidatePicker(
+                                host, mapOf("fixture.example" to listOf("192.0.2.1")), null, editor, actions,
+                            ) { confirmed++ }
+                        } else {
+                            PrivateDnsDialogHelper.showCandidatePickerDialog(
+                                host, ClashDnsCandidates.parse("dns:\n  nameserver: [https://fixture.example/dns-query]"),
+                                "", manager = true, suggestDefaults = true, managerSheet = editor, actionsRow = actions,
+                            ) { confirmed++ }
+                        }
+                    }
+                    val candidateCard = { picker.findViewById<View>(R.id.large_editor_candidate_list)?.parent as? LinearLayout }
+                    await(scenario) { candidateCard()?.height ?: 0 > 0 }
+                    scenario.onActivity { host ->
+                        val card = requireNotNull(candidateCard())
+                        val gap = host.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
+                        assertEquals(bottom(actions) + gap, top(card))
+                        assertTrue(top(card) <= if (forHosts) top(editor.input) else top(preview) + gap)
+                        assertTrue(bottom(card) >= bottom(editor.input))
+                        assertNotEquals(original, color(editorCard()))
+                        assertEquals(candidateColor, color(card))
+                        val rows = picker.findViewById<android.view.ViewGroup>(R.id.large_editor_candidate_list)!!.getChildAt(0) as LinearLayout
+                        val firstChoice = (0 until rows.childCount).map(rows::getChildAt).filterIsInstance<CheckBox>().first()
+                        assertTrue(firstChoice.performClick())
+                        assertTrue(picker.findViewById<View>(android.R.id.button2)!!.performClick())
+                    }
+                    await(scenario) { !picker.isShowing && color(editorCard()) == original }
+                    scenario.onActivity {
+                        assertEquals(0, confirmed)
+                        assertTrue(editor.isShowing)
+                    }
+                }
+                scenario.onActivity { editor.dismiss() }
+                await(scenario) { it.window.decorView.getTag(R.id.dialog_backdrop) == null }
+            } finally {
+                scenario.onActivity { editor.dismiss() }
+            }
+        }
+    }
+
+    private fun await(scenario: ActivityScenario<StunActivity>, condition: (StunActivity) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var ready = false
+            scenario.onActivity { ready = condition(it) }
+            if (ready) return
+            SystemClock.sleep(20)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("Timed out waiting for dialog layout or scrim cleanup")
+    }
+}

@@ -5,14 +5,34 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.util.AttributeSet;
 
+import io.github.rosemoe.sora.util.LongArrayList;
 import io.github.rosemoe.sora.widget.CodeEditor;
 
 public final class ConfigCodeEditor extends CodeEditor {
     private boolean rebuildingLayout;
     private Runnable layoutStateListener;
+    private SearchHighlights searchHighlights;
+
+    public interface SearchHighlights {
+        void addForLine(int start, int end, LongArrayList positions);
+    }
 
     public ConfigCodeEditor(Context context, AttributeSet attrs) {
         super(context, attrs);
+    }
+
+    public void setSearchHighlights(SearchHighlights highlights) {
+        if (searchHighlights == highlights) return;
+        searchHighlights = highlights;
+        invalidate();
+    }
+
+    @Override
+    protected void computeMatchedPositions(int line, LongArrayList positions) {
+        positions.clear();
+        if (searchHighlights == null) return;
+        int start = getText().getCharIndex(line, 0);
+        searchHighlights.addForLine(start, start + getText().getColumnCount(line), positions);
     }
 
     @Override

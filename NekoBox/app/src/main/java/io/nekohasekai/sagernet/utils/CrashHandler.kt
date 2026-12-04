@@ -1,16 +1,14 @@
 package io.nekohasekai.sagernet.utils
 
 import android.annotation.SuppressLint
-import android.content.Intent
+import android.content.Context
 import android.os.Build
+import android.os.Process
 import android.util.Log
-import com.jakewharton.processphoenix.ProcessPhoenix
 import io.nekohasekai.sagernet.BuildConfig
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.preference.PublicDatabase
 import io.nekohasekai.sagernet.ktx.Logs
-import io.nekohasekai.sagernet.ktx.app
-import io.nekohasekai.sagernet.ui.BlankActivity
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -18,26 +16,26 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.regex.Pattern
 
-object CrashHandler : Thread.UncaughtExceptionHandler {
-
-    @Suppress("UNNECESSARY_SAFE_CALL")
-    override fun uncaughtException(thread: Thread, throwable: Throwable) {
-        // note: libc / go panic is in android log
-
-        try {
-            Log.e(thread.toString(), throwable.stackTraceToString())
-        } catch (e: Exception) {
+object CrashHandler {
+    fun install(context: Context, process: String) {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        val writing = java.util.concurrent.atomic.AtomicBoolean()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // A second crashing thread must not kill the process during the first atomic write.
+            if (!writing.compareAndSet(false, true)) return@setDefaultUncaughtExceptionHandler
+            try {
+                CrashReports.recordJavaCrash(context, process, thread, error)
+            } catch (_: Throwable) {
+                Log.e("NekoCrash", "Could not save Java crash report")
+            } finally {
+                try {
+                    previous?.uncaughtException(thread, error)
+                } finally {
+                    Process.killProcess(Process.myPid())
+                    kotlin.system.exitProcess(10)
+                }
+            }
         }
-
-        try {
-            Logs.e(thread.toString())
-            Logs.e(throwable.stackTraceToString())
-        } catch (e: Exception) {
-        }
-
-        ProcessPhoenix.triggerRebirth(app, Intent(app, BlankActivity::class.java).apply {
-            putExtra("sendLog", "NB4A Crash")
-        })
     }
 
     fun formatThrowable(throwable: Throwable): String {

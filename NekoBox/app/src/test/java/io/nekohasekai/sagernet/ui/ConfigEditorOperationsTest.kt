@@ -11,6 +11,21 @@ import org.junit.Test
 
 class ConfigEditorOperationsTest {
     @Test
+    fun highlightRangesUseRealHitsAndClipAcrossLines() {
+        val source = "name names\r\nlast name\nname end"
+        val matches = ConfigEditorSearch(ConfigEditorSearch.Query("last name\\nname|\\bname\\b", regex = true)).findAll(source)
+
+        fun ranges(start: Int, end: Int) = buildList {
+            matches.forEachOnLine(start, end) { left, right -> add(left to right) }
+        }
+
+        assertEquals(listOf(0 to 4), ranges(0, 10))
+        assertEquals(listOf(0 to 9), ranges(12, 21))
+        assertEquals(listOf(0 to 4), ranges(22, source.length))
+        assertEquals(emptyList<Pair<Int, Int>>(), ranges(26, source.length))
+    }
+
+    @Test
     fun searchWrapsBothWaysAndMatchesLiteralText() {
         val value = "β[a]\r\n[a]"
         val matches = ConfigEditorSearch(Query("[a]")).findAll(value)

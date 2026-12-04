@@ -66,7 +66,7 @@
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:maxLines="1"
-            android:text="@string/group_dns_manager_title"
+            android:text="@string/group_dns_manager_detect"
             android:textAllCaps="false"
             android:textColor="?colorPrimary"
             android:textSize="12sp"

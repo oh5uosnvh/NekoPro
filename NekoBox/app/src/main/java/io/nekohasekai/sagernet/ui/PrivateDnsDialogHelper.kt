@@ -8,6 +8,7 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
@@ -38,6 +39,8 @@ import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
+import io.nekohasekai.sagernet.widget.GroupPillTabLayout
+import io.nekohasekai.sagernet.widget.GroupTabPill
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -277,14 +280,35 @@ object PrivateDnsDialogHelper {
         setPaddingRelative(pad, 0, pad, 0)
     }
 
+    internal fun managerTabs(activity: AppCompatActivity): GroupPillTabLayout =
+        (LayoutInflater.from(activity).inflate(R.layout.group_dns_manager_tabs, null) as GroupPillTabLayout).apply {
+            manualCentering = true
+            for (label in listOf(R.string.group_dns_manager_doh, R.string.group_dns_manager_hosts)) {
+                val tab = newTab()
+                GroupTabPill.bindTab(tab, activity.getText(label))
+                addTab(tab, false)
+            }
+        }
+
+    internal fun GroupPillTabLayout.selectManagerTab(position: Int, animated: Boolean) {
+        selectTab(getTabAt(position), false)
+        // Material does not update the TabView's accessibility state with updateIndicator=false.
+        for (index in 0 until tabCount) getTabAt(index)?.view?.isSelected = index == position
+        if (animated) animateSelection(position, 400L) else settleSelection(position)
+    }
+
     private fun candidateSheet(
         activity: AppCompatActivity,
         title: Int,
         rows: LinearLayout,
+        managerSheet: LargeEditorSheet?,
+        actionsRow: View?,
         onConfirm: () -> Unit,
     ) = BottomChoiceSheet(
-        activity, title, rows, anchor = activity.dnsSheetAnchor(),
-        confirmLabel = R.string.group_dns_candidates_use, onConfirm = onConfirm,
+        activity, title, rows, anchor = actionsRow ?: activity.dnsSheetAnchor(),
+        heightFraction = if (managerSheet != null) 1f else 0.62f,
+        confirmLabel = R.string.group_dns_candidates_use, parentSheet = managerSheet,
+        onConfirm = onConfirm,
     )
 
     private fun TextView.wrapCandidate() {
@@ -308,6 +332,8 @@ object PrivateDnsDialogHelper {
         initialEndpoints: String,
         manager: Boolean = false,
         suggestDefaults: Boolean = false,
+        managerSheet: LargeEditorSheet? = null,
+        actionsRow: View? = null,
         onSelected: (String) -> Unit,
     ): BottomChoiceSheet {
         val context = activity
@@ -334,7 +360,7 @@ object PrivateDnsDialogHelper {
         val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
         val checkBoxes = ArrayList<Pair<String, CheckBox>>()
 
-        val picker = candidateSheet(activity, R.string.group_dns_candidates_title, container) {
+        val picker = candidateSheet(activity, R.string.group_dns_candidates_title, container, managerSheet, actionsRow) {
             if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
         }
 
@@ -439,32 +465,11 @@ object PrivateDnsDialogHelper {
         })
 
         val actionHeight = activity.editorDp(48)
-        fun textAction(label: Int, capsule: Boolean) = themePill(activity, activity.getText(label), filled = capsule)
-        val doh = textAction(R.string.group_dns_manager_doh, capsule = false)
-        val hosts = textAction(R.string.group_dns_manager_hosts, capsule = false)
-        val normalTypeface = doh.typeface
-        val tabStrip = FrameLayout(activity).apply {
-            background = activity.editorCapsule()
-            clipToOutline = true
-            setPadding(dp2px(4), 0, dp2px(4), 0)
-        }
-        val selectedPill = View(activity).apply {
-            background = editorShape(themePillColor(activity), dp2px(30).toFloat())
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        tabStrip.addView(selectedPill, FrameLayout.LayoutParams(0, dp2px(40)).apply {
-            gravity = Gravity.CENTER_VERTICAL
-        })
-        val tabs = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(doh, LinearLayout.LayoutParams(-2, actionHeight))
-            addView(hosts, LinearLayout.LayoutParams(-2, actionHeight))
-        }
-        tabStrip.addView(tabs, FrameLayout.LayoutParams(-2, -1))
-        val detect = textAction(R.string.group_dns_manager_detect, capsule = true).apply {
+        val tabs = managerTabs(activity)
+        val detect = themePill(activity, activity.getText(R.string.group_dns_manager_detect)).apply {
             contentDescription = activity.getText(R.string.group_dns_manager_detect)
         }
-        val config = textAction(R.string.subscription_config_card_btn, capsule = true).apply {
+        val config = themePill(activity, activity.getText(R.string.subscription_config_card_btn)).apply {
             visibility = if (activity is SubscriptionConfigActivity) View.GONE else View.VISIBLE
             contentDescription = activity.getText(R.string.subscription_config_view_edit)
         }
@@ -474,24 +479,28 @@ object PrivateDnsDialogHelper {
                 addView(action, LinearLayout.LayoutParams(-2, actionHeight).apply { marginStart = dp2px(6) })
             }
         }
-        root.addView(object : LinearLayout(activity) {
+        val actionsRow = object : LinearLayout(activity) {
             init {
-                addView(tabStrip, LayoutParams(-2, actionHeight).apply { gravity = Gravity.START })
+                addView(tabs, LayoutParams(-2, actionHeight).apply { gravity = Gravity.START })
                 addView(actionButtons, LayoutParams(-1, -2))
             }
 
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                // On a narrow card or with larger fonts, put the actions below the tabs.
                 val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-                tabs.measure(free, free)
-                val tabWidth = tabs.measuredWidth + tabStrip.paddingLeft + tabStrip.paddingRight
+                tabs.measure(free, MeasureSpec.makeMeasureSpec(actionHeight, MeasureSpec.EXACTLY))
                 actionButtons.measure(free, free)
-                orientation = if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
-                    tabWidth + actionButtons.measuredWidth > MeasureSpec.getSize(widthMeasureSpec)
-                ) VERTICAL else HORIZONTAL
+                val stacked = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                    tabs.measuredWidth + actionButtons.measuredWidth > MeasureSpec.getSize(widthMeasureSpec)
+                val targetOrientation = if (stacked) VERTICAL else HORIZONTAL
+                if (orientation != targetOrientation) {
+                    orientation = targetOrientation
+                    // Keep the tabs last in the stacked layout so the picker can sit just below them.
+                    bringChildToFront(if (stacked) tabs else actionButtons)
+                }
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
-        }, LinearLayout.LayoutParams(-1, -2))
+        }
+        root.addView(actionsRow, LinearLayout.LayoutParams(-1, -2))
 
         val manualDnsNotice = group.manualNodeDns()?.let {
             TextView(activity).apply {
@@ -512,6 +521,7 @@ object PrivateDnsDialogHelper {
             activity,
             R.string.group_dns_manager_title,
             activity.dnsSheetAnchor(),
+            centerTitle = true,
         )
         val input = dialog.input.apply {
             typeface = Typeface.MONOSPACE
@@ -524,6 +534,7 @@ object PrivateDnsDialogHelper {
         var rendering = false
         var busy = false
         var detectionJob: Job? = null
+        var candidatePicker: BottomChoiceSheet? = null
         val canDetect = editorTarget.source != null
         detect.visibility = if (canDetect) View.VISIBLE else View.GONE
         config.setOnClickListener {
@@ -538,8 +549,7 @@ object PrivateDnsDialogHelper {
             detect.isEnabled = !busy && canDetect && detectionJob == null
             config.isEnabled = !busy
             input.isEnabled = !busy
-            doh.isEnabled = !busy
-            hosts.isEnabled = !busy
+            for (index in 0 until tabs.tabCount) tabs.getTabAt(index)?.view?.isEnabled = !busy
             toggle.isEnabled = !busy && !hostsTab
             swap.isEnabled = hostsTab && !busy && (mapped || GroupDnsTargetPolicy.hasHosts(draft.hosts.text))
             swap.contentDescription = activity.getText(R.string.group_dns_manager_swap)
@@ -547,24 +557,6 @@ object PrivateDnsDialogHelper {
                 if (mapped) R.string.group_dns_manager_mapping_on else R.string.group_dns_manager_mapping_off,
             ))
             dialog.setDismissEnabled(!busy)
-        }
-
-        fun positionSelectedPill(isHosts: Boolean, animated: Boolean) {
-            val target = if (isHosts) hosts else doh
-            if (target.width == 0) return
-            val targetX = (tabs.left + target.left).toFloat()
-            selectedPill.animate().cancel()
-            if (selectedPill.layoutParams.width != target.width) {
-                selectedPill.layoutParams = selectedPill.layoutParams.apply { width = target.width }
-            }
-            if (animated && selectedPill.width > 0) {
-                selectedPill.animate().x(targetX).setDuration(180).start()
-            } else {
-                selectedPill.x = targetX
-            }
-        }
-        tabs.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (l != oldL || t != oldT || r != oldR || b != oldB) positionSelectedPill(hostsTab, false)
         }
 
         fun showTabControl(isHosts: Boolean, animated: Boolean) {
@@ -590,11 +582,7 @@ object PrivateDnsDialogHelper {
         fun showTab(isHosts: Boolean) {
             val changedTab = hostsTab != isHosts
             hostsTab = isHosts
-            doh.isSelected = !isHosts
-            hosts.isSelected = isHosts
-            doh.setTypeface(normalTypeface, if (isHosts) Typeface.NORMAL else Typeface.BOLD)
-            hosts.setTypeface(normalTypeface, if (isHosts) Typeface.BOLD else Typeface.NORMAL)
-            positionSelectedPill(isHosts, changedTab)
+            if (changedTab) tabs.selectManagerTab(if (isHosts) 1 else 0, animated = true)
             if (!isHosts) draft.doh.autofill(target.detectedDoh)
             rendering = true
             showTabControl(isHosts, changedTab)
@@ -605,9 +593,9 @@ object PrivateDnsDialogHelper {
             rendering = false
             renderActions()
         }
-        listOf(doh to false, hosts to true).forEach { (button, isHosts) ->
-            button.setOnClickListener {
-                if (hostsTab == isHosts) return@setOnClickListener
+        tabs.onGroupTap = { position ->
+            val isHosts = position == 1
+            if (!busy && hostsTab != isHosts) {
                 detectionJob?.cancel()
                 dialog.endEditing()
                 showTab(isHosts)
@@ -631,9 +619,11 @@ object PrivateDnsDialogHelper {
             showTab(hostsTab)
         }
         dialog.setOnDismissListener {
+            candidatePicker?.dismiss()
             detectionJob?.cancel()
             tabControl.animate().cancel()
         }
+        tabs.selectManagerTab(if (hostsTab) 1 else 0, animated = false)
         showTab(hostsTab)
         dialog.show()
 
@@ -692,7 +682,7 @@ object PrivateDnsDialogHelper {
         }
 
         fun detectCandidates(automatic: Boolean = false) {
-            if (detectionJob != null) return
+            if (detectionJob != null || candidatePicker?.isShowing == true) return
             val forHosts = hostsTab
             if (!automatic) {
                 dialog.endEditing()
@@ -701,7 +691,7 @@ object PrivateDnsDialogHelper {
             val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val result = withContext(Dispatchers.IO) { loadCandidates(editorTarget, forHosts) }
-                    if (!dialog.isShowing || hostsTab != forHosts || busy) return@launch
+                    if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed || hostsTab != forHosts || busy) return@launch
                     if (automatic && !forHosts && result.doh != null && group.manualNodeDns() == null &&
                         draft.doh.autofill(recommendedDohDraft(result.doh))
                     ) {
@@ -714,17 +704,23 @@ object PrivateDnsDialogHelper {
                             return@launch
                         }
                         val checked = if (draft.hosts.shouldDefaultPolicies) null else current.keys
-                        showHostsCandidatePicker(activity, result.hosts, checked) { selection ->
+                        candidatePicker = showHostsCandidatePicker(
+                            activity, result.hosts, checked, dialog, actionsRow,
+                        ) { selection ->
+                            if (!dialog.isShowing) return@showHostsCandidatePicker
                             val merged = GroupDnsManagement.mergeDetectedHosts(current, result.hosts, selection)
                             draft.hosts.select(hostsText(merged), selection)
                             showTab(hostsTab)
                         }
                     } else if (!forHosts && result.doh?.rows?.isNotEmpty() == true) {
-                        showCandidatePickerDialog(
+                        candidatePicker = showCandidatePickerDialog(
                             activity, result.doh, draft.doh.text,
                             manager = true,
                             suggestDefaults = draft.doh.canAutofill,
+                            managerSheet = dialog,
+                            actionsRow = actionsRow,
                         ) { text ->
+                            if (!dialog.isShowing) return@showCandidatePickerDialog
                             val selectable = result.doh.rows.mapNotNull { it.selectable }.toSet()
                             val selected = mergeDetectedDoh(draft.doh.text, text, selectable)
                             draft.doh.select(selected, selected.lineSequence().filter(String::isNotEmpty).toSet())
@@ -741,6 +737,9 @@ object PrivateDnsDialogHelper {
                     }
                 } finally {
                     detectionJob = null
+                    candidatePicker?.let { picker ->
+                        picker.setOnDismissListener { if (candidatePicker === picker) candidatePicker = null }
+                    }
                     if (dialog.isShowing) renderActions()
                 }
             }
@@ -762,12 +761,14 @@ object PrivateDnsDialogHelper {
         else Detection(doh = source.doh(target.dnsNodes))
     }
 
-    private fun showHostsCandidatePicker(
+    internal fun showHostsCandidatePicker(
         activity: AppCompatActivity,
         candidates: Map<String, List<String>>,
         previouslySelected: Set<String>?,
+        managerSheet: LargeEditorSheet,
+        actionsRow: View,
         onSelected: (Set<String>) -> Unit,
-    ) {
+    ): BottomChoiceSheet {
         val container = candidateRows(activity)
         val chosen = (previouslySelected?.intersect(candidates.keys) ?: candidates.keys).toMutableSet()
         for ((name, values) in candidates) {
@@ -778,8 +779,8 @@ object PrivateDnsDialogHelper {
                 setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(name) else chosen.remove(name) }
             }, LinearLayout.LayoutParams(-1, -2))
         }
-        candidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container) {
+        return candidateSheet(activity, R.string.group_dns_manager_hosts_candidates, container, managerSheet, actionsRow) {
             onSelected(chosen.toSet())
-        }.show()
+        }.apply { show() }
     }
 }

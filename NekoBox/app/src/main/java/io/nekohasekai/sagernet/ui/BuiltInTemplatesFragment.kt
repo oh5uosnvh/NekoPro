@@ -3,7 +3,6 @@ package io.nekohasekai.sagernet.ui
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.util.TypedValue
@@ -19,7 +18,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.appcompat.widget.PopupMenu
-import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -30,7 +28,6 @@ import androidx.fragment.app.DialogFragment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.appbar.AppBarLayout
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.template.BuiltInTemplates.Kind
@@ -50,30 +47,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(context.editorColor(R.color.pre26_card_canvas))
-            addView(AppBarLayout(context).apply {
-                id = R.id.appbar
-                setBackgroundColor(Color.TRANSPARENT)
-                stateListAnimator = null
-                addView(Toolbar(context).apply {
-                    id = R.id.toolbar
-                    visibility = View.GONE
-                })
-                addView(FrameLayout(context).apply {
-                    setPaddingRelative(inset, context.editorDp(12), inset, context.editorDp(12))
-                    val titleInset = context.editorDp(48) + inset
-                    addView(context.editorTitle(R.string.built_in_templates_title),
-                        FrameLayout.LayoutParams(-1, context.editorDp(48), Gravity.CENTER).apply {
-                            marginStart = titleInset
-                            marginEnd = titleInset
-                        })
-                    addView(context.editorIcon(R.drawable.ic_topbar_drawer, R.string.topbar_drawer_desc, capsule = true).apply {
-                        id = R.id.compact_navigation_anchor
-                        setOnClickListener { anchor ->
-                            (activity as? MainActivity)?.showNavigationPopup(anchor)
-                        }
-                    }, FrameLayout.LayoutParams(context.editorDp(48), context.editorDp(48), Gravity.START))
-                }, AppBarLayout.LayoutParams(-1, -2))
-            }, LinearLayout.LayoutParams(-1, -2))
+            addView(inflater.inflate(R.layout.layout_appbar, this, false))
             addView(NestedScrollView(context).apply {
                 clipToPadding = false
                 setPaddingRelative(inset, context.editorDp(16), inset, inset)
@@ -83,6 +57,14 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 }
                 addView(templateCard(context), FrameLayout.LayoutParams(-1, -2))
             }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        toolbar.setTitle(R.string.built_in_templates_title)
+        toolbar.setNavigationOnClickListener { anchor ->
+            (activity as? MainActivity)?.showNavigationPopup(anchor)
         }
     }
 

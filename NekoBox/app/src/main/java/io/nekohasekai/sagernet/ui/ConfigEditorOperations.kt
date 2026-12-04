@@ -105,6 +105,19 @@ internal class ConfigEditorSearch(private val query: Query) {
             return index.takeIf { it < size && get(it) == Match(left, right) }
         }
 
+        /** Visits clipped, line-relative ranges without scanning off-screen matches. */
+        inline fun forEachOnLine(lineStart: Int, lineEnd: Int, add: (Int, Int) -> Unit) {
+            if (lineStart >= lineEnd) return
+            var index = (lowerBound(lineStart) - 1).coerceAtLeast(0)
+            while (index < size) {
+                val match = get(index++)
+                if (match.start >= lineEnd) break
+                val start = maxOf(match.start, lineStart)
+                val end = minOf(match.end, lineEnd)
+                if (start < end) add(start - lineStart, end - lineStart)
+            }
+        }
+
         fun navigate(offset: Int, backwards: Boolean, current: Int? = null): Int? {
             if (size == 0) return null
             if (current != null) return (current + (if (backwards) -1 else 1) + size) % size

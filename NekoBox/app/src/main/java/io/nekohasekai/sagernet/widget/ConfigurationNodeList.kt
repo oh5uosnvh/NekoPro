@@ -9,13 +9,13 @@ import android.view.View
 import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.simplecityapps.recyclerview_fastscroll.views.FastScrollRecyclerView
 
 /** The top inset still lays out the cards. This only clips their drawing. */
 class ConfigurationNodeList @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0,
-) : FastScrollRecyclerView(context, attrs, defStyleAttr) {
+) : AccentScrollRecyclerView(context, attrs, defStyleAttr) {
     private val decoratedBounds = Rect()
     private var groupCapsuleBottom = 0
     private var firstRowInset: Int? = null
@@ -101,6 +101,7 @@ internal class NodeCardDragCallback(
     private val scroll: (RecyclerView, Int) -> Int,
 ) : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN or
     ItemTouchHelper.START or ItemTouchHelper.END, 0) {
+    private val dropBounds = Rect()
     private var selected: RecyclerView.ViewHolder? = null
     private var cancelled = false
 
@@ -135,9 +136,20 @@ internal class NodeCardDragCallback(
 
     override fun onMoved(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder, fromPos: Int,
         target: RecyclerView.ViewHolder, toPos: Int, x: Int, y: Int) {
-        // The default ViewDropHandler reanchors the list with scrollToPositionWithOffset
-        // after every move, even for an in-viewport swap. ItemTouchHelper already performs
-        // continuous edge scrolling and the adapter move is enough to lay out the cells.
+        val layout = recyclerView.layoutManager as? LinearLayoutManager ?: return
+        if (layout is GridLayoutManager) return
+
+        // A moved holder can be LinearLayoutManager's anchor. Its adapter position already
+        // points to the destination while its bounds still describe the source. Keep the
+        // affected rows in place by pinning the moved holder to its new decorated bounds.
+        layout.getDecoratedBoundsWithMargins(target.itemView, dropBounds)
+        val targetTop = dropBounds.top
+        val targetBottom = dropBounds.bottom
+        layout.getDecoratedBoundsWithMargins(viewHolder.itemView, dropBounds)
+        // Moving down preserves the bottom of the affected rows, even with uneven heights.
+        val sourceHeight = dropBounds.height()
+        val top = if (fromPos < toPos) targetBottom - sourceHeight else targetTop
+        layout.scrollToPositionWithOffset(toPos, top - recyclerView.paddingTop)
     }
 
     override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {

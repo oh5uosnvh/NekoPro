@@ -39,6 +39,7 @@ import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
@@ -65,8 +66,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.ScrollEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.text.Content
+import io.github.rosemoe.sora.util.IntPair
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
@@ -93,6 +96,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var documentVersion = 0L
     private var searchJob: Job? = null
     private var searchRequest = 0L
+    private var editorMovement = 0L
+    private var replacementReveal: Job? = null
     private var cachedSearchText: Pair<Long, String>? = null
     private var searchResults: SearchResults? = null
     private var presentedMatch: Int? = null
@@ -122,6 +127,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
         data class Single(val match: ConfigEditorSearch.Match, val replacement: String) : SearchEdit
         data class Snapshot(val document: Content) : SearchEdit
     }
+
+    private data class SearchReplacement(val edit: SearchEdit?, val start: Int, val end: Int)
 
     class UnsavedChangesDialogFragment : AlertDialogFragment<Empty, Empty>() {
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
@@ -191,6 +198,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
             scheme.setColor(EditorColorScheme.TEXT_NORMAL, getColour(R.color.surge_text_primary))
             scheme.setColor(EditorColorScheme.SELECTION_INSERT, getColour(R.color.surge_text_primary))
             scheme.setColor(EditorColorScheme.SELECTION_HANDLE, getColour(R.color.config_editor_handle))
+            val accent = MaterialColors.getColor(this, R.attr.colorPrimary)
+            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 80))
+            scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 54))
+            props.enableRoundTextBackground = true
+            props.roundTextBackgroundFactor = 0.22f
             setColorScheme(scheme)
             setCursorWidth(1.5f * dpUnit)
             setCursorAnimationEnabled(false)
@@ -207,7 +219,15 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
                 invalidateOptionsMenu()
             }
+            subscribeAlways(ScrollEvent::class.java) { event ->
+                // Sora also emits a zero-distance drag while finishing its layout.
+                if (event.cause == ScrollEvent.CAUSE_USER_FLING || event.cause == ScrollEvent.CAUSE_TEXT_SELECTING ||
+                    (event.cause == ScrollEvent.CAUSE_USER_DRAG &&
+                        (event.startX != event.endX || event.startY != event.endY))
+                ) editorMovement++
+            }
             subscribeAlways(SelectionChangeEvent::class.java) { event ->
+                if (event.cause != SelectionChangeEvent.CAUSE_TEXT_MODIFICATION) editorMovement++
                 if (event.cause != SelectionChangeEvent.CAUSE_SEARCH) {
                     presentedMatch = null
                     searchResults?.matches?.let(::updateMatchStatus)
@@ -313,7 +333,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         invalidateOptionsMenu()
     }
 
-    private fun selectOffsets(start: Int, end: Int = start, search: Boolean = false) {
+    private fun selectOffsets(start: Int, end: Int = start, search: Boolean = false, revealRange: Boolean = false) {
         val editor = binding.editor
         val indexer = editor.text.indexer
         val left = indexer.getCharPosition(start)
@@ -327,6 +347,17 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
         if (!editor.isRebuildingLayout) {
             editor.ensurePositionVisible(left.line, leftColumn, true)
+            if (revealRange && editor.cursor.isSelected) {
+                val right = editor.cursor.right()
+                val leftY = editor.getCharOffsetY(left.line, leftColumn)
+                val rightY = editor.getCharOffsetY(right.line, right.column)
+                val leftX = editor.getCharOffsetX(left.line, leftColumn)
+                val rightX = editor.getCharOffsetX(right.line, right.column)
+                // Keep the start of a large insertion visible when both ends cannot fit.
+                if (rightY - leftY <= editor.height - 2 * editor.rowHeight &&
+                    kotlin.math.abs(rightX - leftX) < editor.width - editor.measureTextRegionOffset()
+                ) editor.ensurePositionVisible(right.line, right.column, true)
+            }
         } else {
             val version = documentVersion
             val selection = editor.cursor.left to editor.cursor.right
@@ -351,7 +382,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
             setOnClickListener { }
             setTextColor(ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(getColour(R.color.surge_text_primary), getColour(R.color.surge_text_secondary)),
+                MaterialColors.getColor(this, R.attr.colorPrimary).let { accent ->
+                    intArrayOf(accent, androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 180))
+                },
             ))
             TooltipCompat.setTooltipText(this, getString(label))
             addOnCheckedChangeListener { button, checked ->
@@ -369,6 +402,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.searchReplaceAll.setOnClickListener { runSearch(SearchAction.REPLACE_ALL) }
         findInput.addTextChangedListener { invalidateSearch() }
         replacementInput.addTextChangedListener {
+            replacementReveal?.cancel()
             replacementInput.error = null
             if (pendingReplacement) {
                 cancelSearch()
@@ -398,6 +432,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun cancelSearch() {
+        replacementReveal?.cancel()
+        replacementReveal = null
         searchRequest++
         searchJob?.cancel()
         searchJob = null
@@ -407,6 +443,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun invalidateSearch() {
         cancelSearch()
         searchResults = null
+        binding.editor.setSearchHighlights(null)
         presentedMatch = null
         findInput.error = null
         replacementInput.error = null
@@ -429,7 +466,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         updateMatchStatus(matches)
     }
 
-    private fun runSearch(action: SearchAction, from: Int? = null) {
+    private fun runSearch(action: SearchAction) {
         if (!ready || isBusy || !binding.searchPanel.isVisible) return
         val query = ConfigEditorSearch.Query(findInput.text.toString(), binding.searchMatchCase.isChecked,
             binding.searchWholeWord.isChecked, binding.searchRegex.isChecked)
@@ -443,6 +480,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val end = editor.cursor.right
         val version = documentVersion
         val selected = presentedMatch
+        val movementAtRequest = editorMovement
         val cachedText = cachedSearchText?.takeIf { it.first == version }?.second
         val cachedResults = searchResults
         val isReplacement = action == SearchAction.REPLACE || action == SearchAction.REPLACE_ALL
@@ -466,7 +504,12 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     SearchResults(engine, text, engine.findAll(text) { ensureActive() })
                 }
                 if (!isCurrent()) return@launch
-                searchResults = results
+                if (searchResults !== results) {
+                    searchResults = results
+                    binding.editor.setSearchHighlights { start, end, positions ->
+                        results.matches.forEachOnLine(start, end) { left, right -> positions.add(IntPair.pack(left, right)) }
+                    }
+                }
                 cachedSearchText = version to results.text
                 findInput.error = null
                 val matches = results.matches
@@ -479,38 +522,29 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val backwards = action == SearchAction.PREVIOUS
                 val activeMatch = selected ?: matches.selected(start, end)
                 val sameSelection = { editor.cursor.left == start && editor.cursor.right == end }
-                val index = if (action == SearchAction.REPLACE && activeMatch != null) activeMatch
-                else matches.navigate(from ?: if (backwards) start else end, backwards, activeMatch.takeIf { from == null }) ?: return@launch
+                val index = when (action) {
+                    SearchAction.REPLACE_ALL -> matches.size - 1
+                    SearchAction.REPLACE -> activeMatch ?: matches.navigate(end, false)
+                    else -> matches.navigate(if (backwards) start else end, backwards, activeMatch)
+                } ?: return@launch
                 if (!isReplacement) {
-                    if (from != null || sameSelection()) showMatch(matches, index)
+                    if (sameSelection()) showMatch(matches, index)
                     else updateMatchStatus(matches)
                     return@launch
                 }
-                val match = matches[index]
-                val edit = withContext(Dispatchers.Default) {
-                    prepareReplacement(results, match, replacement, action == SearchAction.REPLACE_ALL) { ensureActive() }
+                val change = withContext(Dispatchers.Default) {
+                    prepareReplacement(results, matches[index], replacement, action == SearchAction.REPLACE_ALL,
+                        query.regex) { ensureActive() }
                 }
                 awaitEditorLayout()
                 if (!isCurrent() || !editor.isEditable || (action == SearchAction.REPLACE && !sameSelection())) return@launch
-                when (edit) {
+                val shouldReveal = movementAtRequest == editorMovement
+                when (val edit = change.edit) {
                     is SearchEdit.Single -> document.replace(edit.match.start, edit.match.end, edit.replacement)
-                    is SearchEdit.Snapshot -> {
-                        val caret = editor.cursor.left
-                        replaceDocument(edit.document)
-                        if (action == SearchAction.REPLACE_ALL) selectOffsets(caret.coerceAtMost(edit.document.length))
-                    }
+                    is SearchEdit.Snapshot -> replaceDocument(edit.document)
                     null -> Unit // Identical replacement. Keep the undo history untouched.
                 }
-                if (action == SearchAction.REPLACE) {
-                    val originalWidth = match.end - match.start
-                    val replacementWidth = when (edit) {
-                        is SearchEdit.Single -> edit.replacement.length
-                        is SearchEdit.Snapshot -> originalWidth + edit.document.length - results.text.length
-                        null -> originalWidth
-                    }
-                    val nextOffset = match.start + replacementWidth + if (originalWidth == 0) 1 else 0
-                    runSearch(SearchAction.NEXT, from = nextOffset)
-                }
+                if (shouldReveal) revealReplacement(change)
             } catch (_: PatternSyntaxException) {
                 if (isCurrent()) {
                     binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
@@ -531,30 +565,59 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
+    private fun revealReplacement(change: SearchReplacement) {
+        val editor = binding.editor
+        val document = editor.text
+        val version = documentVersion
+        val request = searchRequest
+        val movement = editorMovement
+        // The edit synchronously invalidates search and starts a fresh count. Its new
+        // request owns this reveal, which must survive cancellation of the editing job.
+        replacementReveal = lifecycleScope.launch {
+            awaitEditorLayout()
+            if (editor.text !== document || version != documentVersion || request != searchRequest ||
+                movement != editorMovement || isBusy || isFinishing || isDestroyed || !binding.searchPanel.isVisible
+            ) return@launch
+            editor.requestFocus()
+            selectOffsets(change.start, change.end, revealRange = true)
+        }
+    }
+
     private fun prepareReplacement(
         results: SearchResults, match: ConfigEditorSearch.Match, replacement: String, all: Boolean,
-        checkActive: () -> Unit,
-    ): SearchEdit? {
+        regex: Boolean, checkActive: () -> Unit,
+    ): SearchReplacement {
         val text = results.text
         val limit = SubscriptionConfigFileStore.MAX_CONFIG_BYTES
         if (all) {
-            val output = results.engine.replaceAll(text, replacement, limit, results.matches, checkActive) ?: return null
-            if (output == text) return null
-            if (output.encodeToByteArray().size > limit) throw ConfigEditorSearch.OutputTooLarge()
+            val output = checkNotNull(results.engine.replaceAll(text, replacement, limit, results.matches, checkActive))
+            if (output != text && output.encodeToByteArray().size > limit) throw ConfigEditorSearch.OutputTooLarge()
+            val end = output.length - (text.length - match.end)
+            // The final suffix is unchanged. For regex, use the existing matcher to expand
+            // captures at the final hit, allowing for earlier hits that shrank the document.
+            val width = if (regex) {
+                val unchangedInSingleEdit = text.length - (match.end - match.start)
+                results.engine.replacementAt(text, match, replacement, unchangedInSingleEdit + end, checkActive).length
+            } else replacement.length
             checkActive()
-            return SearchEdit.Snapshot(Content(output, true))
+            val edit = if (output == text) null else SearchEdit.Snapshot(Content(output, true))
+            return SearchReplacement(edit, end - width, end)
         }
         val value = results.engine.replacementAt(text, match, replacement, limit, checkActive)
-        if (match.end - match.start == value.length && text.regionMatches(match.start, value, 0, value.length)) return null
+        val end = match.start + value.length
+        if (match.end - match.start == value.length && text.regionMatches(match.start, value, 0, value.length)) {
+            return SearchReplacement(null, match.start, end)
+        }
         val bytes = text.encodeToByteArray(0, match.start).size + value.encodeToByteArray().size +
             text.encodeToByteArray(match.end, text.length).size
         if (bytes > limit) throw ConfigEditorSearch.OutputTooLarge()
         checkActive()
         // Sora's per-range editing consumes a complete CRLF if either endpoint falls inside it.
         fun splitsCrLf(offset: Int) = offset in 1 until text.length && text[offset - 1] == '\r' && text[offset] == '\n'
-        return if (splitsCrLf(match.start) || splitsCrLf(match.end)) {
+        val edit = if (splitsCrLf(match.start) || splitsCrLf(match.end)) {
             SearchEdit.Snapshot(Content(text.replaceRange(match.start, match.end, value), true))
         } else SearchEdit.Single(match, value)
+        return SearchReplacement(edit, match.start, end)
     }
 
     private fun updateActions() {
@@ -565,6 +628,8 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.btnExtractDns.isEnabled = editable
         if (!editable) {
             cancelSearch()
+            searchResults = null
+            binding.editor.setSearchHighlights(null)
             binding.searchMatchCount.setText(R.string.config_editor_search_unavailable)
         } else if (binding.searchPanel.isVisible) invalidateSearch()
     }
