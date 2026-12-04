@@ -1,11 +1,17 @@
 package io.nekohasekai.sagernet.widget
 
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.View
 import android.view.WindowManager
+import android.widget.CheckBox
+import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.ui.BottomChoiceSheet
+import io.nekohasekai.sagernet.ui.LargeEditorSheet
 import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -66,6 +72,50 @@ class DialogBackdropInstrumentedTest {
         }
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
             assertNull(root.getTag(R.id.dialog_backdrop))
+        }
+    }
+
+    @Test fun nestedBottomChoiceShowsItsTitleAndFirstCheckedRow() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var editor: LargeEditorSheet
+            var picker: BottomChoiceSheet? = null
+            lateinit var candidate: CheckBox
+            scenario.onActivity { host ->
+                editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null).apply { show() }
+            }
+            try {
+                await(scenario) { editor.input.isLaidOut }
+                scenario.onActivity { host ->
+                    candidate = CheckBox(host).apply { text = "fixture.example"; isChecked = true }
+                    val rows = LinearLayout(host).apply { addView(candidate) }
+                    picker = BottomChoiceSheet(
+                        host, R.string.group_dns_manager_hosts_candidates, rows,
+                        confirmLabel = R.string.group_dns_candidates_use,
+                    ).apply { show() }
+                }
+                fun fullyVisible(view: View): Boolean {
+                    val rect = Rect()
+                    return view.height > 0 && view.getGlobalVisibleRect(rect) && rect.height() == view.height &&
+                        view.createAccessibilityNodeInfo().isVisibleToUser
+                }
+                await(scenario) {
+                    val list = picker?.findViewById<View>(R.id.large_editor_candidate_list)
+                    val title = (list?.parent as? LinearLayout)?.getChildAt(0)
+                    title != null && fullyVisible(title) && fullyVisible(candidate)
+                }
+                scenario.onActivity {
+                    assertTrue(candidate.isChecked)
+                    val activePicker = requireNotNull(picker)
+                    assertTrue(activePicker.confirmButton!!.isEnabled)
+                    assertTrue(activePicker.findViewById<View>(android.R.id.button2)!!.performClick())
+                    assertTrue(editor.isShowing)
+                }
+            } finally {
+                scenario.onActivity {
+                    picker?.dismiss()
+                    editor.dismiss()
+                }
+            }
         }
     }
 

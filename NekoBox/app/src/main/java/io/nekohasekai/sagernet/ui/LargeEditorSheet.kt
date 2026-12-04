@@ -35,7 +35,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
-import androidx.core.view.updatePadding
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
 import com.google.android.material.button.MaterialButton
@@ -53,8 +52,8 @@ internal open class RoundedBottomSheet(
 ) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
     private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
     private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
-    private val backdrop = FrameLayout(activity)
     private val screenPosition = IntArray(2)
+    private var sheetInsets = WindowInsetsCompat.CONSUMED
     private var allowDismiss = true
     protected val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -67,6 +66,14 @@ internal open class RoundedBottomSheet(
         // Keep touches in the sheet, including its padding, out of the backdrop.
         isClickable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val backdrop: FrameLayout = object : FrameLayout(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // Measure and place the card with the same margins. Changing parent padding
+            // from a layout listener can clip children still positioned by the old pass.
+            updatePanelMargins(this, MeasureSpec.getSize(heightMeasureSpec))
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
     }
 
     init {
@@ -87,16 +94,15 @@ internal open class RoundedBottomSheet(
                 isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
             }
         }
-        backdrop.setPadding(sideMargin, 0, sideMargin, bottomMargin)
         backdrop.addView(panel, FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM))
         backdrop.setOnClickListener { if (allowDismiss) cancel() }
         backdrop.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        ViewCompat.setOnApplyWindowInsetsListener(backdrop) { _, insets ->
-            applyInsets(insets)
+        ViewCompat.setOnApplyWindowInsetsListener(backdrop) { view, insets ->
+            if (sheetInsets != insets) {
+                sheetInsets = insets
+                view.requestLayout()
+            }
             insets
-        }
-        backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            applyInsets(ViewCompat.getRootWindowInsets(backdrop) ?: return@addOnLayoutChangeListener)
         }
         setContentView(backdrop)
         panel.requestFocus()
@@ -114,11 +120,11 @@ internal open class RoundedBottomSheet(
         setCancelable(enabled)
     }
 
-    private fun applyInsets(insets: WindowInsetsCompat) {
-        val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+    private fun updatePanelMargins(container: View, height: Int) {
+        val bars = sheetInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+        val ime = sheetInsets.getInsets(WindowInsetsCompat.Type.ime())
         val titleBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
-            backdrop.getLocationOnScreen(screenPosition)
+            container.getLocationOnScreen(screenPosition)
             val windowTop = screenPosition[1]
             it.getLocationOnScreen(screenPosition)
             screenPosition[1] + it.height - windowTop
@@ -126,15 +132,15 @@ internal open class RoundedBottomSheet(
         val bottom = maxOf(ime.bottom, bars.bottom) + bottomMargin
         val safeTop = bars.top + bottomMargin
         var top = maxOf(titleBottom + bottomMargin, safeTop)
-        if (backdrop.height > 0) {
-            val available = (backdrop.height - bottom - safeTop).coerceAtLeast(0)
+        if (height > 0) {
+            val available = (height - bottom - safeTop).coerceAtLeast(0)
             val minimum = minOf(context.editorDp(168), available)
             val preferred = (available * heightFraction).roundToInt()
             top = maxOf(top, safeTop + available - preferred)
                 .coerceAtMost(safeTop + available - minimum)
         }
-        backdrop.updatePadding(
-            left = bars.left + sideMargin, top = top, right = bars.right + sideMargin, bottom = bottom,
+        (panel.layoutParams as FrameLayout.LayoutParams).setMargins(
+            bars.left + sideMargin, top, bars.right + sideMargin, bottom,
         )
     }
 }
