@@ -87,7 +87,10 @@ internal object GroupNameOrder {
         false
     }
 
-    private object RegexWorkLimit : RuntimeException(null, null, false, false)
+    private object RegexWorkLimit : RuntimeException() {
+        // The four-argument constructor is unavailable on Android 5 and 6.
+        override fun fillInStackTrace(): Throwable = this
+    }
     private class BoundedLabel(private val text: String, private var left: Int = 8192) : CharSequence {
         override val length: Int get() = text.length
         override fun get(index: Int): Char {

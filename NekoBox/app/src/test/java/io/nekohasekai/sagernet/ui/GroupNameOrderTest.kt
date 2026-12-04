@@ -36,6 +36,12 @@ class GroupNameOrderTest {
         assertEquals(source.toSet(), ordered.toSet())
     }
 
+    @Test fun exhaustingTheRegexBudgetDoesNotPreventOrdinaryMatches() {
+        val source = listOf("a".repeat(1000) + "!", "short")
+        val matches = GroupNameOrder.searchClusters(source, "^(a+)+$|^short$", { it })
+        assertEquals(listOf(GroupNameOrder.Cluster("^short$", listOf("short"))), matches)
+    }
+
     @Test fun pre26FamiliesUseDirectSharedBrandsAndDecorativeLatinVariants() {
         val names = listOf("其他", "ik", "飞猪云", "iKuuu_V2", "飞猪聚合", "甲机场", "乙机场",
             "蓝猫检测", "中间·蓝猫", "蓝猫直连B", "飞猪云", "鸡哥网络", "鸡哥VPN")
