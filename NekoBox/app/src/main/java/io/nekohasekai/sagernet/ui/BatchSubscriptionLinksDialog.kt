@@ -6,6 +6,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
@@ -38,7 +39,7 @@ internal class BatchSubscriptionLinksDialog : DialogFragment() {
             maxLines = 7
             // A draft may contain access tokens; do not put it in view state or autofill.
             isSaveEnabled = false
-            if (android.os.Build.VERSION.SDK_INT >= 26) importantForAutofill = IMPORTANT_FOR_AUTOFILL_NO
+            if (android.os.Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
                 if (dest.length - (dend - dstart) + (end - start) > BatchSubscriptionLinks.MAX_INPUT_CHARS) {
                     // Reject the whole edit instead of silently saving a truncated URL.
@@ -82,7 +83,7 @@ internal class BatchSubscriptionLinksDialog : DialogFragment() {
             }
         }
         addAction(R.string.save) { save ->
-            val error = when (val result = BatchSubscriptionLinks.parse(input.text.orEmpty())) {
+            val error = when (val result = BatchSubscriptionLinks.parse(input.text ?: "")) {
                 is BatchSubscriptionLinks.Result.Valid -> {
                     val manager = parentFragmentManager
                     if (manager.isStateSaved) return@addAction
