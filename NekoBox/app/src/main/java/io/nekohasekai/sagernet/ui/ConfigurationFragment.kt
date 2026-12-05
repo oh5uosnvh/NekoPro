@@ -1961,6 +1961,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         override fun createFragment(position: Int): Fragment {
             return GroupFragment().apply {
                 proxyGroup = groupList[position]
+                arguments = Bundle().apply { putLong(GroupFragment.ARG_GROUP_ID, proxyGroup.id) }
                 groupFragments[proxyGroup.id] = this
                 if (position == selectedGroupIndex) {
                     selected = true
@@ -2036,6 +2037,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     class GroupFragment : Fragment() {
 
+        companion object {
+            internal const val ARG_GROUP_ID = "configuration.group.id"
+        }
+
         lateinit var proxyGroup: ProxyGroup
         var selected = false
 
@@ -2047,24 +2052,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             return LayoutProfileListBinding.inflate(inflater).root
         }
 
-        var adapter: ConfigurationAdapter? = null
-
         override fun onSaveInstanceState(outState: Bundle) {
             super.onSaveInstanceState(outState)
-
-            if (::proxyGroup.isInitialized) {
-                outState.putParcelable("proxyGroup", proxyGroup)
-            }
+            if (::proxyGroup.isInitialized) outState.putLong(ARG_GROUP_ID, proxyGroup.id)
         }
 
-        override fun onViewStateRestored(savedInstanceState: Bundle?) {
-            super.onViewStateRestored(savedInstanceState)
-
-            savedInstanceState?.getParcelable<ProxyGroup>("proxyGroup")?.also {
-                proxyGroup = it
-                onViewCreated(requireView(), null)
-            }
-        }
+        var adapter: ConfigurationAdapter? = null
 
         private val isEnabled: Boolean
             get() {
@@ -2096,9 +2089,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         override fun onResume() {
             super.onResume()
 
-            if (!::configurationListView.isInitialized) {
-                onViewCreated(requireView(), null)
-            }
+            if (adapter == null) return
             applyLayoutMode(animate = false)
             checkOrderMenu()
             configurationListView.requestFocus()
@@ -2224,8 +2215,25 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-            if (!::proxyGroup.isInitialized) return
+            super.onViewCreated(view, savedInstanceState)
+            if (::proxyGroup.isInitialized) {
+                bindGroupView(view)
+            } else {
+                // Full group metadata, including imported DNS/Hosts, can exceed Binder's
+                // saved-state limit. Restore only the stable ID and read the row off main.
+                val id = arguments?.getLong(ARG_GROUP_ID)?.takeIf { it > 0L }
+                    ?: savedInstanceState?.getLong(ARG_GROUP_ID)?.takeIf { it > 0L }
+                    ?: savedInstanceState?.getParcelable<ProxyGroup>("proxyGroup")?.id ?: return
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val restored = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(id) } ?: return@launch
+                    proxyGroup = restored
+                    bindGroupView(view)
+                    if (isResumed) checkOrderMenu()
+                }
+            }
+        }
 
+        private fun bindGroupView(view: View) {
             cancelCardDrag()
             cardTouchHelper?.attachToRecyclerView(null)
             adapter?.let {

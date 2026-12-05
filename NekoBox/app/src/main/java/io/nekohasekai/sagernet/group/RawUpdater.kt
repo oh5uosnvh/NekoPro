@@ -23,6 +23,8 @@ import io.nekohasekai.sagernet.fmt.v2ray.usesVlessXhttpEch
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.template.BuiltInTemplates
+import io.nekohasekai.sagernet.ui.GroupConfigSource
+import io.nekohasekai.sagernet.ui.LocalGroupDnsSource
 import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
@@ -130,48 +132,77 @@ object RawUpdater : GroupUpdater() {
     }
 
     private suspend fun <T> withSubscriptionResponse(
-        link: String, userAgent: String, forceProxy: Boolean, block: (libcore.HTTPResponse) -> T,
+        link: String, userAgent: String, forceProxy: Boolean, remainingMillis: Long,
+        block: (libcore.HTTPResponse) -> T,
     ): T {
         val client = Libcore.newHttpClient()
         try {
-            if (forceProxy) {
-                client.forceSocks5(DataStore.mixedPort)
-            } else {
-                // Only attempt local mixedPort if NekoPro's service actually owns the port.
-                if (DataStore.serviceState.started) {
-                    client.trySocks5(DataStore.mixedPort)
-                }
-                client.tryH3Direct()
-            }
+            if (forceProxy) client.forceSocks5(DataStore.mixedPort) else client.tryH3Direct()
             if (DataStore.appTLSVersion == "1.3") client.restrictedTLS()
-            val request = client.newRequest().apply {
-                if (DataStore.allowInsecureOnRequest) allowInsecure()
-                setURL(link)
-                setUserAgent(userAgent)
-            }
-            return awaitRead(request::cancel) { checkpoint ->
-                val result = block(request.execute())
-                checkpoint()
-                result
+            val request = client.newRequestWithTimeout(remainingMillis)
+            try {
+                if (DataStore.allowInsecureOnRequest) request.allowInsecure()
+                request.setURL(link)
+                request.setUserAgent(userAgent)
+                return awaitRead(request::cancel) { checkpoint ->
+                    val result = block(request.execute())
+                    checkpoint()
+                    result
+                }
+            } finally {
+                request.cancel()
             }
         } finally {
             client.close()
         }
     }
 
-    internal suspend fun loadEditableGroupConfig(groupId: Long): Pair<ProxyGroup?, StoredSubscriptionConfig?> =
-        SagerDatabase.instance.withTransaction {
-            val group = SagerDatabase.groupDao.getById(groupId) ?: return@withTransaction null to null
-            val stored = SubscriptionConfigStore.read(groupId)
-            if (stored != null || group.type != GroupType.BASIC || SubscriptionConfigStore.hasSourceFiles(groupId)) {
-                return@withTransaction group to stored
-            }
-            val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
-            val draft = RecoveredGroupConfig.from(profiles) ?: return@withTransaction group to null
-            group to StoredSubscriptionConfig(
-                groupId, draft.content, "", RecoveredGroupConfig.revision(group, profiles), draft.profileIds,
-            )
+    internal data class EditableGroupConfig(
+        val group: ProxyGroup,
+        val stored: StoredSubscriptionConfig?,
+        val draft: SubscriptionEditorFormat.Draft,
+        val canSave: Boolean = true,
+        val recovered: Boolean = false,
+        val recoveredRevision: Long? = null,
+        val excludedProfiles: Int = 0,
+        val sourceText: String = draft.text,
+    )
+
+    internal suspend fun loadEditableGroupConfig(groupId: Long): EditableGroupConfig? {
+        val group = SagerDatabase.groupDao.getById(groupId) ?: return null
+        if (group.type != GroupType.BASIC && group.type != GroupType.SUBSCRIPTION) return null
+        val stored = SubscriptionConfigStore.read(groupId)
+        if (stored != null) {
+            val yaml = stored.editorYaml?.let(GroupConfigSource::storedYaml)
+                ?: GroupConfigSource.storedYaml(stored.content)
+            if (yaml != null) return EditableGroupConfig(group, stored,
+                SubscriptionEditorFormat.Draft(yaml, SubscriptionEditorFormat.Format.YAML))
         }
+        val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
+        val oldLinks = stored?.content?.let(SubscriptionEditorFormat::storedLinks)
+        // Preserve an explicitly stored Basic native graph through the existing editor codec.
+        if (group.type == GroupType.BASIC && stored?.content?.trimStart()?.startsWith('{') == true &&
+            !GroupConfigSource.isDnsFragment(stored.content)) {
+            val graph = try {
+                SubscriptionEditorFormat.open(stored.content, preserveJsonGraph = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (graph != null) return EditableGroupConfig(group, stored, graph, sourceText = stored.content)
+        }
+        val recovered = RecoveredGroupConfig.from(profiles, preserveNativeGraph = stored == null && group.type == GroupType.BASIC)
+        val canReplaceSource = if (stored == null) !SubscriptionConfigStore.hasSourceFiles(groupId) else oldLinks != null
+        val canSave = canReplaceSource && (recovered != null || profiles.isEmpty() &&
+            (oldLinks != null || group.type == GroupType.SUBSCRIPTION && group.subscription != null))
+        val text = recovered?.content ?: oldLinks.orEmpty()
+        val sideband = stored?.configurationText?.takeIf(GroupConfigSource::isDnsFragment)
+        return EditableGroupConfig(group, stored, SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC),
+            canSave, recovered = recovered != null,
+            recoveredRevision = if (recovered != null && canSave) RecoveredGroupConfig.revision(group, profiles) else null,
+            excludedProfiles = profiles.size - (recovered?.profileIds?.size ?: 0), sourceText = text)
+    }
 
     /**
      * Validates and persists an editor draft with its node updates. For basic groups, the snapshot
@@ -186,6 +217,7 @@ object RawUpdater : GroupUpdater() {
         expectedSnapshotAtMs: Long? = null,
         editorYaml: String? = null,
         localDnsOverride: String? = null,
+        expectedRecoveredRevision: Long? = null,
     ): Int {
         currentCoroutineContext().ensureActive()
         val parsedProxies = validateEditableConfig(editedText, preserveJsonGraph = proxyGroup.type == GroupType.BASIC)
@@ -193,8 +225,10 @@ object RawUpdater : GroupUpdater() {
         val (group, count) = try {
             val current = checkNotNull(SagerDatabase.groupDao.getById(proxyGroup.id))
             check(current.type == proxyGroup.type)
-            if (current.type == GroupType.BASIC) {
-                current to commitImportedSnapshot(current.id, editedText, parsedProxies, expectedSnapshotAtMs, editorYaml, localDnsOverride)
+            val previous = SubscriptionConfigStore.read(current.id)
+            if (current.type == GroupType.BASIC || expectedRecoveredRevision != null || !previous?.ownedProfileIds.isNullOrEmpty()) {
+                current to commitImportedSnapshot(current.id, editedText, parsedProxies, expectedSnapshotAtMs, editorYaml,
+                    localDnsOverride, expectedRecoveredRevision)
             } else {
                 check(current.type == GroupType.SUBSCRIPTION)
                 checkSnapshotRevision(current.id, SubscriptionConfigStore.read(current.id), expectedSnapshotAtMs)
@@ -233,27 +267,30 @@ object RawUpdater : GroupUpdater() {
 
     private suspend fun commitImportedSnapshot(
         groupId: Long, source: String, nodes: List<AbstractBean>, expectedSnapshotAtMs: Long?, editorYaml: String?,
-        localDnsOverride: String?,
+        localDnsOverride: String?, expectedRecoveredRevision: Long?,
     ): Int {
-        BuiltInTemplates.formatImported(app, nodes)
+        if (expectedRecoveredRevision == null) BuiltInTemplates.formatImported(app, nodes)
         var previous: StoredSubscriptionConfig? = null
         var storedSource = false
         return try {
             SagerDatabase.instance.withTransaction {
                 val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
-                check(group.type == GroupType.BASIC)
                 val stored = SubscriptionConfigStore.read(groupId)
                 previous = stored
+                checkSnapshotRevision(groupId, stored, expectedSnapshotAtMs)
                 val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
-                val ownedIds = if (expectedSnapshotAtMs != null && expectedSnapshotAtMs < 0L) {
-                    checkSnapshotRevision(groupId, stored, 0L)
-                    check(RecoveredGroupConfig.revision(group, profiles) == expectedSnapshotAtMs) {
+                val ownedIds = if (expectedRecoveredRevision != null) {
+                    check(stored == null || SubscriptionEditorFormat.storedLinks(stored.content) != null &&
+                        stored.editorYaml?.let(GroupConfigSource::storedYaml) == null) {
+                        "Cannot replace the original configuration from a recovered draft"
+                    }
+                    check(RecoveredGroupConfig.revision(group, profiles) == expectedRecoveredRevision) {
                         "The group profiles changed while this draft was open"
                     }
-                    checkNotNull(RecoveredGroupConfig.from(profiles)).profileIds
+                    checkNotNull(RecoveredGroupConfig.from(profiles, preserveNativeGraph = stored == null && group.type == GroupType.BASIC)).profileIds
                 } else {
-                    checkSnapshotRevision(groupId, stored, expectedSnapshotAtMs)
-                    checkNotNull(stored).ownedProfileIds
+                    // A read-only legacy source can never gain ownership by editing its text.
+                    stored?.ownedProfileIds.orEmpty()
                 }
                 val sidebands = GroupYamlSidebands.read(editorYaml ?: source)
                 GroupDnsManagement.rememberEditorDns(group, localDnsOverride)
@@ -274,16 +311,23 @@ object RawUpdater : GroupUpdater() {
                 val matches = ImportedConfigProfiles.matches(existing.map { identity(it.requireBean()) }, nodes.map(::identity))
                 var nextOrder = SagerDatabase.proxyDao.nextOrder(group.id) ?: 1L
                 val newIds = nodes.mapIndexed { index, bean ->
-                    if (group.rewriteHosts) GroupHostMapping.rewrite(bean, hosts, true)
                     val entity = matches[index]?.let(existing::get)
+                    val unchanged = expectedRecoveredRevision != null && entity?.requireBean()?.let {
+                        it.name == bean.name && it == bean
+                    } == true
+                    if (group.rewriteHosts && !unchanged) GroupHostMapping.rewrite(bean, hosts, true)
                     if (entity == null) {
                         SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = group.id, userOrder = nextOrder++).apply {
                             putBean(bean)
                         })
                     } else {
                         val old = entity.requireBean()
-                        bean.customOutboundJson = old.customOutboundJson
-                        bean.customConfigJson = old.customConfigJson
+                        // Recovered links contain their exact persisted overlays; replacing a link
+                        // explicitly may change or clear them. Imported YAML keeps local overlays.
+                        if (expectedRecoveredRevision == null) {
+                            bean.customOutboundJson = old.customOutboundJson
+                            bean.customConfigJson = old.customConfigJson
+                        }
                         if (old.serverAddress != bean.serverAddress || old.serverPort != bean.serverPort) {
                             GroupDnsManagement.clearEndpointCache(entity)
                         }
@@ -376,8 +420,8 @@ object RawUpdater : GroupUpdater() {
             val failedStages = mutableSetOf<SubscriptionRefreshSelector.Stage>()
             val selected = SubscriptionRefreshSelector.select(
                 candidateUserAgents, adoptDns, requireAdoptedDns = false,
-                fetch = { ua ->
-                    withSubscriptionResponse(link, ua, forceProxy) { response ->
+                fetch = { ua, remainingMillis ->
+                    withSubscriptionResponse(link, ua, forceProxy, remainingMillis) { response ->
                         SubscriptionRefreshSelector.Response(
                             readBoundedResponseText(response),
                             Util.getStringBox(response.getHeader("Subscription-Userinfo")),

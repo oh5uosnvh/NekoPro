@@ -46,16 +46,13 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutSubscriptionConfigBinding
 import io.nekohasekai.sagernet.group.RawUpdater
-import io.nekohasekai.sagernet.group.RecoveredGroupConfig
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.GroupDnsManagement
-import io.nekohasekai.sagernet.group.LocalDnsHeader
 import io.nekohasekai.sagernet.group.SubscriptionEditorDns
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
@@ -85,7 +82,6 @@ import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
 import io.github.rosemoe.sora.R as SoraR
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
-import java.io.Reader
 import java.util.regex.PatternSyntaxException
 import kotlin.coroutines.resume
 
@@ -231,6 +227,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     nextDocuments.clear()
                 }
                 if (canSaveGroup && change.action != ContentChangeEvent.ACTION_SET_NEW_TEXT) hasUnsavedEdits = true
+                updateDnsAction()
                 invalidateOptionsMenu()
             }
             subscribeAlways(ScrollEvent::class.java) { event ->
@@ -646,7 +643,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         binding.configLoadingProgress.isVisible = isBusy && !converting
         val editable = ready && !isBusy
         updateEditorLayoutActions()
-        binding.btnExtractDns.isEnabled = editable
+        updateDnsAction()
         if (!editable) {
             cancelSearch()
             searchResults = null
@@ -733,51 +730,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
         } else getString(R.string.subscription_config_source_missing)
     }
 
-    private data class LocalGroupDocument(
-        val group: ProxyGroup,
-        val snapshot: StoredSubscriptionConfig?,
-        val recoveredContent: String? = null,
-        val canSave: Boolean = true,
-        val recoveredSubscriptionRevision: Long? = null,
-        val excludedProfiles: Int = 0,
-        val retainedSnapshot: StoredSubscriptionConfig? = null,
-    )
-
-    private suspend fun readLocalGroupDocument(): LocalGroupDocument? {
-        val (group, stored) = RawUpdater.loadEditableGroupConfig(groupId)
-        if (group == null || (group.type != GroupType.BASIC && group.type != GroupType.SUBSCRIPTION)) return null
-        if (stored != null && !GroupConfigSource.isDnsFragment(stored.content)) {
-            val excluded = if (stored.updatedAtMs < 0L) {
-                (SagerDatabase.proxyDao.countByGroup(groupId).toInt() - stored.ownedProfileIds.size).coerceAtLeast(0)
-            } else 0
-            return LocalGroupDocument(group, stored, excludedProfiles = excluded)
-        }
-        // Keep the existing Basic recovery/ownership contract. Subscription saves replace all rows.
-        val hasSourceFiles = SubscriptionConfigStore.hasSourceFiles(groupId)
-        if (group.type == GroupType.BASIC && !hasSourceFiles) {
-            // RawUpdater already tried to recover a Basic draft; no rows could be displayed.
-            return LocalGroupDocument(group, null, canSave = false,
-                excludedProfiles = SagerDatabase.proxyDao.countByGroup(groupId).toInt())
-        }
-        val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
-        val recovered = RecoveredGroupConfig.from(profiles)
-        // Never overwrite an unreadable or fragment-only legacy cache using a fallback draft.
-        val canSave = !hasSourceFiles && group.subscription != null && (profiles.isEmpty() || recovered?.let {
-            it.profileIds.size == profiles.size && profiles.none { profile -> profile.configBean != null }
-        } == true)
-        return LocalGroupDocument(
-            group, null, recovered?.content, canSave,
-            recoveredSubscriptionRevision = if (canSave) RecoveredGroupConfig.revision(group, profiles) else null,
-            excludedProfiles = profiles.size - (recovered?.profileIds?.size ?: 0),
-            // A fragment-only cache must not be overwritten, but still belongs in the preview.
-            retainedSnapshot = stored,
-        )
-    }
-
     private fun loadInitialSubscriptionConfig() {
         lifecycleScope.launch {
             try {
-                val local = withContext(Dispatchers.IO) { readLocalGroupDocument() }
+                val local = withContext(Dispatchers.IO) { RawUpdater.loadEditableGroupConfig(groupId) }
                 if (isFinishing || isDestroyed) return@launch
                 if (local == null) {
                     finish()
@@ -785,45 +741,40 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 }
                 basicGroup = local.group.type == GroupType.BASIC
                 canSaveGroup = local.canSave
-                snapshotAtMs = local.snapshot?.updatedAtMs ?: 0L
-                recoveredSubscriptionRevision = local.recoveredSubscriptionRevision
-                updateMetaBanner(local.snapshot?.takeIf { it.updatedAtMs >= 0L })
+                snapshotAtMs = local.stored?.updatedAtMs ?: 0L
+                recoveredSubscriptionRevision = local.recoveredRevision
+                updateMetaBanner(local.stored)
                 if (local.excludedProfiles > 0) {
-                    val message = if (snapshotAtMs < 0L || local.recoveredContent != null) {
-                        R.plurals.group_config_recovery_excluded
-                    } else R.plurals.group_config_recovery_none
+                    val message = if (local.recovered) R.plurals.group_config_recovery_excluded
+                        else R.plurals.group_config_recovery_none
                     binding.subscriptionConfigMeta.text = resources.getQuantityString(
                         message, local.excludedProfiles, local.excludedProfiles,
                     )
-                } else if (snapshotAtMs < 0L || local.recoveredContent != null) {
-                    binding.subscriptionConfigMeta.setText(R.string.group_config_recovery_complete)
-                }
-                val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
-                val overlays = withContext(Dispatchers.IO) {
-                    GroupDnsManagement.editorYamlOverrides(local.group, local.snapshot ?: local.retainedSnapshot)
-                }
-                val (draft, document) = try {
-                    withContext(Dispatchers.Default) {
-                        val opened = SubscriptionEditorFormat.open(
-                            source, local.retainedSnapshot?.configurationText ?: local.snapshot?.editorYaml,
-                            preserveJsonGraph = basicGroup,
-                        )
-                        val effective = SubscriptionEditorFormat.overlay(opened, overlays)
-                        effective to Content(effective.text, true)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // A non-editable legacy body must not be overwritten with an empty draft.
-                    canSaveGroup = false
+                } else if (local.recovered) {
+                    binding.subscriptionConfigMeta.setText(if (local.canSave) R.string.group_config_recovery_complete
+                        else R.string.group_config_recovery_read_only)
+                } else if (!local.canSave && local.stored != null && local.draft.text.isEmpty()) {
                     binding.subscriptionConfigMeta.setText(R.string.subscription_config_unsupported_format)
-                    SubscriptionEditorFormat.Draft("", Format.LINKS) to Content("", true)
+                }
+                val (draft, document) = withContext(Dispatchers.Default) {
+                    val effective = try {
+                        val overlays = withContext(Dispatchers.IO) {
+                            GroupDnsManagement.editorYamlOverrides(local.group, local.stored)
+                        }
+                        SubscriptionEditorFormat.overlay(local.draft, overlays)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        local.draft // A broken legacy overlay must not hide otherwise usable configuration.
+                    }
+                    effective to Content(effective.text, true)
                 }
                 if (isFinishing || isDestroyed) return@launch
                 editorFormat = draft.format
                 editorYamlContext = draft.yamlContext
                 initialDnsText = withContext(Dispatchers.Default) { SubscriptionEditorDns.text(draft) }
-                needsNormalization = canSaveGroup && source != draft.text
+                needsNormalization = canSaveGroup && local.recoveredRevision == null &&
+                    draft.format == Format.LINKS && local.stored?.content?.let { it != draft.text } == true
                 installOriginalText(draft.text, document)
                 ready = true
                 updateActions()
@@ -848,43 +799,25 @@ class SubscriptionConfigActivity : ThemedActivity() {
         }
     }
 
+    private fun updateDnsAction() {
+        val available = ready && jsonProfileId == null && conversionSourceFormat() == Format.YAML
+        binding.btnExtractDns.isVisible = available
+        binding.btnExtractDns.isEnabled = available && !isBusy
+    }
+
     private fun openDnsManager() {
-        if (!ready || isBusy) return
+        if (!binding.btnExtractDns.isEnabled || !binding.btnExtractDns.isVisible) return
         val document = currentEditorDocument()
         val version = documentVersion
-        val hasYaml = conversionSourceFormat() == Format.YAML
         lifecycleScope.launch {
-            val dns = withContext(Dispatchers.Default) {
-                if (hasYaml) LocalDnsHeader.inspect(editorReader(document.content), document.content.getLineString(0).take(100))
-                else document.yamlContext?.let(LocalDnsHeader::inspect)
+            val source = withContext(Dispatchers.Default) {
+                LocalGroupDnsSource.parse(document.content.toString())
             }
             if (version == documentVersion && !isFinishing && !isDestroyed) {
-                PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, dns,
-                    hostsSource = { if (hasYaml) document.content.toString() else document.yamlContext },
+                PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, source,
                     onSaved = ::reloadDnsOverrides)
             }
         }
-    }
-
-    /** Avoid copying or parsing the node list just to inspect the live editor header. */
-    private fun editorReader(document: Content) = object : Reader() {
-        private var line = 0
-        private var column = 0
-        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
-            if (length == 0) return 0
-            if (line >= document.lineCount) return -1
-            val count = minOf(length, document.getColumnCount(line) - column)
-            if (count > 0) {
-                document.getRegionOnLine(line, column, column + count, buffer, offset)
-                column += count
-                return count
-            }
-            line++
-            column = 0
-            buffer[offset] = '\n'
-            return 1
-        }
-        override fun close() = Unit
     }
 
     private fun reloadDnsOverrides(dnsChanged: Boolean, hostsChanged: Boolean) {
@@ -952,15 +885,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     val group = SagerDatabase.groupDao.getById(groupId)
                         ?: error("Subscription group no longer exists")
                     check(group.type == if (basicGroup) GroupType.BASIC else GroupType.SUBSCRIPTION)
-                    recoveredSubscriptionRevision?.let { expected ->
-                        check(RecoveredGroupConfig.revision(group, SagerDatabase.proxyDao.getByGroup(groupId)) == expected) {
-                            "The group profiles changed while this draft was open"
-                        }
-                    }
                     RawUpdater.applyEditedSubscriptionConfig(
                         group, draft.text, expectedSnapshotAtMs = snapshotAtMs,
                         editorYaml = draft.yamlContext.takeIf { draft.format == Format.LINKS },
                         localDnsOverride = dnsChange,
+                        expectedRecoveredRevision = recoveredSubscriptionRevision,
                     )
                 }
                 hasUnsavedEdits = false

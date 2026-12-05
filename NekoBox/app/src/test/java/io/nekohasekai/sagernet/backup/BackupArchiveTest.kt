@@ -47,6 +47,27 @@ class BackupArchiveTest {
         assertThrows(IllegalArgumentException::class.java) { BackupArchive.decode(zip) }
     }
 
+    @Test fun streamLeavesCallerInControlAndLimitsTheEntireZip() {
+        val zip = BackupArchive.zip(fixture)
+        var closed = false
+        val stream = object : java.io.ByteArrayInputStream(zip) {
+            override fun close() { closed = true }
+        }
+        assertEquals(fixture, BackupArchive.decode(stream))
+        assertFalse(closed)
+        val trailingData = object : java.io.InputStream() {
+            private var remaining = BackupArchive.MAX_BYTES
+            override fun read(): Int = if (remaining-- > 0) 0 else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (remaining <= 0) return -1
+                return minOf(remaining, len).also { remaining -= it }
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupArchive.decode(java.io.SequenceInputStream(zip.inputStream(), trailingData))
+        }
+    }
+
     @Test fun failedRestoreCanRestoreRawSubscriptionCacheExactly() {
         val temp = Files.createTempDirectory("backup-snapshot").toFile()
         try {

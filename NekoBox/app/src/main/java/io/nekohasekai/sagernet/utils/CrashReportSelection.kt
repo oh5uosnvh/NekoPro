@@ -2,7 +2,7 @@ package io.nekohasekai.sagernet.utils
 
 /** File naming and retention for the private crash archive. */
 internal object CrashReportSelection {
-    private val reportName = Regex("crash-([0-9]+)-([0-9]+)-(java|java-system|native|anr)\\.log")
+    private val reportName = Regex("crash-([0-9]+)-([0-9]+)-(java|java-system|native|anr|low-memory)\\.log")
 
     data class Id(val name: String, val timestamp: Long, val pid: Int, val kind: String)
 

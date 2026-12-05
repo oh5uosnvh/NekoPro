@@ -114,6 +114,7 @@ internal object CrashReports {
                 ApplicationExitInfo.REASON_CRASH -> "java-system"
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "native"
                 ApplicationExitInfo.REASON_ANR -> "anr"
+                ApplicationExitInfo.REASON_LOW_MEMORY -> if (exit.processName == context.packageName) "low-memory" else continue
                 else -> continue
             }
             // The synchronous handler has the useful Java stack. Keep it ahead of an OS summary.

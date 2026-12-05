@@ -72,8 +72,9 @@ class SubscriptionConfigPerformanceTest {
                     lateinit var toolbar: Toolbar
                     lateinit var dnsButton: View
                     frame(scenario, "$label: local document ready (editable=$editable)", {
-                        dnsButton.isEnabled && editor.isEditable == editable &&
-                            toolbar.findViewById<View>(R.id.action_apply) != null
+                        !dnsButton.isShown && editor.isEditable == editable &&
+                            toolbar.findViewById<View>(R.id.action_apply) != null &&
+                            (expected.isEmpty() || editor.text.toString().contains(expected))
                     }) { activity ->
                         editor = activity.findViewById(R.id.editor)
                         toolbar = activity.findViewById(R.id.toolbar)
@@ -120,10 +121,10 @@ class SubscriptionConfigPerformanceTest {
             val fragment = "dns: {nameserver: [https://example.test/dns-query]}\nhosts: {node.example: '192.0.2.52'}"
             SubscriptionConfigStore.save(id, fragment, "legacy")
             assertLocalEditor("legacy DNS fragment, stored node", "socks5://node.example:1080", editable = false)
-            // A row with an option the standard SOCKS URI cannot represent is excluded from recovery.
+            // A persisted SOCKS option with no standard URI representation gets a local envelope.
             SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = id).putBean(SOCKSBean().apply {
-                name = "Excluded Node"
-                serverAddress = "excluded.example"
+                name = "Local Envelope"
+                serverAddress = "local-envelope.example"
                 serverPort = 1080
                 sUoT = true
                 initializeDefaultValues()
@@ -143,8 +144,8 @@ class SubscriptionConfigPerformanceTest {
                 }
                 scenario.onActivity { activity ->
                     initial = editor.text.toString()
-                    assertFalse(initial.contains("excluded.example"))
-                    assertEquals(app.resources.getQuantityString(R.plurals.group_config_recovery_excluded, 1, 1), meta.text.toString())
+                    assertTrue(initial.lineSequence().any { it.startsWith("sn://socks?") })
+                    assertEquals(app.getString(R.string.group_config_recovery_read_only), meta.text.toString())
                     assertFalse(saveEnabled())
                     val convert = activity.buildEditorOverflow(toolbar).findItem(R.id.action_config_convert)
                     assertTrue(convert.isEnabled && activity.onOptionsItemSelected(convert))
@@ -264,6 +265,9 @@ class SubscriptionConfigPerformanceTest {
                             visibleIds.toSet())
                         assertEquals(3, visibleIds.size)
                         val action = menu.findItem(R.id.action_config_convert)
+                        val detect = activity.findViewById<View>(R.id.btn_extract_dns)
+                        assertEquals(!toYaml, detect.isShown)
+                        assertEquals(!toYaml, detect.isEnabled)
                         assertEquals(app.getString(title), action.title.toString())
                         assertTrue(action.isEnabled && activity.onOptionsItemSelected(action))
                     }
@@ -301,8 +305,15 @@ class SubscriptionConfigPerformanceTest {
             }
             ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
                 lateinit var editor: CodeEditor
-                frame(scenario, "reopen saved links", { editor.isEditable && editor.text.toString() == expected }) {
+                val retainedYaml = checkNotNull(SubscriptionConfigStore.read(id)?.editorYaml)
+                frame(scenario, "reopen actual retained YAML instead of the link view", {
+                    editor.isEditable && editor.text.toString() == retainedYaml
+                }) {
                     editor = it.findViewById(R.id.editor)
+                }
+                scenario.onActivity { activity ->
+                    val detect = activity.findViewById<View>(R.id.btn_extract_dns)
+                    assertTrue(detect.isShown && detect.isEnabled)
                 }
             }
         } finally {

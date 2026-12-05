@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="group_config_recovery_complete">Recovered from current profiles</string>
+    <string name="group_config_recovery_read_only">Recovered from current profiles. Read-only to protect the existing source.</string>
     <plurals name="group_config_recovery_excluded">
         <item quantity="one">Recovered · %d profile omitted</item>
         <item quantity="other">Recovered · %d profiles omitted</item>

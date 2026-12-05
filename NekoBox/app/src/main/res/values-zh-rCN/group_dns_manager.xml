@@ -9,7 +9,7 @@
     <string name="group_dns_manager_current">当前分组·%1$s</string>
     <string name="group_dns_manager_pick">选择分组</string>
     <string name="group_dns_manager_searching_groups">正在检查本地分组配置…</string>
-    <string name="group_dns_manager_no_groups">本地没有包含可用 DoH 或 Hosts 设置的分组。</string>
+    <string name="group_dns_manager_no_groups">没有保存 Clash 或 Mihomo YAML 配置的本地分组。</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">启用分组 DoH</string>

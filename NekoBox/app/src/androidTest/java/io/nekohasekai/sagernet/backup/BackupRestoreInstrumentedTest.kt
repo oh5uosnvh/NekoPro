@@ -214,6 +214,35 @@ class BackupRestoreInstrumentedTest {
         assertEquals(before, BackupRepository.export(all))
     }
 
+    @Test fun repeatedLargeZipRecoveryKeepsEveryGroupAndRemapsAChainAcrossBatches() {
+        seed()
+        val groups = (1L..160L).map { ProxyGroup(id = it, name = "stress-group-$it", userOrder = it) }
+        val count = 10_001
+        val profiles = (1..count).map { node(it.toLong(), 1L + (it - 1) % groups.size, "fixture-$it") }
+        val chain = ProxyEntity(id = count + 1L, groupId = 1L)
+            .putBean(io.nekohasekai.sagernet.fmt.internal.ChainBean().apply {
+                proxies = mutableListOf(1L, count.toLong())
+            })
+        val json = envelope().put("groups", array(*groups.toTypedArray()))
+            .put("profiles", array(*(profiles + chain).toTypedArray()).put("!malformed"))
+        val zip = BackupArchive.zip(json.toString())
+        repeat(3) {
+            val plan = BackupRepository.prepareRecovery(BackupRepository.parse(zip.inputStream()),
+                BackupRepository.Selection(true, false, false))
+            assertEquals(BackupRepository.RecordCount(count + 1, 1), plan.recovery!!.profiles)
+            val added = BackupRepository.append(plan)
+            assertEquals(groups.size, added.size)
+            val storedChain = SagerDatabase.proxyDao.getByGroup(added.first().id).single { it.chainBean != null }
+            val firstAndLast = checkNotNull(checkNotNull(storedChain.chainBean).proxies)
+            assertEquals(listOf("fixture-1", "fixture-$count"),
+                firstAndLast.map { id -> SagerDatabase.proxyDao.getById(id)?.requireBean()?.name })
+            assertEquals(listOf(1L, count.toLong()), plan.profiles!!.last().chainBean!!.proxies)
+            assertEquals((it + 1L) * (count + 1),
+                SagerDatabase.proxyDao.getAllIds().size.toLong())
+        }
+        assertEquals("before", PublicDatabase.kvPairDao.all().single().string)
+    }
+
     private fun node(id: Long, groupId: Long, label: String): ProxyEntity = ProxyEntity(id = id, groupId = groupId)
         .putBean(io.nekohasekai.sagernet.fmt.socks.SOCKSBean().apply {
             initializeDefaultValues(); name = label; serverAddress = "proxy.example"

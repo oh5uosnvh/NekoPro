@@ -6,8 +6,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** Selects a whole response for a refresh; never borrows nodes, DNS or headers from another UA. */
 internal object SubscriptionRefreshSelector {
@@ -24,22 +27,37 @@ internal object SubscriptionRefreshSelector {
 
     suspend fun <N> select(
         userAgents: List<String>, autoAdoptDns: Boolean, requireAdoptedDns: Boolean,
-        fetch: suspend (String) -> Response, parse: suspend (String) -> Parsed<N>,
-        addresses: (N) -> Iterable<String>, onFailure: (Stage) -> Unit,
+        fetch: suspend (userAgent: String, remainingMillis: Long) -> Response,
+        parse: suspend (String) -> Parsed<N>, addresses: (N) -> Iterable<String>,
+        onFailure: (Stage) -> Unit, timeSource: TimeSource = TimeSource.Monotonic,
     ): Snapshot<N>? {
+        val deadline = timeSource.markNow() + 10.seconds
+        fun remainingMillis() = (-deadline.elapsedNow()).inWholeMilliseconds
         var fallback: Snapshot<N>? = null
         var fallbackRank = -1
         var validNodesWithoutDns = false
         val visitedBodies = hashSetOf<ByteBuffer>()
         val digest = MessageDigest.getInstance("SHA-256")
 
-        suspend fun download(ua: String): Response? = try {
-            fetch(ua)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
+        suspend fun download(ua: String): Response? {
             currentCoroutineContext().ensureActive()
-            null
+            val remaining = remainingMillis()
+            if (remaining <= 0) return null
+            return try {
+                // Bound the whole fetch, including the response body, by the same deadline
+                // for every UA. Only this timeout is a download failure; user cancellation
+                // still escapes to GroupUpdater, without displaying a download error.
+                withTimeoutOrNull(remaining) {
+                    val requestBudget = remainingMillis()
+                    if (requestBudget <= 0) null
+                    else fetch(ua, requestBudget).takeUnless { deadline.hasPassedNow() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                null
+            }
         }
 
         suspend fun consider(ua: String, response: Response?): Snapshot<N>? {
@@ -97,9 +115,11 @@ internal object SubscriptionRefreshSelector {
         // Cancel a speculative request once its earlier sibling wins; the transport's
         // cancellation handler owns releasing the in-flight response body.
         for (pair in userAgents.drop(1).chunked(2)) {
+            val remaining = remainingMillis()
+            if (remaining <= 0) break
             val selected = coroutineScope {
                 val first = async { download(pair[0]) }
-                val second = pair.getOrNull(1)?.let { ua ->
+                val second = pair.getOrNull(1)?.takeIf { remaining > FALLBACK_STAGGER_MS }?.let { ua ->
                     async { delay(FALLBACK_STAGGER_MS); download(ua) }
                 }
                 try {

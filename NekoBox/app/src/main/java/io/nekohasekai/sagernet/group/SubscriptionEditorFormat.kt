@@ -108,6 +108,14 @@ internal object SubscriptionEditorFormat {
         return plain.takeIf(::isLinkDocument)
     }
 
+    /** A known node-list cache may be replaced; an opaque source or sideband cannot. */
+    internal fun storedLinks(text: String): String? {
+        bounded(text)
+        val plain = text.removePrefix("\uFEFF")
+        if (isLinkDocument(plain)) return text
+        return if (':' !in plain) unwrap(plain) else null
+    }
+
     /** Classify the current buffer rather than assuming its original format after a paste/edit. */
     fun edited(text: String, originalFormat: Format, yamlContext: String?): Draft {
         bounded(text)

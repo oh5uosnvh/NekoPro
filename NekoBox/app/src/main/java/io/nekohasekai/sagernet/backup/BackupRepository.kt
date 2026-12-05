@@ -11,6 +11,7 @@ import moe.matsuri.nb4a.utils.Util
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -55,8 +56,10 @@ object BackupRepository {
         return out.toString(2).also { require(it.toByteArray().size <= BackupArchive.MAX_BYTES) { "Backup exceeds size limit" } }
     }
 
-    fun parse(bytes: ByteArray): JSONObject {
-        val json = BackupArchive.decode(bytes)
+    fun parse(bytes: ByteArray): JSONObject = parse(bytes.inputStream())
+
+    fun parse(input: InputStream): JSONObject {
+        val json = BackupArchive.decode(input)
         val content = try {
             JSONObject(json)
         } catch (_: org.json.JSONException) {
@@ -269,28 +272,39 @@ object BackupRepository {
             }
             val groupIdMap = mutableMapOf<Long, Long>()
             val groupMax = if (groups.isEmpty()) 0 else groupDao.allGroups().maxOfOrNull { it.userOrder } ?: 0
-            for ((index, group) in groups.sortedWith(compareBy(ProxyGroup::userOrder, ProxyGroup::id)).withIndex()) {
+            val orderedGroups = groups.sortedWith(compareBy(ProxyGroup::userOrder, ProxyGroup::id))
+            for ((index, group) in orderedGroups.withIndex()) {
                 val copy = group.copy(id = 0, userOrder = nextOrder(groupMax, index),
                     ungrouped = false, frontProxy = -1, landingProxy = -1)
                 copy.id = groupDao.createGroup(copy)
                 groupIdMap[group.id] = copy.id
                 added += copy
             }
-            val profileIdMap = mutableMapOf<Long, Long>()
-            val copies = profiles.map { profile ->
-                // Clone chain beans so the source plan is reusable after success or rollback.
-                profile.copy(id = 0, groupId = groupIdMap.getValue(profile.groupId), chainBean = profile.chainBean?.clone())
+            val profileIdMap = HashMap<Long, Long>(profiles.size)
+            val chains = mutableListOf<ProxyEntity>()
+            // Bound Room's temporary copies and ID lists while keeping one transaction.
+            for (start in profiles.indices step 512) {
+                val batch = profiles.subList(start, minOf(start + 512, profiles.size))
+                val copies = batch.map { it.copy(id = 0, groupId = groupIdMap.getValue(it.groupId)) }
+                val inserted = proxyDao.insertAndGetIds(copies)
+                check(inserted.size == copies.size)
+                for (index in copies.indices) {
+                    val id = inserted[index]
+                    profileIdMap[batch[index].id] = id
+                    if (copies[index].chainBean != null) chains += copies[index].copy(id = id)
+                }
             }
-            val insertedIds = if (copies.isEmpty()) emptyList() else proxyDao.insertAndGetIds(copies)
-            profiles.zip(insertedIds).forEach { (profile, id) -> profileIdMap[profile.id] = id }
             fun remap(id: Long): Long = if (id > 0) profileIdMap.getValue(id) else id
-            val chains = copies.zip(insertedIds).mapNotNull { (profile, id) ->
-                val chain = profile.chainBean ?: return@mapNotNull null
-                chain.proxies = chain.proxies.orEmpty().map(::remap).toMutableList()
-                profile.copy(id = id)
+            for (start in chains.indices step 512) {
+                val batch = chains.subList(start, minOf(start + 512, chains.size)).map { profile ->
+                    // Reusable plan: remapping IDs must not mutate the source beans.
+                    profile.copy(chainBean = checkNotNull(profile.chainBean).clone().apply {
+                        proxies = proxies.orEmpty().map(::remap).toMutableList()
+                    })
+                }
+                check(proxyDao.updateProxy(batch) == batch.size)
             }
-            if (chains.isNotEmpty()) check(proxyDao.updateProxy(chains) == chains.size)
-            groups.sortedWith(compareBy(ProxyGroup::userOrder, ProxyGroup::id)).zip(added).forEach { (group, copy) ->
+            orderedGroups.zip(added).forEach { (group, copy) ->
                 copy.frontProxy = remap(group.frontProxy)
                 copy.landingProxy = remap(group.landingProxy)
                 groupDao.updateGroup(copy)

@@ -30,8 +30,8 @@ import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
-import io.nekohasekai.sagernet.widget.ContentSwap
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 
 class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItemClickListener {
 
@@ -282,13 +282,26 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     inner class RuleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>(), ProfileManager.RuleListener {
 
         val ruleList = ArrayList<RuleEntity>()
+        private val rowChanged = Any()
+        private val rowRevision = AtomicLong()
+
         suspend fun reload() {
+            val revision = rowRevision.get()
             val rules = withContext(Dispatchers.IO) { ProfileManager.getRules() }
             ruleListView.post {
                 if (view == null || ruleListView.adapter !== this) return@post
+                // A saved choice received while this snapshot was loading makes it stale.
+                if (rowRevision.get() != revision) {
+                    viewLifecycleOwner.lifecycleScope.launch { reload() }
+                    return@post
+                }
+                // A resume refresh (including return from the profile picker) must not replace
+                // visible holders before they can animate their old outbound label.
+                val sameRows = rules.size == ruleList.size && rules.indices.all { rules[it].id == ruleList[it].id }
                 ruleList.clear()
                 ruleList.addAll(rules)
-                ruleAdapter.notifyDataSetChanged()
+                if (!sameRows) notifyDataSetChanged()
+                else if (rules.isNotEmpty()) notifyItemRangeChanged(1, rules.size, rowChanged)
             }
         }
 
@@ -320,6 +333,11 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             } else if (holder is RuleHolder) {
                 holder.bind(ruleList[position - 1])
             }
+        }
+
+        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            if (holder is RuleHolder) holder.routeOutbound.recycle()
+            super.onViewRecycled(holder)
         }
 
         override fun getItemCount(): Int {
@@ -379,14 +397,18 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
 
         override suspend fun onUpdated(rule: RuleEntity) {
+            rowRevision.incrementAndGet()
             ruleListView.post {
+                if (view == null || ruleListView.adapter !== this) return@post
                 val index = ruleList.indexOfFirst { it.id == rule.id }
                 if (index < 0) return@post
                 // Quick outbound changes must not undo an in-progress reorder or switch interaction.
-                val visible = ruleList[index]
-                ruleList[index] = rule.copy(userOrder = visible.userOrder)
-                // Keep the same holder so the old outbound text can exit before the new one enters.
-                ruleAdapter.notifyItemChanged(index + 1, rule.id)
+                val updated = rule.copy(userOrder = ruleList[index].userOrder)
+                if (ruleList[index] != updated) {
+                    ruleList[index] = updated
+                    // A non-null payload keeps this a same-holder update, not a card crossfade.
+                    notifyItemChanged(index + 1, rowChanged)
+                }
                 needReload()
             }
         }
@@ -429,32 +451,24 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             lateinit var rule: RuleEntity
             val profileName = binding.profileName
             val profileType = binding.profileType
-            val routeOutbound = binding.routeOutbound
-            private val outboundMotion by lazy { ContentSwap(routeOutbound.parent as ViewGroup) }
+            internal val routeOutbound = binding.routeOutbound
             val editButton = binding.edit
             val shareLayout = binding.share
             val enableSwitch = binding.enable
 
             fun bind(ruleEntity: RuleEntity) {
-                val sameRule = ::rule.isInitialized && rule.id == ruleEntity.id
                 rule = ruleEntity
-                profileName.text = rule.displayName()
-                profileType.text = rule.mkSummary()
-                val label = rule.displayOutbound()
-                val color = ContextCompat.getColor(itemView.context, RouteOutboundMenu.color(rule.outbound))
-                val bindOutbound = {
-                    routeOutbound.text = label
-                    routeOutbound.setTextColor(color)
-                }
-                if (sameRule && (routeOutbound.text.toString() != label || routeOutbound.currentTextColor != color)) {
-                    outboundMotion.change(routeOutbound, routeOutbound, update = bindOutbound)
-                } else {
-                    if (!sameRule) outboundMotion.finish()
-                    bindOutbound()
-                }
+                val name = rule.displayName()
+                if (profileName.text.toString() != name) profileName.text = name
+                val summary = rule.mkSummary()
+                if (profileType.text.toString() != summary) profileType.text = summary
+                routeOutbound.bind(rule.id, RouteOutboundLabel(
+                    rule.outbound,
+                    rule.displayOutbound(),
+                    ContextCompat.getColor(itemView.context, RouteOutboundMenu.color(rule.outbound)),
+                ))
                 routeOutbound.isClickable = true
                 routeOutbound.isFocusable = true
-                routeOutbound.contentDescription = getString(R.string.route_quick_choose, rule.displayOutbound())
                 routeOutbound.setOnClickListener { anchor ->
                     showQuickOutbound(anchor, rule.id, rule.outbound)
                 }

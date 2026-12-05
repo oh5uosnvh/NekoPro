@@ -70,7 +70,7 @@ class SubscriptionRefreshHttpTest {
     private suspend fun select(
         server: MockWebServer, strict: Boolean = false, onParse: (String) -> Unit = {}, afterRead: (String) -> Unit = {},
     ) = SubscriptionRefreshSelector.select(
-        uas, true, strict, fetch = { ua -> fetch(server, ua).also { afterRead(ua) } },
+        uas, true, strict, fetch = { ua, _ -> fetch(server, ua).also { afterRead(ua) } },
         parse = { body -> onParse(body); parse(body) }, addresses = { listOf(it) }, onFailure = {},
     )
 
@@ -215,7 +215,7 @@ class SubscriptionRefreshHttpTest {
         val stages = mutableListOf<SubscriptionRefreshSelector.Stage>()
         val result = SubscriptionRefreshSelector.select<String>(
             listOf("network", "malformed", "empty"), autoAdoptDns = false, requireAdoptedDns = false,
-            fetch = { ua ->
+            fetch = { ua, _ ->
                 if (ua == "network") throw java.io.IOException("Network fixture error")
                 SubscriptionRefreshSelector.Response(ua, "", "", "")
             },

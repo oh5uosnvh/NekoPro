@@ -233,7 +233,8 @@ abstract class GroupUpdater {
                     GroupManager.postReload(groupId)
                     val proxyGroup = SagerDatabase.groupDao.getById(groupId) ?: return@withContext false
                     val subscription = proxyGroup.subscription ?: return@withContext false
-                    val connected = DataStore.serviceState.connected
+                    val serviceState = DataStore.serviceState
+                    val connected = serviceState.connected
                     val userInterface = GroupManager.userInterface
 
                     if (!byUser && subscription.updateWhenConnectedOnly == true && !connected) {
@@ -245,8 +246,9 @@ abstract class GroupUpdater {
                         }
                     }
 
-                    // Never bypass the local proxy if the VPN drops during a connected update.
-                    val forceProxy = connected || DataStore.serviceState.connected
+                    // Pin one route for the whole refresh, including all alternate User-Agents.
+                    // Connecting may already own mixedPort; never try it with a direct fallback.
+                    val forceProxy = serviceState.started || DataStore.serviceState.started
                     try {
                         RawUpdater.doUpdate(proxyGroup, subscription, userInterface, byUser, forceProxy)
                     } catch (e: CancellationException) {

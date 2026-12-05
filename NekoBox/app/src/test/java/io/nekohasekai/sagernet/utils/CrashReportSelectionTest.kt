@@ -9,6 +9,7 @@ class CrashReportSelectionTest {
         assertNotNull(CrashReportSelection.parse("crash-14502-27-java-system.log"))
         assertNotNull(CrashReportSelection.parse("crash-14502-27-native.log"))
         assertNotNull(CrashReportSelection.parse("crash-14502-27-anr.log"))
+        assertEquals("low-memory", CrashReportSelection.parse("crash-14502-27-low-memory.log")?.kind)
         for (invalid in listOf("../crash-14502-27-java.log", "/crash-14502-27-java.log",
             "crash-14502-27-java.log.new", "crash-14502-27-java.log.shown", "crash-1-999999999999-java.log")) {
             assertNull(invalid, CrashReportSelection.parse(invalid))

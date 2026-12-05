@@ -6,7 +6,9 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.LocalDnsHeader
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
+import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import java.io.StringReader
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
@@ -29,11 +31,18 @@ internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
 }
 
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
-internal class LocalGroupDnsSource private constructor(val inlineNodes: List<String>) {
+internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>) {
+    fun dnsCandidates() = LocalDnsHeader.inspect(text).localDnsCandidates()
+
     companion object {
+        /** Prefer the real retained YAML view, not a DNS/Hosts sideband extracted from it. */
+        fun fromSnapshot(snapshot: StoredSubscriptionConfig?): LocalGroupDnsSource? =
+            snapshot?.let { parse(it.editorYaml) ?: parse(it.content) }
+
         fun parse(source: String?): LocalGroupDnsSource? {
             val text = source?.removePrefix("\uFEFF") ?: return null
-            if (text.isBlank() || text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES) return null
+            if (text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES ||
+                !("proxies" in text || "proxy-providers" in text)) return null
             if (text.firstOrNull { !it.isWhitespace() } == '{' && isJsonObject(text)) return null
             val options = LoaderOptions().apply {
                 isAllowDuplicateKeys = false
@@ -51,11 +60,14 @@ internal class LocalGroupDnsSource private constructor(val inlineNodes: List<Str
                 null
             } ?: return null
             val proxies = root["proxies"] as? List<*>
-            val addresses = proxies.orEmpty().mapNotNull {
-                ((it as? Map<*, *>)?.get("server") as? String)?.takeIf(String::isNotBlank)
-            }
-            if (addresses.isEmpty() && (root["proxy-providers"] as? Map<*, *>).isNullOrEmpty()) return null
-            return LocalGroupDnsSource(addresses)
+            val rows = proxies.orEmpty().filterIsInstance<Map<*, *>>()
+            val providers = root["proxy-providers"] as? Map<*, *>
+            val hasProxy = rows.any { row -> (row["type"] as? String)?.isNotBlank() == true ||
+                (row["server"] as? String)?.isNotBlank() == true }
+            val hasProvider = providers?.values?.any { it is Map<*, *> && it.isNotEmpty() } == true
+            if (!hasProxy && !hasProvider) return null
+            val addresses = rows.mapNotNull { (it["server"] as? String)?.takeIf(String::isNotBlank) }
+            return LocalGroupDnsSource(source, addresses)
         }
 
         private fun isJsonObject(text: String): Boolean = try {

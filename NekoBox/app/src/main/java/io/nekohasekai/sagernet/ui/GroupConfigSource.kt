@@ -1,12 +1,24 @@
 package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.group.GroupHosts
+import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
 
 /** Old cache files can hold only an extracted DNS/Hosts section. */
 internal object GroupConfigSource {
     private val dnsOrHostsKey = Regex("""(?m)(?:^[\t ]*(?:---[\t ]+)?|[{,][\t ]*)['"]?(?:dns|hosts)['"]?[\t ]*:""")
     private val nodeListAtRoot = Regex("""(?m)^(?:proxies|proxy-providers|outbounds|endpoints)[\t ]*:""")
     private val surgeDns = Regex("""(?i)(?:doh-server|dns-server|encrypted-dns-server)\s*=.*""")
+
+    /** Keep the fast path for large, already stored block YAML, including legacy rules-only
+     * documents. This is an editor format hint, not the stricter DoH/Hosts eligibility check. */
+    fun storedYaml(source: String): String? {
+        val first = source.removePrefix("\uFEFF").lineSequence().map(String::trimStart).firstOrNull {
+            it.isNotBlank() && !it.startsWith('#') && !it.startsWith('%') && it != "---" && !it.startsWith("--- #")
+        } ?: return null
+        if (first.startsWith('{')) return LocalGroupDnsSource.parse(source)?.text
+        return source.takeIf { SubscriptionEditorFormat.lineFormat(first) == SubscriptionEditorFormat.Format.YAML &&
+            !isDnsFragment(source) }
+    }
 
     fun isDnsFragment(source: String): Boolean {
         val text = source.removePrefix("\uFEFF")

@@ -9,7 +9,7 @@
     <string name="group_dns_manager_current">Current group · %1$s</string>
     <string name="group_dns_manager_pick">Choose a group</string>
     <string name="group_dns_manager_searching_groups">Checking local group configurations…</string>
-    <string name="group_dns_manager_no_groups">No local groups have usable DoH or Hosts settings.</string>
+    <string name="group_dns_manager_no_groups">No groups have a local Clash or Mihomo YAML configuration.</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">Enable group DoH</string>

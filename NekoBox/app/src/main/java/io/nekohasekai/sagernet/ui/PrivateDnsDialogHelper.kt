@@ -26,7 +26,6 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
-import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyGroup
@@ -34,8 +33,6 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupHosts
-import io.nekohasekai.sagernet.group.GroupDnsPolicy
-import io.nekohasekai.sagernet.group.LocalDnsHeader
 import io.nekohasekai.sagernet.group.GroupYamlSidebands
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
@@ -62,24 +59,24 @@ object PrivateDnsDialogHelper {
         owner.lifecycleScope.launch {
             val selected = withContext(Dispatchers.IO) {
                 SagerDatabase.groupDao.getById(selectedId)?.takeIf(GroupDnsTargetPolicy::eligible)?.let { group ->
-                    val dns = loadTarget(group, includeHosts = hosts)
-                    if (hosts || GroupDnsTargetPolicy.hasContent(dns.target, forHosts = false)) dns else loadTarget(group)
+                    loadTarget(group, includeHosts = hosts, requireClash = true)
                 }
             }
             fun canShow() = fragment.viewLifecycleOwnerLiveData.value === owner && !activity.isFinishing && !activity.isDestroyed
             if (!canShow()) return@launch
-            if (selected != null && GroupDnsTargetPolicy.hasContent(selected.target, forHosts = true.takeIf { hosts })) {
+            if (selected != null) {
                 presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = { _, _ -> onSaved?.invoke() })
                 return@launch
             }
-            showGroupChoices(activity, owner, forHosts = true.takeIf { hosts }) { group ->
-                if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false, onSaved = { _, _ -> onSaved?.invoke() })
+            showGroupChoices(activity, owner) { group ->
+                if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false,
+                    onSaved = { _, _ -> onSaved?.invoke() }, requireClash = true)
             }
         }
     }
 
     private fun showGroupChoices(
-        activity: AppCompatActivity, owner: LifecycleOwner, forHosts: Boolean?, onChosen: (ProxyGroup) -> Unit,
+        activity: AppCompatActivity, owner: LifecycleOwner, onChosen: (ProxyGroup) -> Unit,
     ) {
         val rows = candidateRows(activity)
         val picker = BottomChoiceSheet(
@@ -104,11 +101,11 @@ object PrivateDnsDialogHelper {
                 SagerDatabase.groupDao.allGroups().filter { group ->
                     ensureActive()
                     GroupDnsTargetPolicy.eligible(group) && try {
-                        GroupDnsTargetPolicy.hasContent(loadTarget(group).target, forHosts)
+                        GroupDnsTargetPolicy.canPick(group, LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id)))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        // An unreadable profile must not prevent other local groups from appearing.
+                        // An unreadable snapshot must not prevent other local groups from appearing.
                         false
                     }
                 }
@@ -173,7 +170,7 @@ object PrivateDnsDialogHelper {
     private fun AppCompatActivity.dnsSheetAnchor(): View? =
         if (this is MainActivity) activePageAppBar() else findViewById(R.id.appbar)
 
-    /** An editor policy, even an empty one, is authoritative over local disk. */
+    /** Explicit per-group entry also permits manual editing on groups without a YAML source. */
     fun showManagerForGroup(
         activity: AppCompatActivity,
         groupId: Long,
@@ -184,10 +181,9 @@ object PrivateDnsDialogHelper {
     internal fun showManagerForEditor(
         activity: AppCompatActivity,
         groupId: Long,
-        dns: GroupDnsPolicy?,
-        hostsSource: (() -> String?)?,
+        editorSource: LocalGroupDnsSource?,
         onSaved: (Boolean, Boolean) -> Unit,
-    ) = showGroupEditor(activity, groupId, false, true, onSaved, dns, hostsSource)
+    ) = showGroupEditor(activity, groupId, false, true, onSaved, editorSource, fromEditor = true)
 
     private fun showGroupEditor(
         activity: AppCompatActivity,
@@ -195,12 +191,15 @@ object PrivateDnsDialogHelper {
         hosts: Boolean,
         autoInspectDns: Boolean,
         onSaved: ((Boolean, Boolean) -> Unit)?,
-        editorDns: GroupDnsPolicy? = null,
-        editorHosts: (() -> String?)? = null,
+        editorSource: LocalGroupDnsSource? = null,
+        fromEditor: Boolean = false,
+        requireClash: Boolean = false,
     ) {
         activity.lifecycleScope.launch {
             val group = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId) } ?: return@launch
-            val target = withContext(Dispatchers.IO) { loadTarget(group, editorDns, editorHosts, includeHosts = hosts) }
+            val target = withContext(Dispatchers.IO) {
+                loadTarget(group, editorSource, fromEditor, includeHosts = hosts, requireClash = requireClash)
+            } ?: return@launch
             if (activity.isFinishing || activity.isDestroyed) return@launch
             presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved)
         }
@@ -213,35 +212,31 @@ object PrivateDnsDialogHelper {
         val initialHosts: HostsTarget?,
     )
 
-    private class HostsTarget(val text: String, val candidates: Map<String, List<String>>, val matches: Boolean)
+    private class HostsTarget(val text: String, val candidates: Map<String, List<String>>)
 
     private fun loadTarget(
-        group: ProxyGroup, editorDns: GroupDnsPolicy? = null, editorHosts: (() -> String?)? = null,
+        group: ProxyGroup, editorSource: LocalGroupDnsSource? = null, fromEditor: Boolean = false,
         includeHosts: Boolean = true,
-    ): EditorTarget {
-        val snapshot = if (editorDns == null) SubscriptionConfigStore.read(group.id) else null
-        val policy = LocalDnsHeader.active(editorDns, snapshot, group.importedDnsYaml)
-        val profile = policy.localDnsCandidates()
+        requireClash: Boolean = false,
+    ): EditorTarget? {
+        // The active editor view (including a link-only/empty draft) is authoritative.
+        val source = if (fromEditor) editorSource else LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id))
+        if (requireClash && !GroupDnsTargetPolicy.canPick(group, source)) return null
+        val profile = source?.dnsCandidates()
         val override = group.dohOverride ?: group.manualNodeDns()
         val readHosts = {
-            val draftSource = editorHosts?.invoke()
-            val text = draftSource ?: (snapshot ?: SubscriptionConfigStore.read(group.id))?.configurationText
-            val addresses = LocalGroupDnsSource.parse(draftSource)?.inlineNodes.orEmpty()
-                .ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }
-            val incoming = GroupYamlSidebands.read(draftSource)
-            val inherited = GroupDnsManagement.inheritedHosts(group, incoming).ifEmpty {
-                if (text == null) emptyMap() else GroupHosts.fromImportedFile(text, addresses)
-            }
+            val inherited = GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))
             val hosts = group.hostsOverride ?: hostsText(inherited)
-            val matches = runCatching {
-                GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses).isNotEmpty()
-            }.getOrDefault(false)
-            HostsTarget(hosts, GroupHosts.nodeRelevantHosts(inherited, addresses), matches)
+            val candidates = if (source == null || inherited.isEmpty()) emptyMap() else {
+                val addresses = source.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }
+                GroupHosts.nodeRelevantHosts(inherited, addresses)
+            }
+            HostsTarget(hosts, candidates)
         }
         val initialHosts = if (includeHosts) readHosts() else null
         return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(),
-            profile?.privatePolicy?.toEditorText().takeIf { override == null }.orEmpty(), profile != null,
-            initialHosts?.matches == true), profile, readHosts, initialHosts)
+            profile?.privatePolicy?.toEditorText().takeIf { override == null }.orEmpty(),
+            hasClashSource = source != null), profile, readHosts, initialHosts)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
@@ -558,7 +553,6 @@ object PrivateDnsDialogHelper {
         var hostsLoad: Job? = null
         var hostsCandidates = editorTarget.initialHosts?.candidates
         var candidatePicker: BottomChoiceSheet? = null
-        fun canDetect(forHosts: Boolean) = if (forHosts) hostsCandidates?.isNotEmpty() == true else editorTarget.dns != null
         config.setOnClickListener {
             dialog.endEditing()
             activity.startActivity(SubscriptionConfigActivity.intent(activity, group.id, focusDns = true))
@@ -568,8 +562,8 @@ object PrivateDnsDialogHelper {
             dialog.trash.isEnabled = !busy && (!hostsTab || hostsLoad == null)
             save.isEnabled = !busy && (draft.hasChanges || !hostsTab && draft.doh.isPreview)
             previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
-            detect.visibility = if (canDetect(hostsTab)) View.VISIBLE else View.GONE
-            detect.isEnabled = !busy && canDetect(hostsTab)
+            detect.visibility = if (target.hasClashSource) View.VISIBLE else View.GONE
+            detect.isEnabled = !busy && target.hasClashSource && (!hostsTab || hostsLoad == null)
             config.isEnabled = !busy
             input.isEnabled = !busy && (!hostsTab || hostsLoad == null)
             for (index in 0 until tabs.tabCount) tabs.getTabAt(index)?.view?.isEnabled = !busy
@@ -725,11 +719,14 @@ object PrivateDnsDialogHelper {
         }
 
         fun detectCandidates() {
-            if (busy || candidatePicker?.isShowing == true) return
+            if (busy || !target.hasClashSource || candidatePicker?.isShowing == true) return
             dialog.endEditing()
             if (hostsTab) {
                 val candidates = hostsCandidates.orEmpty()
-                if (candidates.isEmpty()) return
+                if (candidates.isEmpty()) {
+                    dialog.showNotice(R.string.group_dns_manager_empty_candidates)
+                    return
+                }
                 val current = runCatching { GroupHosts.parseHosts(draft.hosts.text) }.getOrElse {
                     dialog.showNotice(R.string.group_dns_manager_save_failed)
                     return
@@ -742,7 +739,10 @@ object PrivateDnsDialogHelper {
                     showTab(hostsTab)
                 }
             } else {
-                val profile = editorTarget.dns ?: return
+                val profile = editorTarget.dns ?: run {
+                    dialog.showNotice(R.string.group_dns_manager_empty_candidates)
+                    return
+                }
                 candidatePicker = showCandidatePickerDialog(activity, profile, selectedPolicyEndpoints(draft.doh.text),
                     manager = true, suggestDefaults = draft.doh.canAutofill, managerSheet = dialog,
                     actionsRow = actionsRow, preserveSourceOrder = true,

@@ -97,11 +97,13 @@ class WebDavClient(
         parseListing(xml, directory)
     }
 
-    fun download(backup: Backup): ByteArray {
+    fun download(backup: Backup): ByteArray = download(backup) { BackupArchive.readLimited(it) }
+
+    fun <T> download(backup: Backup, consume: (java.io.InputStream) -> T): T {
         require(safeChild(directory, backup.url) && isBackupName(backup.name)) { "Invalid backup URL" }
         return client.newCall(request(backup.url, "GET").build()).execute().use {
             it.check("GET")
-            BackupArchive.readLimited(requireNotNull(it.body) { "Empty backup" }.byteStream())
+            consume(requireNotNull(it.body) { "Empty backup" }.byteStream())
         }
     }
 

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="group_config_recovery_complete">已从当前节点恢复</string>
+    <string name="group_config_recovery_read_only">已从当前节点恢复。为保护现有来源，仅供查看。</string>
     <plurals name="group_config_recovery_excluded">
         <item quantity="other">已恢复 · %d 个节点未纳入草稿</item>
     </plurals>

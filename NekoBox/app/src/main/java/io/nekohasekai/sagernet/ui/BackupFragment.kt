@@ -42,6 +42,8 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
     private var busy = false
     private var pendingExport: File? = null
     private var restoreDialog: androidx.appcompat.app.AlertDialog? = null
+    private var importDialog: androidx.appcompat.app.AlertDialog? = null
+    internal val activeImportDialog get() = importDialog
     var content = "" // kept for callers of the original backup API
 
     private fun filename(zip: Boolean = false): String {
@@ -157,7 +159,7 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                 MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.backup_unified_select)
                     .setItems(files.map { it.name }.toTypedArray()) { _, index ->
                         operation {
-                            val json = withContext(Dispatchers.IO) { BackupRepository.parse(dav.download(files[index])) }
+                            val json = withContext(Dispatchers.IO) { dav.download(files[index], BackupRepository::parse) }
                             confirmImport(json)
                         }
                     }.setNegativeButton(android.R.string.cancel, null).showWithDialogBackdrop()
@@ -181,6 +183,8 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
     }
 
     override fun onDestroyView() {
+        importDialog?.dismiss()
+        importDialog = null
         restoreDialog?.dismiss()
         restoreDialog = null
         binding = null
@@ -194,15 +198,13 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
     suspend fun startImport(file: Uri) {
         val resolver = app.contentResolver
         val json = withContext(Dispatchers.IO) {
-            requireNotNull(resolver.openInputStream(file)) { "Cannot open backup" }.use {
-                BackupRepository.parse(BackupArchive.readLimited(it))
-            }
+            requireNotNull(resolver.openInputStream(file)) { "Cannot open backup" }.use(BackupRepository::parse)
         }
         withContext(Dispatchers.Main) { confirmImport(json) }
     }
 
-    private fun confirmImport(json: JSONObject) {
-        if (!isAdded || binding == null) return
+    internal fun confirmImport(json: JSONObject): androidx.appcompat.app.AlertDialog? {
+        if (!isAdded || binding == null) return null
         val choices = LayoutImportBinding.inflate(layoutInflater)
         choices.backupConfigurations.isVisible = json.has("profiles")
         choices.backupConfigurations.isChecked = json.has("profiles")
@@ -211,7 +213,7 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
         choices.backupSettings.isVisible = json.has("settings")
         choices.backupSettings.isChecked = false
         val mode = BackupImportMode(choices)
-        MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.backup_import).setView(choices.root)
+        return showImportDialog(MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.backup_import).setView(choices.root)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.backup_import) { _, _ ->
                 val selected = BackupRepository.Selection(choices.backupConfigurations.isChecked,
@@ -253,7 +255,7 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                         }
                     } finally { restoreDialog?.dismiss(); restoreDialog = null }
                 }
-            }.showWithDialogBackdrop()
+            })
     }
 
     private fun confirmRecovery(plan: BackupRepository.RestorePlan) {
@@ -284,7 +286,14 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                 }
             }
         }
-        dialog.showWithDialogBackdrop()
+        showImportDialog(dialog)
+    }
+
+    private fun showImportDialog(builder: MaterialAlertDialogBuilder): androidx.appcompat.app.AlertDialog {
+        importDialog?.dismiss()
+        return builder.setOnDismissListener { dismissed ->
+            if (importDialog === dismissed) importDialog = null
+        }.showWithDialogBackdrop().also { importDialog = it }
     }
 
     fun finishImport(content: JSONObject, profile: Boolean, rule: Boolean, setting: Boolean) {

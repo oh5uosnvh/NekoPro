@@ -120,7 +120,7 @@
                     android:textAppearance="?android:attr/textAppearanceSmall"
                     android:textColor="?android:textColorSecondary" />
 
-                <TextView
+                <io.nekohasekai.sagernet.ui.RouteOutboundTextView
                     android:id="@+id/route_outbound"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
