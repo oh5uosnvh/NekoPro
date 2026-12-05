@@ -158,6 +158,28 @@ class SubscriptionEditorFormatTest {
         assertEquals(stored.editorYaml, store.read(1)?.editorYaml)
     }
 
+    @Test fun dnsBaselineSurvivesLinkEditsAndNewOverlaysLandBeforeProxies() = runBlocking {
+        val node = "proxies: [{name: first, type: socks5, server: node.example, port: 1080}]\n"
+        val dns = "dns: {proxy-server-nameserver: ['tcp://192.0.2.53']}\n"
+        val opened = SubscriptionEditorFormat.open(dns + node)
+        val baseline = SubscriptionEditorDns.text(opened)
+        assertEquals(listOf("tcp://192.0.2.53"), GroupDnsPolicy.parse(baseline).servers)
+        val links = convert(opened)
+        val updated = SubscriptionEditorFormat.prepare(links.copy(text = extra + links.text))
+        assertNull(SubscriptionEditorDns.change(baseline, updated))
+        assertTrue(requireNotNull(updated.yamlContext).indexOf("dns:") < updated.yamlContext.indexOf("proxies:"))
+        assertEquals("", SubscriptionEditorDns.change(baseline, SubscriptionEditorFormat.open(node)))
+        val changed = SubscriptionEditorDns.change(baseline, SubscriptionEditorFormat.open(dns.replace(".53", ".54") + node))
+        assertEquals(listOf("tcp://192.0.2.54"), GroupDnsPolicy.parse(requireNotNull(changed)).servers)
+
+        val overlay = mapOf("dns" to mapOf("proxy-server-nameserver" to listOf("https://dns.google/dns-query")))
+        val fromMissing = SubscriptionEditorFormat.overlay(SubscriptionEditorFormat.open(node), overlay)
+        val fromAfterProxies = SubscriptionEditorFormat.overlay(SubscriptionEditorFormat.open(node + dns), overlay)
+        for (draft in listOf(fromMissing, fromAfterProxies)) {
+            assertEquals(listOf("https://dns.google/dns-query"), LocalDnsHeader.inspect(draft.text).servers)
+        }
+    }
+
     @Test fun privateProtocolOptionsAreNeverSilentlyLost() = runBlocking {
         val source = """
             proxies:

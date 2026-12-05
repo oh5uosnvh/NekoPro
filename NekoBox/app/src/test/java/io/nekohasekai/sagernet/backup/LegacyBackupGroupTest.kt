@@ -107,9 +107,29 @@ class LegacyBackupGroupTest {
         assertFalse(parsed.value.rewriteHosts)
     }
 
+    @Test fun pre26MigratesFlatAndScopedPoliciesInOriginalOrder() {
+        val flat = LegacyBackupCodec.group(pre26(true,
+            privateDns = "example.test: https://private.example/dns-query")).value
+        assertEquals(listOf("https://private.example/dns-query"), flat.effectiveDohPolicy().rules["example.test"])
+
+        val snapshot = """
+            dns:
+              nameserver-policy:
+                entry.example: [tls://first.example, https://second.example/dns-query]
+              proxy-server-nameserver-policy:
+                node.example: [tcp://resolver.example:8053]
+              default-nameserver: [192.0.2.53]
+        """.trimIndent()
+        val migrated = LegacyBackupCodec.group(pre26(true, imported = snapshot)).value
+        val payload = ByteBufferOutput(2048, -1).also(migrated::serializeToBuffer).toBytes()
+        val policy = LegacyBackupCodec.group(payload).value.effectiveDohPolicy()
+        assertEquals(listOf("tls://first.example", "https://second.example/dns-query"), policy.rules["entry.example"])
+        assertEquals(listOf("tcp://resolver.example:8053"), policy.serverRules["node.example"])
+        assertEquals(listOf("192.0.2.53"), policy.bootstrap)
+    }
+
     @Test fun unrepresentablePoliciesAndCredentialEndpointsDoNotGetSilentlyFlattened() {
         for (bytes in listOf(
-            pre26(true, privateDns = "example.test: https://private.example/dns-query"),
             pre26(true, node = "https://dns.example/query?token=private"),
             pre26(true, node = "192.0.2.53", imported = "dns: {proxy-server-nameserver: [192.0.2.54]}"),
             pre26(true, imported = "dns: {default-nameserver: [192.0.2.54]}"),

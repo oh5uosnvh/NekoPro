@@ -5,10 +5,35 @@ import io.nekohasekai.sagernet.group.ClashDnsCandidates.Category
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Profile
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Row
 import io.nekohasekai.sagernet.group.ClashDnsCandidates.Status
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.LocalDnsHeader
 import org.junit.Assert.*
 import org.junit.Test
 
 class GroupDnsCandidateSelectionTest {
+    @Test fun selectedLocalEndpointsKeepTheirSourceRuleAndChainOrder() {
+        val doh = "https://dns.google/dns-query"
+        val tcp = "tcp://192.0.2.53"
+        val source = LocalDnsHeader.inspect("""
+            dns:
+              proxy-server-nameserver: [$doh, $tcp]
+              nameserver-policy:
+                '+.example': [$tcp, $doh, $tcp]
+                specific.example: [$doh, $tcp]
+            proxies: []
+        """.trimIndent())
+        val current = "nameserver-policy: {local.example: 'tls://192.0.2.54', specific.example: '$tcp'}"
+        val chosen = GroupDnsPolicy.parse(mergeDetectedPolicy(current, source, linkedSetOf(tcp, doh)))
+        assertEquals(listOf(doh, tcp), chosen.servers)
+        assertEquals(listOf("+.example", "specific.example", "local.example"), chosen.rules.keys.toList())
+        assertEquals(listOf(tcp, doh, tcp), chosen.rules["+.example"])
+        assertEquals(listOf(doh, tcp), chosen.rules["specific.example"])
+        val filtered = GroupDnsPolicy.parse(mergeDetectedPolicy(current, source, setOf(tcp)))
+        assertEquals(listOf(tcp), filtered.servers)
+        assertEquals(listOf(tcp, tcp), filtered.rules["+.example"])
+        assertEquals(listOf(tcp), filtered.rules["specific.example"])
+    }
+
     @Test fun detectKeepsUnlistedManualResolversInPlaceAndAddsOnlyCheckedCandidates() {
         val current = "https://manual.example/path\n$regular"
         assertEquals("$current\n$policy", mergeDetectedDoh(current, "$regular\n$policy", setOf(regular, policy)))

@@ -11,6 +11,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.bg.proto.LatencySettings
+import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,37 +56,37 @@ class CardLayoutInstrumentedTest {
                 val name = row.findViewById<TextView>(R.id.group_name)
                 val traffic = row.findViewById<TextView>(R.id.group_traffic)
                 val status = row.findViewById<TextView>(R.id.group_status)
-                val update = row.findViewById<View>(R.id.group_update)
+                val action = row.findViewById<View>(R.id.group_subscription_action)
+                val footer = status.parent as View
                 val progress = row.findViewById<View>(R.id.subscription_update_progress)
+                row.findViewById<View>(R.id.group_update).visibility = View.GONE
                 name.text = "Local"
                 status.text = "30 profiles"
                 row.findViewById<View>(R.id.edit).visibility = View.GONE
-                update.visibility = View.INVISIBLE
                 row.layoutAtWidth(320)
                 val localHeight = row.height
-                val localFooterTop = ((status.parent as View).parent as View).top
+                val localFooterTop = footer.top
 
                 name.text = "Subscription"
                 status.text = "30 profiles | Updated 12-03"
                 row.findViewById<View>(R.id.edit).visibility = View.VISIBLE
                 traffic.text = "12.33 GB / 300 GB \u00b7 2026-12-31"
                 traffic.visibility = View.VISIBLE
-                update.visibility = View.VISIBLE
+                action.visibility = View.VISIBLE
                 row.layoutAtWidth(320)
                 assertEquals(localHeight, row.height)
                 assertEquals(1, traffic.lineCount)
-                assertEquals(localFooterTop, ((status.parent as View).parent as View).top)
+                assertEquals(localFooterTop, footer.top)
                 assertEquals(traffic.bottom, localFooterTop)
 
                 traffic.text = ""
                 traffic.visibility = View.INVISIBLE
                 row.layoutAtWidth(320)
                 assertEquals(localHeight, row.height)
-                update.visibility = View.INVISIBLE
                 progress.visibility = View.VISIBLE
                 row.layoutAtWidth(320)
                 assertEquals(localHeight, row.height)
-                assertEquals(localFooterTop, ((status.parent as View).parent as View).top)
+                assertEquals(localFooterTop, footer.top)
             }
         }
     }
@@ -142,18 +144,34 @@ class CardLayoutInstrumentedTest {
             scenario.onActivity { activity ->
                 val card = activity.layoutInflater.inflate(R.layout.layout_group_item, null)
                 val status = card.findViewById<TextView>(R.id.group_status)
-                val date = card.findViewById<TextView>(R.id.group_subscription_date)
                 val target = card.findViewById<android.view.ViewGroup>(R.id.group_subscription_action)
                 val update = card.findViewById<TextView>(R.id.group_subscription_update)
                 val cancel = card.findViewById<TextView>(R.id.group_subscription_cancel)
                 val action = GroupSubscriptionAction(target, update, cancel)
-                card.findViewById<View>(R.id.group_update).visibility = View.GONE
-                status.text = "33 |"
-                date.text = "\u00b712-05"
-                date.visibility = View.VISIBLE
-                fun bounds() = listOf(status.left, status.width, target.left, target.width, date.left, date.width)
+                val move = card.findViewById<View>(R.id.group_update)
+                move.visibility = View.GONE
+                val summary = activity.getString(R.string.group_status_proxies_subscription, 33, "12-05")
+                status.text = summary
+                val row = target.parent as LinearLayout
+                fun bounds() = listOf(status.left, status.width, target.left, target.width)
+                fun assertEndAligned(button: View) {
+                    val params = button.layoutParams as LinearLayout.LayoutParams
+                    if (row.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+                        assertTrue(status.left >= button.right)
+                        assertEquals(row.paddingLeft + params.marginEnd, button.left)
+                    } else {
+                        assertTrue(status.right <= button.left)
+                        assertEquals(row.width - row.paddingRight - params.marginEnd, button.right)
+                    }
+                }
 
                 action.bind(GroupSubscriptionAction.Mode.UPDATE, animate = false)
+                for (width in listOf(240, 320, 480)) {
+                    card.layoutAtWidth(width)
+                    assertEquals(row, status.parent)
+                    assertEndAligned(target)
+                    assertTrue(status.width > 0)
+                }
                 card.layoutAtWidth(320)
                 val baseline = bounds()
                 assertEquals(View.VISIBLE, update.visibility)
@@ -166,6 +184,7 @@ class CardLayoutInstrumentedTest {
                 assertEquals(cancel.text, target.contentDescription)
                 assertEquals(android.widget.Button::class.java.name, target.createAccessibilityNodeInfo().className)
                 assertEquals(baseline, bounds())
+                assertEquals(summary, status.text.toString())
                 assertEquals(null, action.takeClick(now = 1100))
                 assertEquals(GroupSubscriptionAction.Mode.CANCEL, action.takeClick(now = 1350))
 
@@ -173,9 +192,59 @@ class CardLayoutInstrumentedTest {
                 assertEquals(false, target.isEnabled)
                 action.bind(GroupSubscriptionAction.Mode.UPDATE, animate = false)
                 assertEquals(update.text, target.contentDescription)
+
+                action.bind(null, animate = false)
+                card.layoutAtWidth(320)
+                assertEquals(View.GONE, target.visibility)
+                assertTrue(status.width > baseline[1])
+                move.visibility = View.VISIBLE
+                card.layoutAtWidth(320)
+                assertEndAligned(move)
             }
         }
     }
+    @Test fun groupLatencyDialogShowsBothPresetsAndCanReturnToInheritance() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val preset = LatencySettings.Preset.GSTATIC
+                fun checkDialog(initial: LatencySettings.Address?, selectPreset: Boolean) {
+                    var saved = false
+                    var actual: LatencySettings.Address? = null
+                    val dialog = SettingsPreferenceFragment.showLatencyAddressDialog(activity, initial, groupOnly = true) {
+                        saved = true
+                        actual = it
+                    }
+                    try {
+                        fun toggle(rowId: Int): ReferenceSwitch =
+                            requireNotNull(dialog.findViewById<View>(rowId)).also { assertEquals(View.VISIBLE, it.visibility) }
+                                .findViewById(R.id.latency_preset_switch)
+                        val cloudflare = toggle(R.id.latency_cloudflare)
+                        val gstatic = toggle(R.id.latency_gstatic)
+                        val custom = requireNotNull(dialog.findViewById<android.widget.EditText>(R.id.latency_custom_url))
+                        assertEquals(initial?.preset == preset, gstatic.isChecked)
+                        assertEquals(View.GONE, requireNotNull(dialog.findViewById<View>(R.id.latency_global_separator)).visibility)
+                        cloudflare.isChecked = true
+                        assertTrue(!gstatic.isChecked && !custom.isEnabled)
+                        gstatic.isChecked = true
+                        assertTrue(!cloudflare.isChecked && !custom.isEnabled)
+                        if (!selectPreset) {
+                            gstatic.isChecked = false
+                            assertTrue(custom.isEnabled)
+                            assertTrue(custom.text.isEmpty())
+                        }
+                        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                        assertTrue(saved)
+                        assertEquals(if (selectPreset) LatencySettings.Address(preset, "") else null, actual)
+                    } finally {
+                        dialog.dismiss()
+                    }
+                }
+                checkDialog(null, selectPreset = true)
+                checkDialog(LatencySettings.readGroupAddress("preset:GSTATIC"), selectPreset = false)
+            }
+        }
+    }
+
     private fun View.layoutAtWidth(dp: Int) {
         val px = (dp * resources.displayMetrics.density).roundToInt()
         measure(MeasureSpec.makeMeasureSpec(px, MeasureSpec.EXACTLY), MeasureSpec.UNSPECIFIED)

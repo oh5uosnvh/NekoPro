@@ -1,5 +1,11 @@
 package io.nekohasekai.sagernet.ui
 
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupDnsManagement
+import io.nekohasekai.sagernet.group.GroupHosts
+import io.nekohasekai.sagernet.group.GroupYamlDocument
+import io.nekohasekai.sagernet.group.LocalDnsHeader
+import java.io.Reader
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,7 +22,7 @@ class LocalGroupDnsSourceTest {
         ).forEach { assertFalse(GroupConfigSource.isDnsFragment(it)) }
     }
 
-    @Test fun onlyClashYamlDocumentsQualify() {
+    @Test fun onlyClashYamlDocumentsSupplyInlineHostsContext() {
         listOf(
             null,
             "https://example.test/subscribe",
@@ -28,83 +34,87 @@ class LocalGroupDnsSourceTest {
             "proxies: []\nhosts: {node.example: 192.0.2.1}",
             "proxies: [\nhosts: {node.example: 192.0.2.1}",
         ).forEach { assertNull(LocalGroupDnsSource.parse(it)) }
-        assertNotNull(LocalGroupDnsSource.parse("{proxies: [{server: node.example}], hosts: {node.example: 192.0.2.1}}"))
+        val body = "{proxies: [{server: node.example}], hosts: {node.example: 192.0.2.1, other.example: 192.0.2.2}}"
+        val nodes = requireNotNull(LocalGroupDnsSource.parse(body)).inlineNodes
+        assertEquals(listOf("node.example"), nodes)
+        assertEquals(mapOf("node.example" to listOf("192.0.2.1")),
+            GroupHosts.nodeRelevantHosts(GroupDnsManagement.draftHosts(body), nodes))
         assertNotNull(LocalGroupDnsSource.parse("\uFEFF# comment\n---\nproxies: [{server: node.example}]"))
     }
 
-    @Test fun onlyMatchingPrivateDnsOrNodeHostsQualify() {
-        val source = requireNotNull(LocalGroupDnsSource.parse("""
-            proxies:
-              - {name: node, type: socks5, server: node.example, port: 1080}
+    @Test fun candidatesUseOnlyTwoExplicitRootFieldsBeforeProxies() {
+        val body = """
+            # proxies: this is not a key
+            note: |
+              proxies: also not a key
+            extras:
+              proxies: []
+              dns: {proxy-server-nameserver: [https://nested.example/dns-query]}
             dns:
               enable: true
-              nameserver: [https://dns.google/dns-query]
+              default-nameserver: [1.1.1.1]
+              nameserver: [https://ordinary.example/dns-query]
+              fallback: [https://fallback.example/dns-query]
+              proxy-server-nameserver-policy: {ignored.example: tcp://192.0.2.3}
+              proxy-server-nameserver: [https://dns.google/dns-query, tcp://192.0.2.53:5353]
               nameserver-policy:
-                node.example: https://private.example/dns-query
-            hosts:
-              node.example: 192.0.2.1
-              unrelated.example: 192.0.2.2
-        """.trimIndent()))
-        val nodes = listOf("node.example")
-        val unrelated = listOf("other.example")
-        assertEquals(nodes, source.inlineNodes)
-        assertTrue(source.hasMatchingSettings(nodes, unrelated))
-        assertTrue(source.hasMatchingSettings(unrelated, nodes))
-        assertFalse(source.hasMatchingSettings(unrelated, unrelated))
-        val policy = requireNotNull(source.doh(nodes).privateCandidates()).privatePolicy
-        assertEquals(mapOf("node.example" to listOf("https://private.example/dns-query")), policy.rules)
-        assertNull(source.doh(unrelated).privateCandidates())
-        assertEquals(mapOf("node.example" to listOf("192.0.2.1")), source.hosts(nodes))
-    }
-
-    @Test fun providerUrlsAndCommentsCannotBecomeDnsCandidates() {
-        val source = requireNotNull(LocalGroupDnsSource.parse("""
-            proxy-providers:
-              local-fixture:
-                type: http
-                url: https://private.example/dns-query
-                # https://private.example/dns-query
-        """.trimIndent()))
-        assertTrue(source.doh(listOf("node.example")).rows.isEmpty())
-        assertFalse(source.hasMatchingSettings(listOf("node.example"), listOf("node.example")))
-    }
-
-    @Test fun cachedSubscriptionCanHaveCandidatesWithoutARecognizedFullClashDocument() {
-        val names = listOf("node.example")
-        val endpoint = "https://private.example/dns-query"
-        val clashFragment = """
-            dns:
-              enable: true
-              nameserver-policy: {node.example: '$endpoint'}
-            hosts: {node.example: 192.0.2.1, unrelated.example: 192.0.2.2}
+                '+.other.example': [tcp://192.0.2.53:5353, https://dns.google/dns-query]
+                '+.example': https://second.example/dns-query
+            proxies: [{server: node.example}]
         """.trimIndent()
-        val singBox = """{"outbounds":[],"dns":{"servers":[{"address":"$endpoint"}]}}"""
-        val surge = "[General]\ndoh-server = $endpoint\n[Proxy]\nNode = socks5, node.example, 1080"
-        for (body in listOf(clashFragment, singBox, surge)) {
-            assertNull(LocalGroupDnsSource.parse(body))
-            assertFalse(GroupDnsSourceCandidates.inspect(body, false, names, names).hasOptions(false))
-        }
-        for (body in listOf(singBox, surge, clashFragment.replace(endpoint, "https://doh.pub/dns-query"))) {
-            assertFalse(GroupDnsSourceCandidates.inspect(body, true, names, names).hasOptions(false))
-        }
-        val result = GroupDnsSourceCandidates.inspect(clashFragment, true, names, names)
-        assertTrue(result.hasOptions(false))
-        assertTrue(result.hasOptions(true))
-        assertTrue(GroupDnsTargetPolicy.hasSubscriptionCandidates(result.doh, hasNodeContext = true))
-        assertFalse(GroupDnsTargetPolicy.hasSubscriptionCandidates(result.doh, hasNodeContext = false))
-        val profile = requireNotNull(result.doh)
+        val profile = requireNotNull(LocalDnsHeader.inspect(body).localDnsCandidates())
+        val policy = profile.privatePolicy
+        assertEquals(listOf("https://dns.google/dns-query", "tcp://192.0.2.53:5353"), policy.servers)
+        assertEquals(listOf("+.other.example", "+.example"), policy.rules.keys.toList())
+        assertEquals(policy.servers.reversed(), policy.rules["+.other.example"])
+        assertTrue(policy.serverRules.isEmpty())
+        assertTrue(policy.bootstrap.isEmpty())
         assertTrue(profile.auto.isEmpty())
         assertTrue(profile.recommended.isEmpty())
-        assertEquals(mapOf("node.example" to listOf(endpoint)), profile.privateCandidates()?.privatePolicy?.rules)
-        assertEquals(mapOf("node.example" to listOf("192.0.2.1")), result.hosts)
-        val unrelated = GroupDnsSourceCandidates.inspect(clashFragment, true, listOf("other.example"), listOf("other.example"))
-        assertFalse(unrelated.hasOptions(false))
-        assertFalse(unrelated.hasOptions(true))
-        val noNodes = GroupDnsSourceCandidates.inspect(clashFragment, true, emptyList(), emptyList())
-        assertFalse(noNodes.hasOptions(false))
-        assertFalse(noNodes.hasOptions(true))
-        val bareLink = GroupDnsSourceCandidates.inspect(endpoint, true, names, names)
-        assertFalse(bareLink.hasOptions(false))
-        assertFalse(bareLink.hasOptions(true))
+        assertEquals(policy.toEditorText(), GroupDnsPolicy.parse(policy.toEditorText()).toEditorText())
+    }
+
+    @Test fun detectionNeverRequiresValidNodesOrReadsTheirBody() {
+        val header = "dns: {proxy-server-nameserver: tcp://192.0.2.53}\n"
+        val truncated = header + "proxies: [{bad: 'unterminated"
+        val expected = listOf("tcp://192.0.2.53")
+        assertNull(LocalGroupDnsSource.parse(truncated))
+        assertEquals(expected, LocalDnsHeader.inspect(truncated).servers)
+        assertEquals(expected, LocalDnsHeader.inspect("{dns: {proxy-server-nameserver: tcp://192.0.2.53}, proxies: [").servers)
+
+        // A realistic parser read-ahead budget, not a fake EOF: a second large read fails.
+        val available = header + "proxies:\n" + "  - {name: node, server: node.example}\n".repeat(160)
+        val limit = 2048
+        var read = 0
+        val reader = object : Reader() {
+            override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+                if (length == 0) return 0
+                assertTrue("inspected the node body past the look-ahead budget", read < limit)
+                val size = minOf(length, limit - read)
+                available.toCharArray(buffer, offset, read, read + size)
+                read += size
+                return size
+            }
+            override fun close() = Unit
+        }
+        assertEquals(expected, LocalDnsHeader.inspect(reader, header).servers)
+        assertTrue(read in header.length..limit)
+    }
+
+    @Test fun noInferenceFromProvidersCommentsTemplateOrFieldsAfterProxies() {
+        val header = "dns: {proxy-server-nameserver: tcp://192.0.2.53}"
+        val markedTemplate = GroupYamlDocument.dump(GroupHosts.loadDocument("$header\nproxies: []"), templateDns = true)
+        listOf(
+            "proxy-providers: {fixture: {url: 'https://private.example/dns-query'}}\n# $header",
+            "extra: {$header}\nproxies: []",
+            "defaults: &defaults {$header}\n<<: *defaults\nproxies: []",
+            "proxies: []\n$header",
+            "dns: {enable: false, proxy-server-nameserver: tcp://192.0.2.53}\nproxies: []",
+            "[General]\ndoh-server = https://private.example/dns-query",
+            """{"outbounds":[],"dns":{"servers":["tls://private.example"]}}""",
+            markedTemplate,
+        ).forEach { assertNull(it, LocalDnsHeader.inspect(it).localDnsCandidates()) }
+        assertEquals(listOf("tcp://192.0.2.54"),
+            LocalDnsHeader.inspect(markedTemplate.replace("192.0.2.53", "192.0.2.54")).servers)
     }
 }

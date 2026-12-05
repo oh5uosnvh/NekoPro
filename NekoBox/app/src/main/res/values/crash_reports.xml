@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="crash_report_title">NekoPro UI crash report</string>
+    <string name="crash_report_notification">The app interface closed unexpectedly. Tap to view the local crash report.</string>
     <string name="crash_report_export">Export crash report</string>
     <string name="crash_report_exported">Crash report saved</string>
     <string name="crash_report_export_failed">Could not save crash report</string>

@@ -1,7 +1,5 @@
 package io.nekohasekai.sagernet.ui
 
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
-import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.DialogInterface
@@ -11,16 +9,11 @@ import android.os.Parcelable
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.widget.CheckBox
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
-import androidx.lifecycle.lifecycleScope
 import androidx.preference.*
 import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
@@ -31,9 +24,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
-import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupUpdater
-import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionNames
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
@@ -41,10 +32,6 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.OutboundPreference
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import moe.matsuri.nb4a.ui.SimpleMenuPreference
 
@@ -58,8 +45,6 @@ class GroupSettingsActivity(
     private lateinit var landingProxyPreference: OutboundPreference
     private var savedAdoptedDns: Boolean = false
     private var savedSubscriptionLink: String = ""
-    private var loadingDnsCandidates = false
-    private var dnsCandidatesDialog: AlertDialog? = null
 
     /** Populate the editor from Room, including manual DNS saved by older releases. */
     fun ProxyGroup.init() {
@@ -264,12 +249,6 @@ class GroupSettingsActivity(
                 Toast.makeText(this@GroupSettingsActivity, R.string.group_node_dns_invalid, Toast.LENGTH_SHORT).show()
             }.isSuccess
         }
-        findPreference<Preference>("groupDnsCandidates")?.setOnPreferenceClickListener {
-            // Reset any prior single-client UA override when starting a fresh inspection.
-            dnsCandidateUserAgents = null
-            loadDnsCandidates(this)
-            true
-        }
         findPreference<Preference>("editSubscriptionConfig")?.setOnPreferenceClickListener {
             val currentGroupId = DataStore.editingId
             if (currentGroupId <= 0L) {
@@ -309,204 +288,6 @@ class GroupSettingsActivity(
         updateNodeDnsStatus(this)
     }
 
-    private fun loadDnsCandidates(fragment: PreferenceFragmentCompat) {
-        if (loadingDnsCandidates) return
-        val link = DataStore.subscriptionLink
-        if (link.isBlank()) return
-        val isConnected = DataStore.serviceState.connected
-        val confirm = !isConnected &&
-            (link.startsWith("http://", ignoreCase = true) || DataStore.subscriptionUpdateWhenConnectedOnly)
-        if (confirm) {
-            dnsCandidatesDialog = AlertDialog.Builder(this).setMessage(R.string.update_subscription_warning)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.group_dns_candidates_load) { _, _ ->
-                    if (link == DataStore.subscriptionLink) {
-                        fetchDnsCandidates(fragment, link, forceProxy = DataStore.serviceState.connected)
-                    }
-                }.show()
-        } else {
-            // Lock forceProxy when connected so a mid-loop VPN drop fails closed instead of leaking direct.
-            fetchDnsCandidates(fragment, link, forceProxy = isConnected)
-        }
-    }
-
-    /** Populated when the user picks a specific client UA for one inspection. */
-    private var dnsCandidateUserAgents: List<String>? = null
-
-    /** The preferences fragment that owns the DNS row, reused by follow-up dialogs. */
-    private var dnsCandidateFragment: PreferenceFragmentCompat? = null
-
-    private fun fetchDnsCandidates(
-        fragment: PreferenceFragmentCompat,
-        link: String,
-        forceProxy: Boolean,
-    ) {
-        dnsCandidateFragment = fragment
-        loadingDnsCandidates = true
-        updateNodeDnsStatus(fragment)
-        val customUserAgent = DataStore.subscriptionUserAgent.trim().takeIf { it.isNotEmpty() }
-        val userAgents = dnsCandidateUserAgents ?: RawUpdater.DNS_CANDIDATE_USER_AGENTS
-        val currentGroupId = DataStore.editingId
-        lifecycleScope.launch {
-            val profile = try {
-                withContext(Dispatchers.IO) {
-                    RawUpdater.inspectSubscriptionDns(
-                        link = link,
-                        userAgents = userAgents,
-                        forceProxy = forceProxy,
-                        customUserAgent = if (dnsCandidateUserAgents == null) customUserAgent else null,
-                        groupId = currentGroupId,
-                        preferCached = dnsCandidateUserAgents == null && link == savedSubscriptionLink,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null // Don't expose the request URL or a credential-bearing YAML exception.
-            } finally {
-                loadingDnsCandidates = false
-                if (!isFinishing && !isDestroyed) updateNodeDnsStatus(fragment)
-            }
-            if (isFinishing || isDestroyed || link != DataStore.subscriptionLink ||
-                DataStore.groupType != GroupType.SUBSCRIPTION) return@launch
-            val isRemoteSubscription = !link.startsWith("content://")
-            when {
-                profile == null -> showDnsCandidatesMessage(
-                    R.string.group_dns_candidates_failed,
-                    allowClientSwitch = isRemoteSubscription,
-                )
-                profile.malformed -> showDnsCandidatesMessage(R.string.group_dns_candidates_malformed)
-                !profile.hasDns -> showDnsCandidatesMessage(
-                    if (!isRemoteSubscription) R.string.group_dns_candidates_no_dns_file
-                    else R.string.group_dns_candidates_no_dns_meta,
-                    allowClientSwitch = isRemoteSubscription,
-                )
-                profile.rows.isEmpty() -> showDnsCandidatesMessage(R.string.group_dns_candidates_empty)
-                else -> showDnsCandidatesPicker(fragment, link, profile)
-            }
-        }
-    }
-
-    /**
-     * Show an inspection result. When the provider answered with a nodes-only body, offer a
-     * client switch: some providers only serialize the DNS section for specific clients, and
-     * guessing on their behalf is never safe.
-     */
-    private fun showDnsCandidatesMessage(message: Int, allowClientSwitch: Boolean = false) {
-        val builder = AlertDialog.Builder(this).setTitle(R.string.group_dns_candidates_title)
-            .setMessage(message).setPositiveButton(android.R.string.ok, null)
-        if (allowClientSwitch) {
-            builder.setNeutralButton(R.string.group_dns_candidates_pick_client) { _, _ ->
-                showDnsClientPicker()
-            }
-        }
-        dnsCandidatesDialog = builder.show()
-    }
-
-    /** Let the user choose which client the subscription should think is downloading it. */
-    private fun showDnsClientPicker() {
-        val labels = arrayOf(
-            getString(R.string.group_dns_client_flclash),
-            getString(R.string.group_dns_client_verge),
-            getString(R.string.group_dns_client_meta),
-            getString(R.string.group_dns_client_nekopro),
-        )
-        val agents = RawUpdater.DNS_CANDIDATE_USER_AGENTS
-        dnsCandidatesDialog = AlertDialog.Builder(this)
-            .setTitle(R.string.group_dns_candidates_pick_client)
-            .setItems(labels) { _, which ->
-                dnsCandidateUserAgents = listOfNotNull(agents.getOrNull(which))
-                showCandidatesAfterClientPick()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .showWithDialogBackdrop()
-    }
-
-    private fun showCandidatesAfterClientPick() {
-        val fragment = dnsCandidateFragment ?: return
-        // Route through loadDnsCandidates so updateWhenConnectedOnly, http:// warnings,
-        // and the loadingDnsCandidates re-entrancy guard are enforced consistently.
-        loadDnsCandidates(fragment)
-    }
-
-    private fun showDnsCandidatesPicker(
-        fragment: PreferenceFragmentCompat, link: String, profile: ClashDnsCandidates.Profile,
-    ) {
-        val padding = (24 * resources.displayMetrics.density).toInt()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, padding / 2, padding, padding / 2)
-        }
-        fun paragraph(text: CharSequence) = TextView(this).apply {
-            this.text = text
-            setPadding(0, padding / 4, 0, padding / 4)
-        }.also { content.addView(it) }
-        paragraph(getText(R.string.group_dns_candidates_help))
-        if (profile.truncated) paragraph(getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
-
-        val selectable = profile.rows.mapNotNull { it.selectable }.toSet()
-        val initialEndpoints = DataStore.subscriptionNodeDns
-        val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults = true)
-        val selected = selection.chosen
-        val boxes = mutableListOf<Pair<String, CheckBox>>()
-        val dialog = AlertDialog.Builder(this).setTitle(R.string.group_dns_candidates_title)
-            .setView(ScrollView(this).apply { addView(content) })
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.group_dns_candidates_use, null)
-            .create().withDialogBackdrop()
-        fun updateOrder() {
-            val order = selected.withIndex().associate { it.value to it.index + 1 }
-            for ((endpoint, box) in boxes) {
-                val index = order[endpoint]
-                box.isChecked = index != null
-                box.text = if (index == null) endpoint else getString(R.string.group_dns_candidates_order, index, endpoint)
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = selected.isNotEmpty()
-        }
-
-        var previousCategory: ClashDnsCandidates.Category? = null
-        for (row in profile.rows) {
-            if (row.category != previousCategory) {
-                paragraph(row.category.key).setTypeface(null, android.graphics.Typeface.BOLD)
-                previousCategory = row.category
-            }
-            row.policy?.let { paragraph(getString(R.string.group_dns_candidates_policy, it)) }
-            val endpoint = row.selectable
-            if (endpoint != null) {
-                val box = CheckBox(this).apply {
-                    setOnClickListener {
-                        selection.setChecked(endpoint, isChecked)
-                        updateOrder()
-                    }
-                }
-                content.addView(box)
-                boxes.add(endpoint to box)
-            } else {
-                val reason = when (row.status) {
-                    ClashDnsCandidates.Status.SELF_REFERENCE -> R.string.group_dns_candidates_self
-                    ClashDnsCandidates.Status.LOCAL -> R.string.group_dns_candidates_local
-                    ClashDnsCandidates.Status.UNSUPPORTED -> R.string.group_dns_candidates_unsupported
-                    ClashDnsCandidates.Status.UNSAFE -> R.string.group_dns_candidates_unsafe
-                    else -> R.string.group_dns_candidates_invalid
-                }
-                val label = row.label
-                paragraph(if (label == null) getText(reason) else getString(R.string.group_dns_candidates_unavailable, label, getText(reason)))
-            }
-        }
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (selected.isNotEmpty() && DataStore.subscriptionLink == link && DataStore.groupType == GroupType.SUBSCRIPTION) {
-                fragment.findPreference<EditTextPreference>(Key.SUBSCRIPTION_NODE_DNS)?.text =
-                    mergeDetectedDoh(initialEndpoints, selected.joinToString("\n"), selectable)
-                DataStore.dirty = true
-                updateNodeDnsStatus(fragment)
-            }
-            dialog.dismiss()
-        }
-        updateOrder()
-        dnsCandidatesDialog = dialog
-    }
-
     /** Show the source of the yet-to-be-saved DNS setting, never its credential-bearing URL. */
     private fun updateNodeDnsStatus(fragment: PreferenceFragmentCompat) {
         val manual = DataStore.subscriptionNodeDns.isNotBlank()
@@ -526,10 +307,6 @@ class GroupSettingsActivity(
             else -> R.string.group_node_dns_waiting
         }
         fragment.findPreference<Preference>("subscriptionNodeDnsStatus")?.setSummary(status)
-        fragment.findPreference<Preference>("groupDnsCandidates")?.apply {
-            isEnabled = !loadingDnsCandidates && DataStore.subscriptionLink.isNotBlank()
-            setSummary(if (loadingDnsCandidates) R.string.group_dns_candidates_loading else R.string.group_dns_candidates_summary)
-        }
     }
 
     class UnsavedChangesDialogFragment : AlertDialogFragment<Empty, Empty>() {
@@ -696,7 +473,6 @@ class GroupSettingsActivity(
     }
 
     override fun onDestroy() {
-        dnsCandidatesDialog?.dismiss()
         DataStore.profileCacheStore.unregisterChangeListener(this)
         super.onDestroy()
     }
@@ -704,10 +480,6 @@ class GroupSettingsActivity(
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         if (key != Key.PROFILE_DIRTY) {
             DataStore.dirty = true
-        }
-        if (key == Key.SUBSCRIPTION_LINK) {
-            // Reset any manually chosen inspection UA when the subscription URL changes.
-            dnsCandidateUserAgents = null
         }
         if (key == Key.SUBSCRIPTION_NODE_DNS || key == Key.SUBSCRIPTION_AUTO_ADOPT_NODE_DNS || key == Key.SUBSCRIPTION_LINK) {
             runOnUiThread {

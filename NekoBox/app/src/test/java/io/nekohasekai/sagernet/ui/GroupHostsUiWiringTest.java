@@ -28,10 +28,13 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(selected.target, forHosts = true.takeIf { hosts })"));
         assertTrue(helper.contains("GroupDnsTargetPolicy.hasContent(loadTarget(group).target, forHosts)"));
         assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses)"));
-        assertTrue(helper.contains("draft.doh.autofill(privateCandidates.privatePolicy.toEditorText())"));
+        assertTrue(helper.contains("draft.doh.autofill(target.detectedDoh)"));
         assertTrue(helper.contains("mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)"));
-        assertFalse(helper.contains("|| selected.canFetch"));
-        assertTrue(helper.contains("GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)"));
+        assertTrue(helper.contains("LocalDnsHeader.active(editorDns, snapshot, group.importedDnsYaml)"));
+        assertTrue(helper.contains("policy.localDnsCandidates()"));
+        assertTrue(helper.contains("preserveSourceOrder = true"));
+        assertFalse(helper.contains("canFetch"));
+        assertFalse(helper.contains("RawUpdater"));
         assertTrue(helper.indexOf("picker.show()") < helper.indexOf("val discovery = owner.lifecycleScope.launch"));
         assertTrue(helper.contains("candidates.chunked(2)"));
         assertTrue(helper.contains("val picker = BottomChoiceSheet("));
@@ -43,13 +46,15 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
         assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
         assertFalse(helper.contains("reloadService()"));
-        assertTrue(helper.contains("detectionJob?.cancel()"));
-        assertTrue(helper.contains("draftSource: String? = null"));
-        assertTrue(helper.contains("draftSource ?: snapshot?.configurationText"));
+        assertTrue(helper.contains("hostsLoad?.cancel()"));
+        assertTrue(helper.contains("val draftSource = editorHosts?.invoke()"));
+        assertTrue(helper.contains("val initialHosts = if (includeHosts) readHosts() else null"));
         assertTrue(source("src/main/java/io/nekohasekai/sagernet/group/SubscriptionConfigStore.kt")
             .contains("configurationText: String get() = editorYaml ?: content"));
-        assertTrue(helper.contains("allowFetch = !automatic"));
-        assertFalse(helper.contains("RawUpdater.inspectSubscriptionDns("));
+        String updater = source("src/main/java/io/nekohasekai/sagernet/group/RawUpdater.kt");
+        assertFalse(updater.contains("fun inspectSubscriptionDns("));
+        assertFalse(updater.contains("fun fetchSubscriptionConfigText("));
+        assertTrue(updater.contains("GroupDnsManagement.rememberEditorDns(currentGroup, localDnsOverride)"));
         assertTrue(helper.contains("val dialog = LargeEditorSheet("));
         assertTrue(helper.contains("dialog.setDetails(root)"));
         assertTrue(helper.contains("dialog.setDismissEnabled(!busy)"));
@@ -103,7 +108,9 @@ public class GroupHostsUiWiringTest {
         assertTrue(editorLayout.contains("@+id/btn_extract_dns"));
         assertFalse(editorLayout.contains("btn_jump_dns"));
         assertFalse(editorLayout.contains("btn_preview_dns_snippet"));
-        assertTrue(editor.contains("PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId"));
+        assertTrue(editor.contains("PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, dns"));
+        assertTrue(editor.contains("LocalDnsHeader.inspect(editorReader(document.content)"));
+        assertTrue(editor.contains("localDnsOverride = dnsChange"));
         assertFalse(editor.contains("fetchSubscriptionConfigText"));
         assertFalse(editor.contains("readImportedHosts"));
         assertFalse(source("src/main/res/menu/subscription_config_menu.xml").contains("action_fetch_remote_config"));

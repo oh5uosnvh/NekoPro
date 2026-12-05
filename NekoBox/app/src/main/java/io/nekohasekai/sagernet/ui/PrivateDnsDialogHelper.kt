@@ -34,8 +34,9 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupHosts
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.LocalDnsHeader
 import io.nekohasekai.sagernet.group.GroupYamlSidebands
-import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
@@ -44,13 +45,11 @@ import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** One editor for a group's DoH and Hosts, with the subscription DNS candidate picker shared. */
 object PrivateDnsDialogHelper {
@@ -62,16 +61,19 @@ object PrivateDnsDialogHelper {
         val selectedId = groupId ?: DataStore.selectedGroup
         owner.lifecycleScope.launch {
             val selected = withContext(Dispatchers.IO) {
-                SagerDatabase.groupDao.getById(selectedId)?.takeIf(GroupDnsTargetPolicy::eligible)?.let { loadTarget(it) }
+                SagerDatabase.groupDao.getById(selectedId)?.takeIf(GroupDnsTargetPolicy::eligible)?.let { group ->
+                    val dns = loadTarget(group, includeHosts = hosts)
+                    if (hosts || GroupDnsTargetPolicy.hasContent(dns.target, forHosts = false)) dns else loadTarget(group)
+                }
             }
             fun canShow() = fragment.viewLifecycleOwnerLiveData.value === owner && !activity.isFinishing && !activity.isDestroyed
             if (!canShow()) return@launch
             if (selected != null && GroupDnsTargetPolicy.hasContent(selected.target, forHosts = true.takeIf { hosts })) {
-                presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = onSaved)
+                presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = { _, _ -> onSaved?.invoke() })
                 return@launch
             }
             showGroupChoices(activity, owner, forHosts = true.takeIf { hosts }) { group ->
-                if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false, onSaved = onSaved)
+                if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false, onSaved = { _, _ -> onSaved?.invoke() })
             }
         }
     }
@@ -171,74 +173,75 @@ object PrivateDnsDialogHelper {
     private fun AppCompatActivity.dnsSheetAnchor(): View? =
         if (this is MainActivity) activePageAppBar() else findViewById(R.id.appbar)
 
-    /** Inspect the editor's draft when supplied, without saving the source. */
+    /** An editor policy, even an empty one, is authoritative over local disk. */
     fun showManagerForGroup(
         activity: AppCompatActivity,
         groupId: Long,
         autoInspectDns: Boolean = false,
         onSaved: (() -> Unit)? = null,
-        draftSource: String? = null,
-    ) = showGroupEditor(activity, groupId, false, autoInspectDns, onSaved, draftSource)
+    ) = showGroupEditor(activity, groupId, false, autoInspectDns, { _, _ -> onSaved?.invoke() })
+
+    internal fun showManagerForEditor(
+        activity: AppCompatActivity,
+        groupId: Long,
+        dns: GroupDnsPolicy?,
+        hostsSource: (() -> String?)?,
+        onSaved: (Boolean, Boolean) -> Unit,
+    ) = showGroupEditor(activity, groupId, false, true, onSaved, dns, hostsSource)
 
     private fun showGroupEditor(
         activity: AppCompatActivity,
         groupId: Long,
         hosts: Boolean,
         autoInspectDns: Boolean,
-        onSaved: (() -> Unit)?,
-        draftSource: String? = null,
+        onSaved: ((Boolean, Boolean) -> Unit)?,
+        editorDns: GroupDnsPolicy? = null,
+        editorHosts: (() -> String?)? = null,
     ) {
         activity.lifecycleScope.launch {
-            val target = withContext(Dispatchers.IO) {
-                SagerDatabase.groupDao.getById(groupId)?.let { loadTarget(it, draftSource) }
-            }
-            if (target == null || activity.isFinishing || activity.isDestroyed) return@launch
+            val group = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId) } ?: return@launch
+            val target = withContext(Dispatchers.IO) { loadTarget(group, editorDns, editorHosts, includeHosts = hosts) }
+            if (activity.isFinishing || activity.isDestroyed) return@launch
             presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved)
         }
     }
 
     private class EditorTarget(
         val target: Target,
-        val local: GroupDnsSourceCandidates,
-        val dnsNodes: List<String>,
-        val hostsNodes: List<String>,
-        val canFetch: Boolean,
+        val dns: ClashDnsCandidates.Profile?,
+        val readHosts: () -> HostsTarget,
+        val initialHosts: HostsTarget?,
     )
 
-    private fun loadTarget(group: ProxyGroup, draftSource: String? = null): EditorTarget {
-        val snapshot = if (draftSource == null) SubscriptionConfigStore.read(group.id) else null
-        val text = draftSource ?: snapshot?.configurationText
-        val subscription = group.type == GroupType.SUBSCRIPTION
-        val source = LocalGroupDnsSource.parse(text)
-        val canFetch = draftSource == null && subscription &&
-            snapshot?.userAgent != SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT &&
-            group.subscription?.link?.let { it.startsWith("https://", true) ||
-                it.startsWith("http://", true) || it.startsWith("content://") } == true
-        val addresses = if (draftSource != null && !source?.inlineNodes.isNullOrEmpty()) {
-            checkNotNull(source).inlineNodes
-        } else GroupDnsManagement.nodeAddresses(group.id)
-        val dnsNodes = if (group.type == GroupType.BASIC && !source?.inlineNodes.isNullOrEmpty()) {
-            checkNotNull(source).inlineNodes
-        } else addresses
-        val inspected = GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)
-        val incoming = GroupYamlSidebands.read(draftSource)
-        val imported = GroupDnsManagement.importedDoh(group, dnsNodes, incoming)
-        val inheritedHosts = GroupDnsManagement.inheritedHosts(group, incoming).ifEmpty { inspected.hosts }
-        val local = GroupDnsSourceCandidates(imported ?: inspected.doh,
-            GroupHosts.nodeRelevantHosts(inheritedHosts, addresses))
-        val storedPolicy = GroupDnsManagement.importedDoh(group, dnsNodes)
-            ?.privateCandidates()?.privatePolicy?.toEditorText().orEmpty()
-        val detectedPolicy = local.doh?.privateCandidates()?.privatePolicy?.toEditorText().orEmpty()
-        // A blank saved override is intentional and must never fall back to the imported policy.
+    private class HostsTarget(val text: String, val candidates: Map<String, List<String>>, val matches: Boolean)
+
+    private fun loadTarget(
+        group: ProxyGroup, editorDns: GroupDnsPolicy? = null, editorHosts: (() -> String?)? = null,
+        includeHosts: Boolean = true,
+    ): EditorTarget {
+        val snapshot = if (editorDns == null) SubscriptionConfigStore.read(group.id) else null
+        val policy = LocalDnsHeader.active(editorDns, snapshot, group.importedDnsYaml)
+        val profile = policy.localDnsCandidates()
         val override = group.dohOverride ?: group.manualNodeDns()
-        val detected = if (override == null) detectedPolicy else ""
-        val doh = override ?: storedPolicy
-        val hosts = group.hostsOverride ?: hostsText(inheritedHosts)
-        val hasDns = GroupDnsTargetPolicy.hasSubscriptionCandidates(local.doh, addresses.isNotEmpty())
-        val hasMatchingHosts = runCatching {
-            GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses).isNotEmpty()
-        }.getOrDefault(false)
-        return EditorTarget(Target(group, doh, hosts, detected, hasDns, hasMatchingHosts), local, dnsNodes, addresses, canFetch)
+        val readHosts = {
+            val draftSource = editorHosts?.invoke()
+            val text = draftSource ?: (snapshot ?: SubscriptionConfigStore.read(group.id))?.configurationText
+            val addresses = LocalGroupDnsSource.parse(draftSource)?.inlineNodes.orEmpty()
+                .ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }
+            val incoming = GroupYamlSidebands.read(draftSource)
+            val inherited = GroupDnsManagement.inheritedHosts(group, incoming).ifEmpty {
+                if (text == null) emptyMap() else GroupHosts.fromImportedFile(text, addresses)
+            }
+            val hosts = group.hostsOverride ?: hostsText(inherited)
+            val matches = runCatching {
+                GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses).isNotEmpty()
+            }.getOrDefault(false)
+            HostsTarget(hosts, GroupHosts.nodeRelevantHosts(inherited, addresses), matches)
+        }
+        val initialHosts = if (includeHosts) readHosts() else null
+        return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(),
+            policy.toEditorText().takeIf { override == null }.orEmpty(), profile != null,
+            initialHosts?.matches == true), profile, readHosts, initialHosts)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
@@ -347,6 +350,7 @@ object PrivateDnsDialogHelper {
         suggestDefaults: Boolean = false,
         managerSheet: LargeEditorSheet? = null,
         actionsRow: View? = null,
+        preserveSourceOrder: Boolean = false,
         onSelected: (String) -> Unit,
     ): BottomChoiceSheet {
         val context = activity
@@ -379,7 +383,7 @@ object PrivateDnsDialogHelper {
             for ((endpoint, checkBox) in checkBoxes) {
                 val orderIndex = orderByEndpoint[endpoint]
                 checkBox.isChecked = orderIndex != null
-                checkBox.text = if (orderIndex == null) {
+                checkBox.text = if (preserveSourceOrder || orderIndex == null) {
                     endpoint
                 } else {
                     context.getString(R.string.group_dns_candidates_order, orderIndex, endpoint)
@@ -442,7 +446,7 @@ object PrivateDnsDialogHelper {
         editorTarget: EditorTarget,
         showHosts: Boolean,
         autoInspectDns: Boolean,
-        onSaved: (() -> Unit)?,
+        onSaved: ((Boolean, Boolean) -> Unit)?,
     ) {
         val target = editorTarget.target
         val group = target.group
@@ -551,22 +555,23 @@ object PrivateDnsDialogHelper {
         var hostsTab = showHosts
         var rendering = false
         var busy = false
-        var detectionJob: Job? = null
+        var hostsLoad: Job? = null
+        var hostsCandidates = editorTarget.initialHosts?.candidates
         var candidatePicker: BottomChoiceSheet? = null
-        fun canDetect(forHosts: Boolean) = editorTarget.local.hasOptions(forHosts) || editorTarget.canFetch
+        fun canDetect(forHosts: Boolean) = if (forHosts) hostsCandidates?.isNotEmpty() == true else editorTarget.dns != null
         config.setOnClickListener {
             dialog.endEditing()
             activity.startActivity(SubscriptionConfigActivity.intent(activity, group.id, focusDns = true))
         }
 
         fun renderActions() {
-            dialog.trash.isEnabled = !busy
+            dialog.trash.isEnabled = !busy && (!hostsTab || hostsLoad == null)
             save.isEnabled = !busy && draft.hasChanges
             previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
             detect.visibility = if (canDetect(hostsTab)) View.VISIBLE else View.GONE
-            detect.isEnabled = !busy && canDetect(hostsTab) && detectionJob == null
+            detect.isEnabled = !busy && canDetect(hostsTab)
             config.isEnabled = !busy
-            input.isEnabled = !busy
+            input.isEnabled = !busy && (!hostsTab || hostsLoad == null)
             for (index in 0 until tabs.tabCount) tabs.getTabAt(index)?.view?.isEnabled = !busy
             toggle.isEnabled = !busy && !hostsTab
             swap.isEnabled = hostsTab && !busy && (mapped || GroupDnsTargetPolicy.hasHosts(draft.hosts.text))
@@ -598,10 +603,10 @@ object PrivateDnsDialogHelper {
         }
 
         fun showTab(isHosts: Boolean) {
+            if (!isHosts && (autoInspectDns || target.doh.isEmpty())) draft.doh.autofill(target.detectedDoh)
             val changedTab = hostsTab != isHosts
             hostsTab = isHosts
             if (changedTab) tabs.selectManagerTab(if (isHosts) 1 else 0, animated = true)
-            if (!isHosts) draft.doh.autofill(target.detectedDoh)
             rendering = true
             showTabControl(isHosts, changedTab)
             manualDnsNotice?.visibility = if (isHosts) View.GONE else View.VISIBLE
@@ -614,9 +619,25 @@ object PrivateDnsDialogHelper {
         tabs.onGroupTap = { position ->
             val isHosts = position == 1
             if (!busy && hostsTab != isHosts) {
-                detectionJob?.cancel()
                 dialog.endEditing()
                 showTab(isHosts)
+                if (isHosts && hostsCandidates == null && hostsLoad == null) {
+                    hostsLoad = activity.lifecycleScope.launch {
+                        try {
+                            val hosts = withContext(Dispatchers.IO) { editorTarget.readHosts() }
+                            hostsCandidates = hosts.candidates
+                            draft.hosts.markSaved(hosts.text, group.hostsOverride)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            hostsCandidates = emptyMap()
+                        } finally {
+                            hostsLoad = null
+                            if (dialog.isShowing && hostsTab) showTab(true)
+                        }
+                    }
+                    renderActions()
+                }
             }
         }
         input.doAfterTextChanged {
@@ -638,7 +659,7 @@ object PrivateDnsDialogHelper {
         }
         dialog.setOnDismissListener {
             candidatePicker?.dismiss()
-            detectionJob?.cancel()
+            hostsLoad?.cancel()
             tabControl.animate().cancel()
         }
         tabs.selectManagerTab(if (hostsTab) 1 else 0, animated = false)
@@ -647,7 +668,6 @@ object PrivateDnsDialogHelper {
 
         fun <T> runChange(failure: Int, change: suspend () -> T, completed: (T) -> Unit) {
             busy = true
-            detectionJob?.cancel()
             renderActions()
             activity.lifecycleScope.launch {
                 val result = try {
@@ -674,7 +694,6 @@ object PrivateDnsDialogHelper {
                     if (dialog.isShowing) renderActions()
                 }
                 if (dialog.isShowing) completed(result)
-                onSaved?.invoke()
             }
         }
         swap.setOnClickListener {
@@ -684,6 +703,7 @@ object PrivateDnsDialogHelper {
             }, { applied ->
                 mapped = applied
                 draft.hosts.markSaved(text.trim())
+                onSaved?.invoke(false, true)
                 showTab(isHosts = true)
                 dialog.showNotice(if (applied) R.string.group_dns_manager_mapping_on
                     else R.string.group_dns_manager_mapping_off)
@@ -696,105 +716,52 @@ object PrivateDnsDialogHelper {
             val enabled = draft.enabledChange
             runChange(R.string.group_dns_manager_save_failed, {
                 GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)
-            }, { dialog.dismiss() })
+            }, {
+                dialog.dismiss()
+                onSaved?.invoke(overrideDoh != null, overrideHosts != null)
+            })
         }
 
-        fun detectCandidates(automatic: Boolean = false) {
-            if (detectionJob != null || candidatePicker?.isShowing == true) return
-            val forHosts = hostsTab
-            if (!automatic) {
-                dialog.endEditing()
-                dialog.showNotice(R.string.group_dns_candidates_loading)
-            }
-            val job = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    val result = withContext(Dispatchers.IO) { loadCandidates(editorTarget, forHosts, allowFetch = !automatic) }
-                    if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed || hostsTab != forHosts || busy) return@launch
-                    val privateCandidates = result.doh?.privateCandidates()
-                    if (automatic && !forHosts && privateCandidates != null && group.manualNodeDns() == null &&
-                        draft.doh.autofill(privateCandidates.privatePolicy.toEditorText())
-                    ) {
-                        showTab(false)
-                    } else if (automatic) {
-                        return@launch
-                    } else if (forHosts && result.hosts.isNotEmpty()) {
-                        val current = runCatching { GroupHosts.parseHosts(draft.hosts.text) }.getOrElse {
-                            dialog.showNotice(R.string.group_dns_manager_save_failed)
-                            return@launch
-                        }
-                        val checked = if (draft.hosts.shouldDefaultPolicies) null else current.keys
-                        candidatePicker = showHostsCandidatePicker(
-                            activity, result.hosts, checked, dialog, actionsRow,
-                        ) { selection ->
-                            if (!dialog.isShowing) return@showHostsCandidatePicker
-                            val merged = GroupDnsManagement.mergeDetectedHosts(current, result.hosts, selection)
-                            draft.hosts.select(hostsText(merged), selection)
-                            showTab(hostsTab)
-                        }
-                    } else if (!forHosts && privateCandidates != null) {
-                        val profile = privateCandidates
-                        val selectedEndpoints = selectedPolicyEndpoints(draft.doh.text)
-                        candidatePicker = showCandidatePickerDialog(
-                            activity, profile, selectedEndpoints,
-                            manager = true,
-                            suggestDefaults = draft.doh.canAutofill,
-                            managerSheet = dialog,
-                            actionsRow = actionsRow,
-                        ) { text ->
-                            if (!dialog.isShowing) return@showCandidatePickerDialog
-                            val choices = text.lineSequence().filter(String::isNotEmpty).toSet()
-                            val selected = runCatching {
-                                mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)
-                            }.getOrElse {
-                                dialog.showNotice(R.string.group_dns_manager_save_failed)
-                                return@showCandidatePickerDialog
-                            }
-                            draft.doh.select(selected, choices)
-                            showTab(hostsTab)
-                        }
-                    } else {
-                        dialog.showNotice(R.string.group_dns_manager_empty_candidates)
+        fun detectCandidates() {
+            if (busy || candidatePicker?.isShowing == true) return
+            dialog.endEditing()
+            if (hostsTab) {
+                val candidates = hostsCandidates.orEmpty()
+                if (candidates.isEmpty()) return
+                val current = runCatching { GroupHosts.parseHosts(draft.hosts.text) }.getOrElse {
+                    dialog.showNotice(R.string.group_dns_manager_save_failed)
+                    return
+                }
+                val checked = if (draft.hosts.shouldDefaultPolicies) null else current.keys
+                candidatePicker = showHostsCandidatePicker(activity, candidates, checked, dialog, actionsRow) { selection ->
+                    if (!dialog.isShowing) return@showHostsCandidatePicker
+                    val merged = GroupDnsManagement.mergeDetectedHosts(current, candidates, selection)
+                    draft.hosts.select(hostsText(merged), selection)
+                    showTab(hostsTab)
+                }
+            } else {
+                val profile = editorTarget.dns ?: return
+                candidatePicker = showCandidatePickerDialog(activity, profile, selectedPolicyEndpoints(draft.doh.text),
+                    manager = true, suggestDefaults = draft.doh.canAutofill, managerSheet = dialog,
+                    actionsRow = actionsRow, preserveSourceOrder = true,
+                ) { text ->
+                    if (!dialog.isShowing) return@showCandidatePickerDialog
+                    val choices = text.lineSequence().filter(String::isNotEmpty).toSet()
+                    val selected = runCatching {
+                        mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)
+                    }.getOrElse {
+                        dialog.showNotice(R.string.group_dns_manager_save_failed)
+                        return@showCandidatePickerDialog
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    if (!automatic && dialog.isShowing) {
-                        dialog.showNotice(R.string.group_dns_candidates_failed)
-                    }
-                } finally {
-                    detectionJob = null
-                    candidatePicker?.let { picker ->
-                        picker.setOnDismissListener { if (candidatePicker === picker) candidatePicker = null }
-                    }
-                    if (dialog.isShowing) renderActions()
+                    draft.doh.select(selected, choices)
+                    showTab(hostsTab)
                 }
             }
-            detectionJob = job
-            renderActions()
-            job.start()
+            candidatePicker?.let { picker ->
+                picker.setOnDismissListener { if (candidatePicker === picker) candidatePicker = null }
+            }
         }
         detect.setOnClickListener { detectCandidates() }
-        if (autoInspectDns && !hostsTab && canDetect(false) && group.manualNodeDns() == null && draft.doh.canAutofill) {
-            detectCandidates(automatic = true)
-        }
-    }
-
-    private suspend fun loadCandidates(target: EditorTarget, forHosts: Boolean, allowFetch: Boolean): GroupDnsSourceCandidates {
-        fun read(text: String) = GroupDnsSourceCandidates.inspect(text, true, target.dnsNodes, target.hostsNodes)
-        val local = target.local
-        if (local.hasOptions(forHosts) || !allowFetch || !target.canFetch) return local
-        val subscription = target.target.group.subscription ?: return local
-        val link = subscription.link ?: return local
-        return withTimeoutOrNull(15_000L) {
-            var detected: GroupDnsSourceCandidates? = null
-            val (text, _) = RawUpdater.fetchSubscriptionConfigText(link, customUserAgent = subscription.customUserAgent,
-                preferDocument = { document ->
-                    val result = read(document)
-                    result.hasOptions(forHosts).also { if (it) detected = result }
-                },
-            )
-            detected ?: read(text).takeIf { it.hasOptions(forHosts) } ?: local
-        } ?: local
     }
 
     internal fun showHostsCandidatePicker(

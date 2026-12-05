@@ -26,7 +26,7 @@
     <string name="group_status_empty">空</string>
     <string name="group_status_empty_subscription">从未更新</string>
     <string name="group_status_proxies">%d 个配置</string>
-    <string name="group_status_proxies_subscription">%1$d 个配置 | 更新·%2$s</string>
+    <string name="group_status_proxies_subscription">%1$d 个配置 | 更新于·%2$s</string>
     <string name="group_no_difference">%s: 没有变化</string>
     <string name="group_updated">%s: 更新了 %d 个节点</string>
     <string name="group_show_diff">变化</string>

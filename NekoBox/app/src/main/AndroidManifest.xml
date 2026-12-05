@@ -66,8 +66,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Start">
         <activity
-            android:name="io.nekohasekai.sagernet.ui.BlankActivity"
-            android:configChanges="uiMode" />
+            android:name="io.nekohasekai.sagernet.ui.CrashReportActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":crash_report"
+            android:taskAffinity="${applicationId}.crash_report"
+            android:theme="@style/Theme.Start" />
 
         <activity
             android:name="io.nekohasekai.sagernet.ui.MainActivity"

@@ -28,5 +28,5 @@
     <string name="group_dns_manager_swap_failed">Could not switch node addresses. Check the Hosts mappings.</string>
     <string name="group_dns_manager_hosts_candidates">Hosts candidates</string>
     <string name="group_dns_manager_empty_candidates">No matching entries found for this group.</string>
-    <string name="group_dns_manager_candidates_help">Choose the resolvers in priority order. Use selection puts them in the DoH editor.</string>
+    <string name="group_dns_manager_candidates_help">Choose resolvers from the local YAML. Their order in each rule is kept.</string>
 </resources>

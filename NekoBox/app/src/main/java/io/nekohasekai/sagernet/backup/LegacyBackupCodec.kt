@@ -10,7 +10,7 @@ internal class LegacyBackupException(message: String) : IllegalArgumentException
 /** pre26 and baseline reuse group v2 with different layouts: only accept a fully consumed parse. */
 internal object LegacyBackupCodec {
     enum class Format { UPSTREAM, PRE26, CURRENT }
-    data class Group(val value: ProxyGroup, val format: Format, val dnsSnapshot: String? = null)
+    data class Group(val value: ProxyGroup, val format: Format, val dnsSnapshot: String? = null, val dnsSource: String? = null)
 
     fun group(bytes: ByteArray): Group {
         require(bytes.isNotEmpty()) { "Empty group payload" }
@@ -31,7 +31,11 @@ internal object LegacyBackupCodec {
         input.readInt()
         require(version in 0..2) { "Unsupported group version" }
         var snapshot: String? = null
-        fun readSubscription(group: ProxyGroup): SubscriptionBean = subscription(input, group) { snapshot = it }
+        var source: String? = null
+        fun readSubscription(group: ProxyGroup): SubscriptionBean = subscription(input, group) { dns, origin ->
+            snapshot = dns
+            source = origin
+        }
         val group = ProxyGroup(id = input.readLong(), userOrder = input.readLong(),
             ungrouped = input.readBoolean(), name = input.readString(), type = input.readInt())
         require(group.type in GroupType.BASIC..GroupType.SUBSCRIPTION) { "Unsupported group type" }
@@ -55,10 +59,10 @@ internal object LegacyBackupCodec {
         }
         require(input.position() == bytes.size) { "Invalid legacy group payload" }
         group.initializeDefaultValues()
-        return Group(group, if (version == 0) Format.UPSTREAM else Format.PRE26, snapshot)
+        return Group(group, if (version == 0) Format.UPSTREAM else Format.PRE26, snapshot, source)
     }
 
-    private fun subscription(input: ByteBufferInput, group: ProxyGroup, snapshot: (String?) -> Unit): SubscriptionBean {
+    private fun subscription(input: ByteBufferInput, group: ProxyGroup, snapshot: (String?, String?) -> Unit): SubscriptionBean {
         val version = input.readInt()
         require(version in 0..5) { "Unsupported pre26 subscription version" }
         val sub = SubscriptionBean().apply {
@@ -87,10 +91,15 @@ internal object LegacyBackupCodec {
         val privateDns = if (version >= 4) input.readString().orEmpty() else ""
         val hosts = if (version >= 4) input.readString().orEmpty() else ""
         val importedDns = if (version >= 4) input.readString().orEmpty() else ""
-        if (version >= 5) input.readString() // origin label
+        val source = (if (version >= 5) input.readString() else null)?.takeIf(String::isNotBlank) ?: when {
+            sub.link.orEmpty().startsWith("content://") -> "file"
+            !sub.link.isNullOrBlank() -> "subscription"
+            importedDns.isNotBlank() -> "file"
+            else -> null
+        }
         val rewriteAddress = if (version >= 5) input.readBoolean() else version == 4
         LegacyDnsBackup.apply(group, direct, privateDns, hosts, importedDns, rewriteAddress)
-        snapshot(importedDns.takeIf(String::isNotBlank))
+        snapshot(importedDns.takeIf(String::isNotBlank), source)
         return sub.apply { autoAdoptNodeDns = false; initializeDefaultValues() }
     }
 

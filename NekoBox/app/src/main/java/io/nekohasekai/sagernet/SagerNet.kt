@@ -24,7 +24,6 @@ import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.isOss
 import io.nekohasekai.sagernet.ktx.isPreview
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
-import io.nekohasekai.sagernet.ktx.runOnIoDispatcher
 import io.nekohasekai.sagernet.ui.MainActivity
 import io.nekohasekai.sagernet.utils.*
 import kotlinx.coroutines.DEBUG_PROPERTY_NAME
@@ -44,20 +43,22 @@ class SagerNet : Application(),
         super.attachBaseContext(base)
 
         application = this
-        CrashHandler.install(this, process)
+        if (!isCrashReportProcess) CrashHandler.install(this, process)
+        if (isMainProcess) CrashHandoff.trackUi(this)
     }
-
-    private val nativeInterface = NativeInterface()
 
     val externalAssets: File by lazy { getExternalFilesDir(null) ?: filesDir }
     val process: String = JavaUtil.getProcessName()
+    private val isCrashReportProcess = process == BuildConfig.APPLICATION_ID + CrashHandoff.PROCESS_SUFFIX
     private val isMainProcess = process == BuildConfig.APPLICATION_ID
     val isBgProcess = process.endsWith(":bg")
 
     override fun onCreate() {
         super.onCreate()
+        if (isCrashReportProcess) return
 
         if (isMainProcess || isBgProcess) {
+            val nativeInterface = NativeInterface()
             externalAssets.mkdirs()
             Seq.setContext(this)
             Libcore.initCore(
@@ -80,7 +81,6 @@ class SagerNet : Application(),
         }
 
         if (isMainProcess) {
-            runOnIoDispatcher { CrashReports.collectSystemCrashes(this@SagerNet) }
             Theme.apply(this)
             Theme.applyNightTheme()
             runOnDefaultDispatcher {
@@ -110,7 +110,7 @@ class SagerNet : Application(),
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        updateNotificationChannels()
+        if (!isCrashReportProcess) updateNotificationChannels()
     }
 
     override val workManagerConfiguration: WorkConfiguration
@@ -120,8 +120,7 @@ class SagerNet : Application(),
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-
-        Libcore.forceGc()
+        if (!isCrashReportProcess) Libcore.forceGc()
     }
 
     @SuppressLint("InlinedApi")

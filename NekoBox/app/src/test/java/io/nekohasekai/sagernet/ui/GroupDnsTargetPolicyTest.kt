@@ -2,7 +2,7 @@ package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
-import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.LocalDnsHeader
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -27,33 +27,17 @@ class GroupDnsTargetPolicyTest {
         assertTrue(hasSaved("https://private.example/dns-query"))
     }
 
-    @Test fun automaticTargetsRequireAConcreteMatchingPrivateRule() {
+    @Test fun explicitLocalDnsTargetsDoNotRequireNodeContextOrPrivateProviders() {
         val group = ProxyGroup(id = 6, type = GroupType.SUBSCRIPTION)
-        val public = "https://dns.google/dns-query"
-        val private = "https://private.example/dns-query"
-        fun eligible(host: String, body: String, enabled: Boolean = true, hasNodes: Boolean = true): Boolean {
-            val profile = ClashDnsCandidates.parse("proxies: [{server: $host}]\ndns:\n  enable: $enabled\n" + body, listOf(host))
-            val detected = GroupDnsTargetPolicy.hasSubscriptionCandidates(profile, hasNodeContext = hasNodes)
-            val target = GroupDnsTargetPolicy.Target(group, "", "", hasDnsCandidates = detected)
+        fun eligible(body: String, enabled: Boolean = true): Boolean {
+            val profile = LocalDnsHeader.inspect("dns:\n  enable: $enabled\n$body\nproxies: []").localDnsCandidates()
+            val target = GroupDnsTargetPolicy.Target(group, "", "", hasDnsCandidates = profile != null)
             return GroupDnsTargetPolicy.hasContent(target, forHosts = false)
         }
-        assertFalse(eligible("node.example", "  nameserver: [$public]\n  fallback: [$private]"))
-        assertFalse(eligible("node.example", "  nameserver: [$private]\n  proxy-server-nameserver: [$private]"))
-        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$public'}"))
-        assertFalse(eligible("node.example", "  nameserver-policy: {other.example: '$private'}"))
-        assertFalse(eligible("sub.node.example", "  nameserver-policy: {node.example: '$private'}"))
-        assertTrue(eligible("NODE.EXAMPLE.", "  nameserver-policy: {node.example: '$private'}"))
-        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$private'}", enabled = false))
-        assertFalse(eligible("node.example", "  nameserver-policy: {node.example: '$private'}", hasNodes = false))
-
-        val suffix = "  nameserver-policy: {'+.node.example': '$private', skip.node.example: '$public'}"
-        assertTrue(eligible("node.example", suffix))
-        assertTrue(eligible("one.two.node.example", suffix))
-        assertFalse(eligible("skip.node.example", suffix))
-        assertFalse(eligible("notnode.example", suffix))
-        val wildcard = "  proxy-server-nameserver-policy: {'*.node.example': '$private'}"
-        assertTrue(eligible("one.node.example", wildcard))
-        assertFalse(eligible("node.example", wildcard))
-        assertFalse(eligible("two.one.node.example", wildcard))
+        assertFalse(eligible("  nameserver: [https://dns.google/dns-query]"))
+        assertFalse(eligible("  proxy-server-nameserver-policy: {example.test: tcp://192.0.2.53}"))
+        assertTrue(eligible("  proxy-server-nameserver: [https://dns.google/dns-query]"))
+        assertTrue(eligible("  nameserver-policy: {other.example: tcp://192.0.2.53}"))
+        assertFalse(eligible("  nameserver-policy: {other.example: tcp://192.0.2.53}", enabled = false))
     }
 }

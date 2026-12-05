@@ -118,7 +118,7 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
 
     companion object {
     internal fun showLatencyAddressDialog(context: android.content.Context, initial: LatencySettings.Address?,
-        groupOnly: Boolean, onSave: (LatencySettings.Address?) -> Unit) {
+        groupOnly: Boolean, onSave: (LatencySettings.Address?) -> Unit): androidx.appcompat.app.AlertDialog {
         val builder = MaterialAlertDialogBuilder(context)
         val content = android.view.LayoutInflater.from(builder.context).inflate(R.layout.layout_latency_address_dialog, null)
         fun presetSwitch(rowId: Int, preset: LatencySettings.Preset): ReferenceSwitch {
@@ -139,12 +139,8 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         val timeout = content.findViewById<EditText>(R.id.latency_timeout)
         cloudflare.isChecked = initial?.preset == LatencySettings.Preset.CLOUDFLARE
         gstatic.isChecked = initial?.preset == LatencySettings.Preset.GSTATIC
-        custom.setText(if (groupOnly) initial?.url.orEmpty() else initial?.custom.orEmpty())
+        custom.setText(initial?.custom.orEmpty())
         if (groupOnly) {
-            content.findViewById<View>(R.id.latency_cloudflare).visibility = View.GONE
-            content.findViewById<View>(R.id.latency_gstatic).visibility = View.GONE
-            cloudflare.isChecked = false
-            gstatic.isChecked = false
             content.findViewById<View>(R.id.latency_global_separator).visibility = View.GONE
             (concurrency.parent as View).visibility = View.GONE
             (timeout.parent as View).visibility = View.GONE
@@ -200,6 +196,7 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
             onSave(selected)
             dialog.dismiss()
         }
+        return dialog
     }
     }
 

@@ -298,11 +298,13 @@ internal object SubscriptionEditorFormat {
             GroupYamlDocument.render(readTemplate(), proxies, editor = true, retainedFields = fragment.orEmpty(),
                 sidebandOverrides = sidebandOverrides)
         } else {
-            val root = linkedMapOf<Any?, Any?>("proxies" to proxies)
-            retainedRoot?.forEach { (key, value) -> if (key != "proxies") root[key] = value }
+            // Replace the existing slot without moving DNS across the header boundary. A
+            // retained sideband-only fragment gets its proxies appended after its settings.
+            val root = linkedMapOf<Any?, Any?>().apply { retainedRoot?.let(::putAll) }
+            root["proxies"] = proxies
             val templateDns = retained != null && "dns" !in sidebandOverrides &&
                 GroupYamlDocument.hasTemplateDns(retained, root["dns"])
-            sidebandOverrides.forEach { (key, value) -> if (value == null) root.remove(key) else root[key] = value }
+            GroupYamlDocument.applySidebands(root, sidebandOverrides)
             GroupYamlDocument.dump(root, templateDns)
         })
         val roundTrip = readYaml(result).nodes
@@ -334,4 +336,13 @@ internal object SubscriptionEditorFormat {
         }
         return linkedMapOf("name" to node.name.orEmpty(), "type" to "nekopro", "uri" to node.toUniversalLink())
     }
+}
+
+/** Normalized explicit DNS at editor open/save; null means do not touch the existing group choice. */
+internal object SubscriptionEditorDns {
+    fun text(draft: SubscriptionEditorFormat.Draft): String =
+        (if (draft.format == SubscriptionEditorFormat.Format.YAML) draft.text else draft.yamlContext)
+            ?.let { LocalDnsHeader.inspect(it).toEditorText() }.orEmpty()
+
+    fun change(initial: String, draft: SubscriptionEditorFormat.Draft): String? = text(draft).takeIf { it != initial }
 }

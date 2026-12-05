@@ -57,6 +57,16 @@ internal class GroupDnsPolicy(
             )
         }
 
+        /** These two fields are explicit regardless of endpoint provider or current node names. */
+        fun fromLocalHeader(dns: Map<*, *>): GroupDnsPolicy {
+            if (dns["enable"] == false) return Empty
+            // A bad policy must not be imported partially: a dropped rule/endpoint can change
+            // the resolver used for a domain. The independent node resolver can still be used.
+            val rules = runCatching { dns[POLICY]?.let(::readRules).orEmpty() }.getOrDefault(emptyMap())
+            val servers = runCatching { dns[SERVERS]?.let(::readEndpoints).orEmpty() }.getOrDefault(emptyList())
+            return GroupDnsPolicy(rules = rules, servers = servers)
+        }
+
         private fun readRules(value: Any): Map<String, List<String>> = linkedMapOf<String, List<String>>().apply {
             for ((raw, endpoints) in mapping(value)) {
                 val pattern = GroupHosts.pattern(raw)
@@ -71,7 +81,7 @@ internal class GroupDnsPolicy(
         private fun readEndpoints(value: Any): List<String> {
             val entries = value as? List<*> ?: listOf(value)
             require(entries.size in 1..MAX_SERVERS)
-            return entries.map(::endpoint).distinct()
+            return entries.map(::endpoint)
         }
 
         private fun endpoint(raw: Any?): String {

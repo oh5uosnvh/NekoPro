@@ -28,5 +28,5 @@
     <string name="group_dns_manager_swap_failed">无法切换节点地址，请检查 Hosts 映射。</string>
     <string name="group_dns_manager_hosts_candidates">Hosts 候选</string>
     <string name="group_dns_manager_empty_candidates">当前分组没有匹配的条目。</string>
-    <string name="group_dns_manager_candidates_help">按优先顺序勾选解析器。「使用所选」会将结果填入 DoH 编辑框。</string>
+    <string name="group_dns_manager_candidates_help">从本地 YAML 中勾选解析器，保留每条规则中的原有顺序。</string>
 </resources>

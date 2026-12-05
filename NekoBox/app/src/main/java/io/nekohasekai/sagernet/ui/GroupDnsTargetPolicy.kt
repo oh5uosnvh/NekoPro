@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
-import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
 import io.nekohasekai.sagernet.group.GroupHosts
 
@@ -35,9 +34,6 @@ internal object GroupDnsTargetPolicy {
             null -> doh || hosts
         }
     }
-
-    fun hasSubscriptionCandidates(profile: ClashDnsCandidates.Profile?, hasNodeContext: Boolean): Boolean =
-        hasNodeContext && profile?.privateCandidates() != null
 
     fun hasHosts(hosts: String): Boolean = runCatching { GroupHosts.parseHosts(hosts).isNotEmpty() }.getOrDefault(false)
 }

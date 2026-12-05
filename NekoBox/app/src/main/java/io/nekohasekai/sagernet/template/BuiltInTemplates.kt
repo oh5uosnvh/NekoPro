@@ -35,10 +35,7 @@ object BuiltInTemplates {
         private val numbers: List<String>,
         internal val family: String = "",
         internal val isNotice: Boolean = false,
-        internal val isTunnel: Boolean = false,
     ) : Comparable<SortKey> {
-        internal val matchesRegion: Boolean get() = region != Int.MAX_VALUE
-
         override fun compareTo(other: SortKey): Int {
             region.compareTo(other.region).let { if (it != 0) return it }
             priority.compareTo(other.priority).let { if (it != 0) return it }
@@ -113,32 +110,25 @@ object BuiltInTemplates {
     fun ordering(context: Context): (name: String, protocol: String) -> SortKey = rules(context)::key
 
     internal fun orderedIds(keys: List<Pair<Long, SortKey>>): List<Long> {
-        // A subscription may put its tunnel before the informational header. Keep that
-        // entry immediately after the header rather than replacing it with a region node.
-        val leadingTunnel = keys.firstOrNull()?.takeIf { it.second.isTunnel }
-        val matched = keys.filterTo(ArrayList()) { it !== leadingTunnel && it.second.matchesRegion }
+        // Classification is independent of source position. Only notices bypass the template.
+        val nodes = keys.filterNotTo(ArrayList()) { it.second.isNotice }
         val familyPriority = HashMap<String, Int>()
-        for ((_, key) in matched) {
+        for ((_, key) in nodes) {
             if (key.family.isEmpty()) continue
             familyPriority[key.family] = minOf(familyPriority[key.family] ?: Int.MAX_VALUE, key.priority)
         }
         if (familyPriority.size < 2) {
-            matched.sortBy { it.second }
+            nodes.sortBy { it.second }
         } else {
             // A family takes its best line priority, then stays together inside each region.
-            matched.sortWith(compareBy<Pair<Long, SortKey>> { it.second.region }
+            nodes.sortWith(compareBy<Pair<Long, SortKey>> { it.second.region }
                 .thenBy { familyPriority[it.second.family] ?: Int.MAX_VALUE }
                 .thenBy { it.second.family }
                 .thenBy { it.second })
         }
-        val sorted = matched.iterator()
         return buildList(keys.size) {
             for ((id, key) in keys) if (key.isNotice) add(id)
-            leadingTunnel?.let { add(it.first) }
-            for ((index, entry) in keys.withIndex()) {
-                val (id, key) = entry
-                if ((index != 0 || leadingTunnel == null) && !key.isNotice) add(if (key.matchesRegion) sorted.next().first else id)
-            }
+            for ((id, _) in nodes) add(id)
         }
     }
 

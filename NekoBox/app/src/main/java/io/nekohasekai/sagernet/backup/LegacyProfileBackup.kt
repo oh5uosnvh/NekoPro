@@ -2,10 +2,14 @@ package io.nekohasekai.sagernet.backup
 
 import com.esotericsoftware.kryo.io.ByteBufferInput
 import com.esotericsoftware.kryo.io.ByteBufferOutput
+import com.google.gson.JsonObject
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_ANYTLS
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_JUICITY
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SNELL
+import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SSH
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SS
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_TROJAN
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_VMESS
@@ -15,6 +19,8 @@ import io.nekohasekai.sagernet.group.GroupHosts
 internal object LegacyProfileBackup {
     private fun unsupported(feature: String): Nothing =
         throw LegacyBackupException("Unsupported legacy $feature; no data was changed")
+
+    private val upstreamTypes = setOf(0, 1, 2, 3, 4, 6, 7, 8, 9, 15, 17, 18, 19, 20, 21, 22, 23, 24, 998, 999)
 
     fun decode(bytes: ByteArray, groups: Map<Long, LegacyBackupCodec.Group>): ProxyEntity {
         val input = ByteBufferInput(bytes)
@@ -31,32 +37,44 @@ internal object LegacyProfileBackup {
         }
         require(version == 0) { "Unexpected legacy profile version" }
         val oldType = input.readInt()
-        val type = when (oldType) {
-            23 -> TYPE_JUICITY
-            24 -> TYPE_SNELL
-            27 -> unsupported("Oppa profile")
-            else -> oldType
-        }
+        val upstream = group.format == LegacyBackupCodec.Format.UPSTREAM
+        // The releases share group/profile v0; only Starifly emits IDs 3, 23 and 24.
+        val type = if (upstream) {
+            if (oldType !in upstreamTypes) unsupported("upstream profile type $oldType")
+            when (oldType) {
+                23 -> TYPE_JUICITY
+                24 -> TYPE_SNELL
+                else -> oldType
+            }
+        } else Pre26ProfileBackup.targetType(oldType)
         val profile = ProxyEntity(id = id, groupId = groupId, type = type, userOrder = input.readLong(),
             tx = input.readLong(), rx = input.readLong(), status = input.readInt(), ping = input.readInt(),
             uuid = input.readString().orEmpty(), error = input.readString())
         val size = input.readVarInt(true)
         require(size > 0 && size == bytes.size - input.position() - 1) { "Invalid legacy profile payload size" }
-        val payload = adaptBean(type, input.readBytes(size))
-        profile.dirty = input.readBoolean()
-        profile.putByteArrayForBackup(payload) { extraVersion, snapshot ->
-            if (extraVersion >= 2 && !snapshot.isNullOrBlank()) {
+        val rawPayload = input.readBytes(size)
+        val payload = if (upstream) adaptBean(type, rawPayload) else Pre26ProfileBackup.adaptBean(oldType, rawPayload)
+        profile.dirty = when (input.readByte().toInt()) {
+            0 -> false
+            1 -> true
+            else -> unsupported("profile dirty flag")
+        }
+        profile.putByteArrayForBackup(payload) { extraVersion, snapshot, source ->
+            if (upstream) require(extraVersion == 1) { "Unsupported upstream profile trailer" }
+            if (!upstream && extraVersion >= 2 && (!snapshot.isNullOrBlank() ||
+                    (group.dnsSource == "file" && source == "file"))) {
                 val sameAsGroup = try {
-                    GroupHosts.loadDocument(snapshot) == GroupHosts.loadDocument(group.dnsSnapshot.orEmpty())
+                    GroupHosts.loadDocument(snapshot.orEmpty()) == GroupHosts.loadDocument(group.dnsSnapshot.orEmpty())
                 } catch (_: IllegalArgumentException) { false }
                 if (!sameAsGroup) unsupported("per-profile DNS policy")
             }
         }
+        if (!upstream) Pre26ProfileBackup.adaptHostsMapping(oldType, profile.requireBean())
         return profile
     }
 
     // Fork beans have incompatible layouts even though the outer profile framing matches.
-    internal fun adaptBean(type: Int, bytes: ByteArray): ByteArray {
+    internal fun adaptBean(type: Int, bytes: ByteArray, pre26: Boolean = false): ByteArray {
         val input = ByteBufferInput(bytes)
         val version = input.readInt()
         val out = ByteBufferOutput(128, -1)
@@ -64,60 +82,84 @@ internal object LegacyProfileBackup {
         fun int() { out.writeInt(input.readInt()) }
         fun bool() { out.writeBoolean(input.readBoolean()) }
         fun address() { string(); int() }
-        fun muxExtras(hasMode: Boolean, hasBrutal: Boolean) {
-            if (hasMode) {
-                val mode = input.readInt(); input.readInt(); input.readInt()
-                if (mode != 0) unsupported("Mux connection limits")
-            }
-            if (hasBrutal) {
-                val enabled = input.readBoolean(); input.readInt(); input.readInt()
-                if (enabled) unsupported("Brutal Mux")
-            }
-        }
         when {
-            type == TYPE_SNELL && version in 1..4 -> {
-                out.writeInt(3); address(); string(); int()
+            type == TYPE_SNELL -> {
+                require(version in 1..4) { "Unsupported legacy Snell bean version" }
+                out.writeInt(3); address(); string()
+                val protocolVersion = input.readInt()
+                if (protocolVersion !in 4..6) unsupported("Snell protocol version")
+                out.writeInt(protocolVersion)
                 val obfsMode = input.readString()
-                string() // obfs host precedes obfs mode in the current layout
-                out.writeString(obfsMode)
+                val obfsHost = input.readString()
+                // Upstream v4/v5 suppresses the exact "tls" mode; preserve that effective setting.
+                val suppressedTls = protocolVersion in 4..5 && obfsMode == "tls"
+                out.writeString(if (suppressedTls) "" else obfsHost)
+                out.writeString(if (suppressedTls) "none" else obfsMode)
                 val reuse = input.readBoolean()
                 val network = if (version >= 2) input.readString().orEmpty() else ""
                 val userKey = if (version >= 3) input.readString() else ""
                 val mode = if (version >= 3) input.readString() else ""
                 val quicProxy = version >= 4 && input.readBoolean()
-                if (reuse || network.isNotEmpty() || quicProxy) unsupported("Snell reuse, network or QUIC mode")
+                if (quicProxy) unsupported("Snell QUIC mode")
+                if (network !in setOf("", "tcp", "udp", "tcp,udp", "udp,tcp")) unsupported("Snell network")
                 out.writeString(""); out.writeString(mode); out.writeString(userKey)
+                // The current Snell builder hardcodes reuse=true and has no network field in its bean.
+                // Preserve the source options through the existing custom-outbound merge, whose existing
+                // explicit overrides must take precedence over generated fields, just as in Starifly.
+                val trailerVersion = input.readInt()
+                require(if (pre26) trailerVersion in 1..3 else trailerVersion == 1) { "Unsupported Snell profile trailer" }
+                out.writeInt(trailerVersion)
+                string() // profile name
+                val custom = input.readString()
+                if (!reuse || network == "tcp" || network == "udp") {
+                    val json = if (custom.isNullOrBlank()) JsonObject() else {
+                        val parsed = try {
+                            JsonParser.parseString(custom)
+                        } catch (_: JsonParseException) {
+                            unsupported("Snell custom outbound JSON")
+                        }
+                        when {
+                            parsed.isJsonNull -> JsonObject() // the existing merge ignores a null root
+                            parsed.isJsonObject -> parsed.asJsonObject
+                            else -> unsupported("Snell custom outbound JSON")
+                        }
+                    }
+                    if (!reuse && !json.has("reuse")) json.addProperty("reuse", false)
+                    if ((network == "tcp" || network == "udp") && !json.has("network")) json.addProperty("network", network)
+                    out.writeString(json.toString())
+                } else out.writeString(custom)
             }
-            type == TYPE_ANYTLS && version in 1..2 -> {
+            type == TYPE_SSH && !pre26 -> return Pre26ProfileBackup.adaptSshV0(bytes)
+            type == TYPE_ANYTLS -> {
+                require(version in 0..1) { "Unsupported upstream AnyTLS bean version" }
                 out.writeInt(3); address(); repeat(5) { string() }; bool(); string()
-                val publicKey = input.readString()
-                val shortId = input.readString()
-                fun idleValue(): Int {
-                    val raw = input.readString().orEmpty()
-                    return if (raw.isEmpty()) 0 else raw.toIntOrNull()?.takeIf { it >= 0 } ?: unsupported("AnyTLS session value")
-                }
-                val minIdle = if (version >= 2) idleValue() else 0
-                val checkInterval = if (version >= 2) idleValue() else 0
-                val timeout = if (version >= 2) idleValue() else 0
-                out.writeString(if (checkInterval > 0) "${checkInterval}s" else "")
-                out.writeString(if (timeout > 0) "${timeout}s" else "")
-                out.writeInt(minIdle); out.writeString(""); out.writeString("")
+                // Starifly v1 adds Reality to official v0, unlike MG's v1 idle-session layout.
+                val publicKey = if (version == 1) input.readString() else ""
+                val shortId = if (version == 1) input.readString() else ""
+                out.writeString(""); out.writeString("")
+                out.writeInt(0); out.writeString("")
+                // Neither upstream has a certificate pin. Do not run MG's old fingerprint heuristic.
+                out.writeString("")
                 out.writeString(publicKey); out.writeString(shortId)
             }
             type == TYPE_SS && version in 3..5 -> {
                 out.writeInt(2); address(); repeat(3) { string() }; bool()
                 val enabled = input.readBoolean(); input.readBoolean(); input.readInt(); input.readInt()
                 if (enabled) unsupported("Shadowsocks Mux")
-                muxExtras(version >= 4, version >= 5)
+                // The source only applies these when mux is enabled. Disabled presets do not
+                // prevent importing a working non-mux profile.
+                if (version >= 4) repeat(3) { input.readInt() }
+                if (version >= 5) { input.readBoolean(); repeat(2) { input.readInt() } }
             }
-            (type == TYPE_VMESS || type == TYPE_TROJAN) && (if (type == TYPE_TROJAN) version == 2 else version in 5..10) -> {
-                if (type == TYPE_TROJAN) {
+            type == TYPE_VMESS || type == TYPE_TROJAN -> {
+                val inner = if (type == TYPE_TROJAN) {
+                    require(version == 2) { "Unsupported upstream Trojan bean version" }
                     out.writeInt(2)
-                    val inner = input.readInt()
-                    if (inner !in 5..10) return bytes // Official Trojan v2 embeds StandardV2Ray v4.
-                    writeV2Ray(input, out, inner, false)
-                    string() // Trojan password
-                } else writeV2Ray(input, out, version, true)
+                    input.readInt()
+                } else version
+                require(inner in 3..10) { "Unsupported upstream V2Ray bean version" }
+                writeV2Ray(input, out, inner, type == TYPE_VMESS)
+                if (type == TYPE_TROJAN) string() // Trojan password
             }
             else -> return bytes
         }
@@ -132,7 +174,7 @@ internal object LegacyProfileBackup {
         out.writeInt(8)
         string(); int() // server address and port
         string(); string() // UUID and VMess encryption / VLESS flow
-        val encryption = input.readString()
+        val encryption = if (version >= 5) input.readString() else ""
         if (vmess) int() // alter ID
         val transport = input.readString()
         out.writeString(transport)
@@ -142,12 +184,23 @@ internal object LegacyProfileBackup {
             "tcp", "quic" -> Unit
             "ws" -> { string(); string(); int(); string() }
             "http", "httpupgrade" -> { string(); string() }
-            "grpc" -> string()
+            "grpc" -> {
+                val path = input.readString()
+                out.writeString(path)
+                // Official 1.3.9's v3 writer falls through to httpupgrade and writes
+                // two unused strings. Its v4 writer and Starifly v10 do not.
+                if (version == 3) {
+                    input.readString() // unused host (upstream's reader discarded it)
+                    require(input.readString() == path) { "Invalid legacy gRPC path" }
+                }
+            }
             "xhttp" -> {
+                require(version >= 5) { "Unsupported upstream XHTTP layout" }
                 string(); string()
                 xhttpMode = input.readString()
                 xhttpExtra = input.readString()
             }
+            "kcp" -> unsupported("V2Ray mKCP transport")
             else -> unsupported("V2Ray transport")
         }
         val security = input.readString()
@@ -156,14 +209,15 @@ internal object LegacyProfileBackup {
             repeat(3) { string() }; bool(); repeat(3) { string() }
         }
         bool(); string(); int() // ECH and packet encoding
-        bool(); bool(); int(); int() // standard mux
+        val mux = input.readBoolean()
+        out.writeBoolean(mux); bool(); int(); int()
         if (version >= 7) {
             val mode = input.readInt(); input.readInt(); input.readInt()
-            if (mode != 0) unsupported("Mux connection limits")
+            if (mux && mode != 0) unsupported("Mux connection limits")
         }
         if (version >= 8) {
             val brutal = input.readBoolean(); input.readInt(); input.readInt()
-            if (brutal) unsupported("Brutal Mux")
+            if (mux && brutal) unsupported("Brutal Mux")
         }
         out.writeString(xhttpMode)
         out.writeString(xhttpExtra)

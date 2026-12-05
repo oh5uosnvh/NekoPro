@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="subscription_card_quota">已用 %1$s/%2$s</string>
-    <string name="subscription_card_action_date">·%1$s</string>
 </resources>

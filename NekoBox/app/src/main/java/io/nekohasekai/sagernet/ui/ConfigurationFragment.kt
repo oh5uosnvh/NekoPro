@@ -111,7 +111,6 @@ import io.nekohasekai.sagernet.ui.profile.SocksSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TrojanGoSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TrojanSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.TuicSettingsActivity
-import androidx.appcompat.app.AlertDialog
 import io.nekohasekai.sagernet.ui.profile.JuicitySettingsActivity
 import io.nekohasekai.sagernet.ui.profile.VMessSettingsActivity
 import io.nekohasekai.sagernet.ui.profile.WireGuardSettingsActivity
@@ -120,7 +119,7 @@ import io.nekohasekai.sagernet.widget.EndpointTextView
 import io.nekohasekai.sagernet.widget.ProfileNameTextView
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.withTimeoutOrNull
@@ -137,7 +136,6 @@ import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSSettingsActivity
 import moe.matsuri.nb4a.ui.ConnectionTestNotification
 import java.net.SocketTimeoutException
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 
 class ConfigurationFragment @JvmOverloads constructor(
@@ -155,44 +153,6 @@ class ConfigurationFragment @JvmOverloads constructor(
     lateinit var adapter: GroupPagerAdapter
     lateinit var tabLayout: GroupPillTabLayout
     lateinit var groupPager: ViewPager2
-
-    /**
-     * Tracks the currently running latency test (TCPing or URL test) so forced restarts
-     * and Fragment teardown cancel any active test type without leaking dialogs, jobs,
-     * or notifications.
-     */
-    private class ActiveTestHandle(
-        val token: Int,
-        @Volatile var dialog: AlertDialog? = null,
-        @Volatile var notification: ConnectionTestNotification? = null,
-        @Volatile var isHidden: Boolean = false,
-        private val onCancel: () -> Unit,
-    ) {
-        private val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
-
-        fun cancel(dismissDialog: Boolean = true) {
-            if (!cancelled.compareAndSet(false, true)) return
-            runCatching { onCancel() }.onFailure { Logs.w(it) }
-            runCatching { notification?.updateNotification(0, 0, true) }.onFailure { Logs.w(it) }
-            notification = null
-            if (dismissDialog) {
-                runCatching { dialog?.dismiss() }.onFailure { Logs.w(it) }
-            }
-            dialog = null
-            isHidden = false
-        }
-
-        fun restoreIfHidden() {
-            if (!isHidden || cancelled.get()) return
-            isHidden = false
-            runCatching { notification?.updateNotification(0, 0, true) }.onFailure { Logs.w(it) }
-            notification = null
-            runCatching { dialog?.show() }.onFailure { Logs.w(it) }
-        }
-    }
-
-    @Volatile
-    private var activeTestHandle: ActiveTestHandle? = null
 
     private var lastHideNodeAddress: Boolean? = null
 
@@ -329,7 +289,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             latencyOverlay = LatencyTestOverlay(windowContent, anchor,
                 cardList = { getCurrentGroupFragment()?.view?.findViewById(R.id.configuration_list) },
                 fallbackCardInset = cardInset,
-            ) { activeLatencyDialog?.cancel?.invoke() }
+            ) { activeLatencyDialog?.cancel(showSummary = true) }
         }
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateGroupHeader()
@@ -561,15 +521,11 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onDestroyView() {
-        // Dismiss active test dialog to prevent WindowLeaked when view detaches.
-        activeTestHandle?.let { handle ->
-            runCatching { handle.dialog?.dismiss() }.onFailure { Logs.w(it) }
-            handle.dialog = null
-        }
         cancelSelectedCardJump()
         cancelLatencyTestReservation()
-        activeLatencyDialog?.cancel?.invoke()
+        val test = activeLatencyDialog
         activeLatencyDialog = null
+        test?.cancel(showSummary = false)
         cardLatencyResults = null
         cardLatencyRenderQueue.clear()
         cardLatencyRenderQueue.setPaused(false)
@@ -611,7 +567,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onDestroy() {
         activity?.lifecycle?.removeObserver(hostLifecycleObserver)
-        cancelAllTests()
         DataStore.profileCacheStore.unregisterChangeListener(this)
         DataStore.configurationStore.unregisterChangeListener(this)
 
@@ -635,7 +590,6 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         updateDisplayMenuItems()
 
-        activeTestHandle?.restoreIfHidden()
         resumeActiveLatencyTest()
     }
 
@@ -1477,7 +1431,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         pendingLatencyRequest = null
         pendingLatencyToken = 0
         if (!DataStore.isTestTokenActive(token)) return
-        startLatencyBatch(request, token)
+        try {
+            startLatencyBatch(request, token)
+        } catch (e: Exception) {
+            activeLatencyDialog?.takeIf { it.token == token }?.let { activeLatencyDialog = null }
+            DataStore.releaseTestToken(token)
+            Logs.w(e)
+        }
     }
     private fun emptyLatencyMessage(scope: LatencyTestScope): Int = when (scope) {
         LatencyTestScope.ALL -> R.string.native_test_empty
@@ -1504,6 +1464,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         withContext(Dispatchers.Main.immediate) {
             if (view == null || saved.isEmpty()) return@withContext
+            // Never use a stale adapter captured by the worker. A recreated page may
+            // already have loaded old rows while the previous view's write was pending.
             childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
                 it.adapter?.acceptSavedLatency(groupId, saved)
             }
@@ -1514,17 +1476,6 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     // MainActivity still calls this on connect; topology refresh has been retired.
     fun onActiveNodeConnectedRefreshIp() = Unit
-
-    /**
-     * Cancels the active latency test, clears its notification, and invalidates its token.
-     */
-    private fun cancelAllTests() {
-        val previous = activeTestHandle
-        activeTestHandle = null
-        previous?.cancel(dismissDialog = true)
-        // Invalidate any stale token (even if a cancelled run stalled before finally) and release.
-        DataStore.releaseTestToken(DataStore.forceTestToken())
-    }
 
     /**
      * Opens the DoH Manager from the top-right toolbar menu.
@@ -1643,29 +1594,68 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    fun minimizeActiveLatencyTest() { activeLatencyDialog?.minimize?.invoke() }
-    fun resumeActiveLatencyTest() {
-        activeLatencyDialog?.let { test ->
-            if (test.dialogStatus.compareAndSet(1, 0)) {
-                test.notification?.updateNotification(0, 0, true)
-                test.notification = null
-                activeTestHandle?.notification = null
-                activeTestHandle?.isHidden = false
-                test.renderProgress(test.counts())
-            }
-        }
-    }
+    fun minimizeActiveLatencyTest() { activeLatencyDialog?.minimize() }
+    fun resumeActiveLatencyTest() { activeLatencyDialog?.resume() }
 
-    private inner class TestDialog(private val testToken: Int, val method: LatencyTestMethod) {
-        lateinit var cancel: () -> Unit
-        lateinit var minimize: () -> Unit
-        val dialogStatus = AtomicInteger(0)
-        var notification: ConnectionTestNotification? = null
-        var proxyN = 0
-            private set
+    private enum class LatencyUiState { VISIBLE, MINIMIZED, ENDED }
+
+    // Only the fragment's main dispatcher reads or mutates this state. Probe workers
+    // only touch their own entity and the synchronized CardLatencyResults.
+    private inner class TestDialog(
+        val token: Int,
+        private val owner: androidx.lifecycle.LifecycleOwner,
+        private val notificationTitle: String,
+    ) {
+        lateinit var job: Job
+        private var state = LatencyUiState.VISIBLE
+        private var notification: ConnectionTestNotification? = null
+        private var proxyN = 0
         var cards: CardLatencyResults<LatencyMeasurement>? = null
             private set
         private var lastNotification = 0L
+
+        fun ownsView() = viewLifecycleOwnerLiveData.value === owner && view != null
+        fun canPublish() = ownsView() && activeLatencyDialog === this &&
+            state != LatencyUiState.ENDED && DataStore.isTestTokenActive(token)
+        fun isVisible() = state == LatencyUiState.VISIBLE
+
+        fun minimize() {
+            if (!canPublish() || !isVisible()) return
+            val context = context?.applicationContext ?: return
+            state = LatencyUiState.MINIMIZED
+            notification = ConnectionTestNotification(context, notificationTitle)
+            renderProgress(counts())
+        }
+
+        fun resume() {
+            if (!canPublish() || state != LatencyUiState.MINIMIZED) return
+            state = LatencyUiState.VISIBLE
+            stopNotification()
+            renderProgress(counts())
+        }
+
+        private fun stopNotification() {
+            notification?.updateNotification(0, 0, true)
+            notification = null
+        }
+
+        fun cancel(showSummary: Boolean) {
+            if (state == LatencyUiState.ENDED) return
+            job.cancel()
+            end(showSummary, interrupted = true)
+        }
+
+        fun end(showSummary: Boolean, interrupted: Boolean) {
+            if (state == LatencyUiState.ENDED) return
+            val show = showSummary && proxyN > 0 && canPublish()
+            state = LatencyUiState.ENDED
+            stopNotification()
+            stopCards()
+            if (show) {
+                val counts = counts()
+                latencyOverlay?.completed(counts.success, counts.failed, interrupted)
+            }
+        }
 
         fun counts() = cards?.counts() ?: CardLatencyResults.Counts(0, 0)
 
@@ -1674,9 +1664,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val live = CardLatencyResults<LatencyMeasurement>(ids, { task, delay ->
                 main.postDelayed(task, delay)
             }, main::removeCallbacks) { frame ->
-                if (activeLatencyDialog === this && dialogStatus.get() != 2 &&
-                    DataStore.isTestTokenActive(testToken)
-                ) {
+                if (canPublish()) {
                     traceLatency("NekoPro.latency.publish") {
                         enqueueLatencyChanges(frame.changes)
                         renderProgress(frame.counts)
@@ -1707,9 +1695,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         fun renderProgress(counts: CardLatencyResults.Counts) {
             if (proxyN == 0) return
-            if (dialogStatus.get() == 0) {
+            if (state == LatencyUiState.VISIBLE) {
                 latencyOverlay?.running(counts.finished, proxyN, counts.failed)
-            } else if (dialogStatus.get() == 1) {
+            } else if (state == LatencyUiState.MINIMIZED) {
                 val now = android.os.SystemClock.uptimeMillis()
                 if (now - lastNotification >= 250L) {
                     lastNotification = now
@@ -1724,46 +1712,34 @@ class ConfigurationFragment @JvmOverloads constructor(
         val failure = if (status > 1) LatencyFailure.fromSavedError(error) else null
     }
 
-    private fun showLatencyResult(test: TestDialog, interrupted: Boolean) {
-        val counts = test.counts()
-        latencyOverlay?.completed(counts.success, counts.failed, interrupted)
-    }
-
-    private suspend fun finishLatencyTest(test: TestDialog, handle: ActiveTestHandle, groupId: Long) {
-        val token = handle.token
+    private suspend fun finishLatencyTest(test: TestDialog, groupId: Long, completed: Boolean) {
         withContext(NonCancellable) {
             try {
-                // Keep the token held through the database write so cleanup cannot race it.
-                withContext(Dispatchers.Main.immediate) {
-                    test.stopCards()
-                    if (DataStore.isTestTokenActive(token) && activeLatencyDialog === test &&
-                        test.dialogStatus.get() != 2 && test.proxyN > 0 && view != null
-                    ) showLatencyResult(test, interrupted = false)
-                    test.dialogStatus.set(2)
-                    if (activeLatencyDialog === test) activeLatencyDialog = null
-                    if (activeTestHandle === handle) {
-                        test.notification?.updateNotification(0, 0, true)
-                        activeTestHandle = null
-                    }
-                    test.notification = null
-                }
-                persistLatencyResults(test, token, groupId)
+                test.end(showSummary = true, interrupted = !completed)
+                // Hold the batch token until workers have joined, results are persisted,
+                // and the old view's state is retired. Teardown never releases another run's token.
+                persistLatencyResults(test, test.token, groupId)
             } catch (_: SupersededLatencyResults) {
-                // Roll back if this generation was invalidated during the write.
+                // Roll back if the generation was invalidated during the write.
             } catch (e: Exception) {
                 Logs.w(e)
             } finally {
-                withContext(Dispatchers.Main.immediate) {
+                if (activeLatencyDialog === test) activeLatencyDialog = null
+                try {
                     test.releaseCards()
-                    DataStore.releaseTestToken(token)
+                } finally {
+                    DataStore.releaseTestToken(test.token)
                 }
             }
         }
     }
 
-    @OptIn(DelicateCoroutinesApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun startLatencyBatch(request: LatencyTestRequest, token: Int) {
-        if (!isAdded || view == null) {
+        val owner = viewLifecycleOwnerLiveData.value
+        if (!isAdded || view == null || owner == null ||
+            owner.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.DESTROYED
+        ) {
             DataStore.releaseTestToken(token)
             return
         }
@@ -1771,100 +1747,81 @@ class ConfigurationFragment @JvmOverloads constructor(
         val title = getString(R.string.connection_test)
         val notificationTitle = visibleGroup?.takeIf { it.id == request.groupId }
             ?.let { "[${it.displayName()}] $title" } ?: title
-        val test = TestDialog(token, request.method)
+        val test = TestDialog(token, owner, notificationTitle)
         activeLatencyDialog = test
-        var mainJob: Job? = null
-        val handle = ActiveTestHandle(token = token, dialog = null) {
-            test.dialogStatus.set(2)
-            test.stopCards()
-            mainJob?.cancel()
-        }
-        activeTestHandle = handle
-        test.cancel = {
-            handle.cancel(dismissDialog = true)
-            if (test.proxyN > 0) showLatencyResult(test, interrupted = true)
-        }
-        test.minimize = {
-            if (isAdded && DataStore.isTestTokenActive(token) && test.dialogStatus.compareAndSet(0, 1)) {
-                val notification = ConnectionTestNotification(requireContext(), notificationTitle)
-                test.notification = notification
-                handle.notification = notification
-                handle.isHidden = true
-                test.renderProgress(test.counts())
-            }
-        }
-
-        mainJob = kotlinx.coroutines.GlobalScope.launch(
-            Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Logs.w(error) },
-            start = kotlinx.coroutines.CoroutineStart.ATOMIC,
-        ) {
+        // Schedule onto main after the handle is fully assigned. ATOMIC ensures disposal
+        // still runs when the view lifecycle cancels before the first dispatch.
+        test.job = owner.lifecycleScope.launch(Dispatchers.Main + CoroutineExceptionHandler { _, error -> Logs.w(error) },
+            start = CoroutineStart.ATOMIC) {
+            var completed = false
             try {
+                ensureActive()
                 val isTcp = request.method == LatencyTestMethod.TCP
-                val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
-                    nodeFilterKeywords(SagerNet.application)
-                }
-                val profiles = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) {
-                    !NodeNameSearch.hidden(it.displayName(), blocked) && (!isTcp || it.requireBean().canTCPing())
-                }
-                if (profiles.isEmpty()) {
-                    withContext(Dispatchers.Main.immediate) {
-                        if (view != null && activeLatencyDialog === test && DataStore.isTestTokenActive(token)) {
-                            latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
-                        }
+                val ids = withContext(Dispatchers.IO) {
+                    val dao = SagerDatabase.proxyDao
+                    val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
+                        nodeFilterKeywords(SagerNet.application)
                     }
+                    // Room materializes every protocol blob returned by getByGroup. Keep
+                    // immutable IDs, not an entire group's decoded beans, across the batch.
+                    LatencyTargetSnapshot.collect(dao.getIdsByGroup(request.groupId), dao::getEntities) { page ->
+                        LatencyTestSelector.select(page, request) {
+                            (blocked.isEmpty() || !NodeNameSearch.hidden(it.displayName(), blocked)) &&
+                                (!isTcp || it.requireBean().canTCPing())
+                        }.map { it.id }
+                    }
+                }
+                if (!test.canPublish()) return@launch
+                if (ids.isEmpty()) {
+                    latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
                     return@launch
                 }
-                val ids = profiles.mapTo(HashSet(profiles.size)) { it.id }
                 val concurrency = DataStore.connectionTestConcurrent
-                val tcp = if (isTcp) {
-                    val group = SagerDatabase.groupDao.getById(request.groupId) ?: return@launch
-                    TcpLatencyTest(group, DataStore.connectionTestTimeoutMs)
-                } else null
-                val url = if (isTcp) null else UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
-                val live = withContext(Dispatchers.Main.immediate) {
-                    if (activeLatencyDialog !== test || view == null || !DataStore.isTestTokenActive(token)) {
-                        return@withContext null
+                val tcp = if (isTcp) withContext(Dispatchers.IO) {
+                    SagerDatabase.groupDao.getById(request.groupId)?.let {
+                        TcpLatencyTest(it, DataStore.connectionTestTimeoutMs)
                     }
-                    traceLatency("NekoPro.latency.showBatch") { test.startCards(ids) }.also {
-                        // Frame callbacks run before traversal. Two callbacks give the
-                        // newly visible row a traversal before probe fan-out. A paused
-                        // or throttled window cannot indefinitely block the batch.
-                        if (test.dialogStatus.get() == 0 && view?.isShown == true) {
-                            withTimeoutOrNull(100L) { awaitFrame(); awaitFrame() }
-                        }
-                    }
-                } ?: return@launch
-                LatencyBatch.run(profiles, concurrency, { DataStore.isTestTokenActive(token) }) { profile ->
-                    try {
-                        profile.ping = if (tcp != null) {
+                } ?: return@launch else null
+                val url = if (isTcp) null else withContext(Dispatchers.IO) {
+                    UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
+                }
+                if (!test.canPublish()) return@launch
+                val live = traceLatency("NekoPro.latency.showBatch") { test.startCards(ids.toHashSet()) }
+                // Give attached cards a traversal before probe fan-out. A paused or
+                // throttled window cannot indefinitely block the batch.
+                if (test.isVisible() && view?.isShown == true) {
+                    withTimeoutOrNull(100L) { awaitFrame(); awaitFrame() }
+                }
+                LatencyBatch.run(ids, concurrency, { DataStore.isTestTokenActive(token) }) { id ->
+                    var previousPing = 0
+                    val result = try {
+                        val profile = SagerDatabase.proxyDao.getById(id)?.takeIf { it.groupId == request.groupId }
+                            ?: return@run // Deleted or moved before this worker acquired a slot.
+                        previousPing = profile.ping
+                        val ping = if (tcp != null) {
                             val bean = profile.requireBean()
                             tcp.doTest(bean.serverAddress.orEmpty(), bean.serverPort!!)
                         } else checkNotNull(url).doTest(profile)
-                        profile.status = 1
-                        profile.error = ""
+                        LatencyMeasurement(id, 1, ping, "")
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         val message = Protocols.sanitizeErrorMessage(e.readableMessage)
-                        profile.status = if (isTcp) 2 else 3
-                        profile.error = when {
-                            !isTcp -> message
-                            e is TcpLatencyTest.NameNotResolved -> app.getString(R.string.connection_test_domain_not_found)
-                            e is SocketTimeoutException -> "timeout"
-                            message.contains("ECONNREFUSED") -> app.getString(R.string.connection_test_refused)
-                            message.contains("ENETUNREACH") -> app.getString(R.string.connection_test_unreachable)
-                            else -> {
-                                profile.status = 3
-                                message
-                            }
+                        val (status, error) = when {
+                            !isTcp -> 3 to message
+                            e is TcpLatencyTest.NameNotResolved -> 2 to app.getString(R.string.connection_test_domain_not_found)
+                            e is SocketTimeoutException -> 2 to "timeout"
+                            message.contains("ECONNREFUSED") -> 2 to app.getString(R.string.connection_test_refused)
+                            message.contains("ENETUNREACH") -> 2 to app.getString(R.string.connection_test_unreachable)
+                            else -> 3 to message
                         }
+                        LatencyMeasurement(id, status, previousPing, error)
                     }
-                    if (DataStore.isTestTokenActive(token)) {
-                        live.complete(profile.id, LatencyMeasurement(profile.id, profile.status, profile.ping, profile.error), profile.status == 1)
-                    }
+                    if (DataStore.isTestTokenActive(token)) live.complete(id, result, result.status == 1)
                 }
+                completed = true
             } finally {
-                finishLatencyTest(test, handle, request.groupId)
+                finishLatencyTest(test, request.groupId, completed)
             }
         }
     }
@@ -2294,7 +2251,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             adapter = ConfigurationAdapter(cold)
             (list as ConfigurationNodeList).onLatencyIdleChanged = { idle ->
                 if (parent != null && parent.getCurrentGroupFragment() === this) parent.syncLatencyQueue()
-                if (idle) adapter?.applyDeferredLatencyOrder()
+                if (idle) adapter?.scheduleLatencyOrder()
             }
             ProfileManager.addListener(adapter!!)
             GroupManager.addListener(adapter!!)
@@ -2402,23 +2359,30 @@ class ConfigurationFragment @JvmOverloads constructor(
                 latencyHolders.keys.forEach { it.mergeSavedLatency(::merge) }
                 if (DataStore.hideFailedNodeCards || (optimisticOrder ?: proxyGroup.order) == GroupOrder.BY_DELAY) {
                     latencyOrderPending = true
-                    val owner = viewLifecycleOwnerLiveData.value ?: return
-                    owner.lifecycleScope.launch {
-                        // Start only once the current card pass is done.
-                        awaitFrame()
-                        applyDeferredLatencyOrder()
-                    }
+                    scheduleLatencyOrder()
                 }
             }
 
             private fun latencyListIsIdle(): Boolean =
-                (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+                !configurationListView.isComputingLayout &&
+                    (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
 
-            fun applyDeferredLatencyOrder() {
-                if (!latencyOrderPending || !latencyListIsIdle() || beforeMove != null) return
-                val query = searchGeneration.currentQuery ?: return
-                latencyOrderPending = false
-                filter(query.text, query.isGlobal, latencyRefresh = true)
+            private var latencyOrderJob: Job? = null
+
+            fun scheduleLatencyOrder() {
+                if (!latencyOrderPending || latencyOrderJob?.isActive == true) return
+                val owner = viewLifecycleOwnerLiveData.value ?: return
+                // Idle listeners can run inside RecyclerView's own callbacks. Cross a frame
+                // boundary, then recheck the adapter and wait out any layout in progress.
+                latencyOrderJob = owner.lifecycleScope.launch {
+                    do { awaitFrame() } while (configurationListView.isComputingLayout)
+                    if (viewLifecycleOwnerLiveData.value !== owner || adapter !== this@ConfigurationAdapter ||
+                        !latencyOrderPending || !latencyListIsIdle() || beforeMove != null
+                    ) return@launch
+                    val query = searchGeneration.currentQuery ?: return@launch
+                    latencyOrderPending = false
+                    filter(query.text, query.isGlobal, latencyRefresh = true)
+                }
             }
 
             fun releaseColdTail() { coldTail?.complete(Unit) }
@@ -2680,13 +2644,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                             ) return@onMainDispatcher false
                             if (latencyRefresh && !latencyListIsIdle()) {
                                 latencyOrderPending = true
+                                scheduleLatencyOrder()
                                 return@onMainDispatcher false
                             }
-                            if (latencyAtStart != latencyRevision && start == 0) {
-                                // A query started before the transaction may hold stale rows/order.
+                            if (latencyAtStart != latencyRevision) {
+                                // Cold loading has multiple stages. Even a later stage can carry
+                                // stale rows (or stale sorted IDs) across a latency transaction.
                                 if (latencyRefresh) {
                                     latencyOrderPending = true
-                                    applyDeferredLatencyOrder()
+                                    scheduleLatencyOrder()
                                 } else filter(name, global, membershipChanged)
                                 return@onMainDispatcher false
                             }
@@ -2785,7 +2751,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val membership = deferredMembershipChange
                     deferredMembershipChange = false
                     filter(it.text, it.isGlobal, membership)
-                } ?: applyDeferredLatencyOrder()
+                } ?: scheduleLatencyOrder()
             }
 
             override suspend fun onAdd(profile: ProxyEntity) {

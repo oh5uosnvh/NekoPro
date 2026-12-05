@@ -68,6 +68,21 @@ object GroupDnsManagement {
     internal fun yamlOverrides(group: ProxyGroup, stored: StoredSubscriptionConfig?): Map<String, Any?> =
         imported(group, stored).yamlOverrides(group.dohOverride ?: group.manualNodeDns(), group.hostsOverride)
 
+    /** An actual YAML snapshot supplies its own source; only persisted choices may overlay it. */
+    internal fun editorYamlOverrides(group: ProxyGroup, stored: StoredSubscriptionConfig?): Map<String, Any?> {
+        val explicit = group.dohOverride ?: group.manualNodeDns()
+        val overrides = yamlOverrides(group, stored)
+        return if (explicit == null && stored != null) overrides - "dns" else overrides
+    }
+
+    /** Stage the local editor choice in the same transaction as the saved source and nodes. */
+    internal fun rememberEditorDns(group: ProxyGroup, choice: String?) {
+        if (choice == null) return
+        validateDoh(choice)
+        group.dohOverride = choice
+        if (choice.isBlank()) group.saveManualNodeDns("")
+    }
+
     internal suspend fun rememberImportedConfig(groupId: Long, content: String, ownedProfileIds: List<Long>) {
         require(content.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES)
         update(groupId, notify = false) { group ->

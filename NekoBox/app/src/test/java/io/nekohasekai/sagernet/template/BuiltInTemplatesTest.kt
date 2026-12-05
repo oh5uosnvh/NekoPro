@@ -16,8 +16,8 @@ class BuiltInTemplatesTest {
         .first(File::isFile).readText()
 
     @Suppress("UNCHECKED_CAST")
-    private fun rules(order: String = asset(Kind.ORDER)) = TemplateRules(
-        TemplateText.parse(Kind.REGION, asset(Kind.REGION)) as Map<String, List<String>>,
+    private fun rules(order: String = asset(Kind.ORDER), regions: String = asset(Kind.REGION)) = TemplateRules(
+        TemplateText.parse(Kind.REGION, regions) as Map<String, List<String>>,
         TemplateText.parse(Kind.FLAG, asset(Kind.FLAG)) as Map<String, String>,
         TemplateText.parse(Kind.ORDER, order) as TemplateOrder,
     )
@@ -71,17 +71,49 @@ class BuiltInTemplatesTest {
         val labels = listOf("公告：日本线路维护", "US 1", "剩余流量：10083.65 GB", "JP 1", "edge alpha",
             "香港 1", "套餐到期：长期有效")
         val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
-        assertEquals(listOf(0L, 2L, 6L, 5L, 3L, 4L, 1L), BuiltInTemplates.orderedIds(keys))
+        assertEquals(listOf(0L, 2L, 6L, 5L, 3L, 1L, 4L), BuiltInTemplates.orderedIds(keys))
     }
 
-    @Test fun subscriptionNoticesFillTheTopAndLeadingTunnelComesNext() {
-        val key = rules()::key
-        val labels = listOf("🇸🇬 新加坡隧道", "使用前请先更新下订阅", "宇宙续费官网：example.test",
-            "售后qq群123456", "🇭🇰 香港", "🇭🇰 香港1", "🇯🇵 日本")
+    @Test fun subscriptionHeaderWithLeadingSingaporeTunnelMatchesTheScreenshotOrder() {
+        val key = rules("- 香港\n- 新加坡\n- 日本\n")::key
+        val labels = listOf("🇸🇬 新加坡隧道", "使用前请先更新下订阅", "服务商续费官网：example.test",
+            "售后qq群123456", "🇭🇰 香港", "🇭🇰 香港1", "🇯🇵 日本", "🇯🇵 日本1")
+        val keys = labels.mapIndexed { index, name -> (index + 1L) to key(name, "Trojan") }
+        assertEquals(listOf(2L, 3L, 4L, 5L, 6L, 1L, 7L, 8L), BuiltInTemplates.orderedIds(keys))
+    }
+
+    @Test fun subscriptionNoticesStayInSourceOrderAndLeadingTunnelFollowsTheTemplate() {
+        val labels = listOf("🇸🇬 新加坡隧道", "使用前请先更新下订阅", "🇭🇰 香港1", "🇯🇵 日本",
+            "服务商续费官网：example.test", "🇭🇰 香港", "续费", "售后qq群123456", "🇸🇬 新加坡",
+            "📢 客服", "🇯🇵 剩余流量：50 GB", "官网")
+        val notices = listOf(1L, 4L, 6L, 7L, 9L, 10L, 11L)
+        val default = rules()
+        fun keys(rules: TemplateRules) = labels.mapIndexed { index, name -> index.toLong() to rules.key(name, "Trojan") }
+        val defaultKeys = keys(default)
+        assertEquals(notices, defaultKeys.filter { it.second.isNotice }.map { it.first })
+        assertEquals(notices + listOf(5L, 2L, 8L, 0L, 3L), BuiltInTemplates.orderedIds(defaultKeys))
+        assertEquals(listOf(5L, 2L, 8L, 0L, 3L), BuiltInTemplates.orderedIds(defaultKeys.filterNot { it.second.isNotice }))
+        assertEquals(notices + listOf(3L, 8L, 0L, 5L, 2L),
+            BuiltInTemplates.orderedIds(keys(rules("- 日本\n- 新加坡\n- 香港\n"))))
+        val noticeLabels = notices.map { labels[it.toInt()] }
+        assertEquals(noticeLabels, noticeLabels.map(default::name))
+    }
+
+    @Test fun realNodesWithQuotaLikeNamesOrUnmappedRegionsAreNotNotices() {
+        val key = rules("regions: [香港, 未知, 新加坡]")::key
+        val labels = listOf("edge alpha", "新加坡隧道 10GB", "香港客服专线", "HK-Edge-02", "edge beta",
+            "🇭🇰 HK Edge 2", "50 GB", "客服：线路请见公告")
         val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "Trojan") }
-        assertEquals(listOf(1L, 2L, 3L, 0L, 4L, 5L, 6L), BuiltInTemplates.orderedIds(keys))
-        assertEquals(listOf(0L, 4L, 5L, 6L), BuiltInTemplates.orderedIds(keys.filterNot { it.second.isNotice }))
-        assertEquals(labels.subList(1, 4), labels.subList(1, 4).map(rules()::name))
+        assertEquals(listOf(6L, 7L), keys.filter { it.second.isNotice }.map { it.first })
+        assertEquals(listOf(6L, 7L, 3L, 5L, 2L, 0L, 4L, 1L), BuiltInTemplates.orderedIds(keys))
+    }
+
+    @Test fun subscriptionNoticesDoNotOverrideAnEditedRegionMapping() {
+        val key = rules(order = "- 香港\n- 新加坡\n", regions = "香港: [hk-special]\n新加坡: [sg-special]")::key
+        val labels = listOf("sg-special tunnel", "[在线客服]：example.test", "hk-special 1", "服务商官网：example.test",
+            "续费链接", "50 GiB / 100 GiB")
+        val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
+        assertEquals(listOf(1L, 3L, 4L, 5L, 2L, 0L), BuiltInTemplates.orderedIds(keys))
     }
 
     @Test fun orderTemplateAcceptsPlainRegionList() {

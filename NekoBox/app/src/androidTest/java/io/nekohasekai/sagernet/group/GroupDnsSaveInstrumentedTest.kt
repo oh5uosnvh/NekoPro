@@ -19,6 +19,46 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupDnsSaveInstrumentedTest {
+    @Test fun yamlEditorChoiceStaysLocalAcrossSnapshotReplacement() = runBlocking(Dispatchers.IO) {
+        val groups = SagerDatabase.groupDao
+        val id = groups.createGroup(ProxyGroup(name = "Local header fixture", type = GroupType.SUBSCRIPTION,
+            subscription = SubscriptionBean().applyDefaultValues()))
+        try {
+            fun current() = requireNotNull(groups.getById(id))
+            val yaml = """
+                dns:
+                  proxy-server-nameserver: [tcp://resolver.example:8080]
+                  nameserver-policy:
+                    entry.example: [https://first.example/dns-query, https://second.example/dns-query]
+                proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]
+            """.trimIndent()
+            val choice = LocalDnsHeader.inspect(yaml).toEditorText()
+            assertTrue(choice.isNotEmpty())
+            assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(current(), yaml, expectedSnapshotAtMs = 0L,
+                localDnsOverride = choice))
+            assertEquals(choice, current().dohOverride)
+
+            // Simulate a subsequent download replacing only the persisted subscription source.
+            SubscriptionConfigStore.save(id, yaml.replace("tcp://resolver.example:8080", "https://remote.example/dns-query"),
+                "test-remote")
+            val policy = AndroidConfigBuildEnvironment.scopedDoh(current())
+            assertEquals(listOf("tcp://resolver.example:8080"), policy.servers)
+            assertEquals(listOf("https://first.example/dns-query", "https://second.example/dns-query"),
+                policy.rules["entry.example"])
+
+            val withoutDns = yaml.substringAfter("proxies:").let { "proxies:$it" }
+            val revision = requireNotNull(SubscriptionConfigStore.read(id)).updatedAtMs
+            assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(current(), withoutDns, expectedSnapshotAtMs = revision,
+                localDnsOverride = ""))
+            assertEquals("", current().dohOverride)
+            assertTrue(AndroidConfigBuildEnvironment.scopedDoh(current()).isEmpty)
+        } finally {
+            SagerDatabase.proxyDao.deleteByGroup(id)
+            groups.deleteById(id)
+            SubscriptionConfigStore.delete(id)
+        }
+    }
+
     @Test fun saveAndReimportPreserveExplicitChoicesAndClear() = runBlocking(Dispatchers.IO) {
         val groups = SagerDatabase.groupDao
         val id = groups.createGroup(ProxyGroup(name = "DNS save fixture", type = GroupType.SUBSCRIPTION,

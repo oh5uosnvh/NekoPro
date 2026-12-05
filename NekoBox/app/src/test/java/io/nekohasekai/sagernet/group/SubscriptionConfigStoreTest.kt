@@ -45,21 +45,47 @@ class SubscriptionConfigStoreTest {
         val store = SubscriptionConfigFileStore(tempFolder.newFolder("discovery"))
         val nodes = listOf("entry.example")
         val basic = "proxies: [{type: socks5, server: entry.example, port: 1080}]\n"
-        val full = basic + "hosts: {entry.example: 192.0.2.1}\n" +
-            "dns: {enable: true, nameserver-policy: {entry.example: 'https://private.example/dns-query'}}"
+        val full = "dns: {enable: true, nameserver-policy: {entry.example: 'https://private.example/dns-query'}}\n" +
+            basic + "hosts: {entry.example: 192.0.2.1}\n"
         store.save(1, full, SubscriptionConfigStore.IMPORT_USER_AGENT, ownedProfileIds = listOf(1L))
         store.save(2, full, "synthetic-http-client") // same YAML body, distinct subscription group
         store.save(3, basic + "hosts: {unrelated.example: 192.0.2.3}", "synthetic-http-client")
         store.save(4, basic, "synthetic-http-client")
-        val suggestOnly = basic + "dns: {enable: true, nameserver-policy: {review.example: 'https://review.example/dns-query'}}"
+        val suggestOnly = "dns: {enable: true, nameserver-policy: {review.example: 'https://review.example/dns-query'}}\n" + basic
         store.save(5, suggestOnly, "synthetic-http-client")
         assertTrue(ClashDnsCandidates.snapshotPolicy(suggestOnly, nodes).preferred)
         assertTrue(ClashDnsCandidates.snapshotPolicy(suggestOnly, nodes).auto.isEmpty())
-        val detected = (1L..5L).filter { id ->
-            io.nekohasekai.sagernet.ui.LocalGroupDnsSource.parse(store.read(id)?.content)
-                ?.hasMatchingSettings(nodes, nodes) == true
-        }
-        assertEquals(listOf(1L, 2L), detected)
+        val detected = (1L..5L).filter { id -> !LocalDnsHeader.active(null, store.read(id), null).isEmpty }
+        assertEquals(listOf(1L, 2L, 5L), detected)
+    }
+
+    @Test fun localSaveAndRemoteSnapshotEachSupplyOnlyTheirActiveDnsView() {
+        val store = SubscriptionConfigFileStore(tempFolder.newFolder("dns-generations"))
+        val links = "socks5://entry.example:1080#fixture"
+        val localEndpoint = "tcp://192.0.2.53"
+        val remoteEndpoint = "https://dns.google/dns-query"
+        fun yaml(endpoint: String) = "dns: {proxy-server-nameserver: '$endpoint'}\nproxies: []\n"
+        val legacy = "proxy-server-nameserver: ['tcp://192.0.2.99']"
+        store.save(1, links, SubscriptionConfigFileStore.LOCAL_EDIT_USER_AGENT, editorYaml = yaml(localEndpoint))
+        val saved = requireNotNull(store.read(1))
+        assertEquals(links, saved.content)
+        assertEquals(yaml(localEndpoint), saved.editorYaml)
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, saved, legacy).servers)
+
+        store.save(1, yaml(remoteEndpoint), "synthetic-http-client")
+        val refreshed = requireNotNull(store.read(1))
+        assertFalse(store.isLocalEdit(1))
+        assertNull(refreshed.editorYaml)
+        assertEquals(listOf(remoteEndpoint), LocalDnsHeader.active(null, refreshed, legacy).servers)
+        assertTrue(LocalDnsHeader.active(GroupDnsPolicy.Empty, refreshed, legacy).isEmpty)
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(LocalDnsHeader.inspect(yaml(localEndpoint)), refreshed, legacy).servers)
+
+        store.save(1, links, "synthetic-http-client")
+        assertTrue(LocalDnsHeader.active(null, store.read(1), legacy).isEmpty)
+        assertEquals(listOf("tcp://192.0.2.99"), LocalDnsHeader.active(null, null, legacy).servers)
+        store.restore(1, saved)
+        assertTrue(store.isLocalEdit(1))
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, store.read(1), legacy).servers)
     }
 
     @Test

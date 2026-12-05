@@ -61,8 +61,8 @@ internal class GroupDnsEditorDraft(
             explicitOverride = true
         }
 
-        fun markSaved(value: String) {
-            savedOverride = value
+        fun markSaved(value: String, override: String? = value) {
+            savedOverride = override
             baseline = value
             text = value
             preview = false

@@ -10,7 +10,6 @@ import android.text.style.ForegroundColorSpan
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
@@ -19,13 +18,13 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.databinding.LayoutLogcatBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.utils.CrashReports
+import io.nekohasekai.sagernet.utils.CreateLocalCrashReport
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import libcore.Libcore
 import moe.matsuri.nb4a.utils.SendLog
-import java.io.IOException
 
 class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
     Toolbar.OnMenuItemClickListener {
@@ -33,27 +32,13 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
     lateinit var binding: LayoutLogcatBinding
     private var pendingCrashReport: String? = null
 
-    private val exportCrash = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    private val exportCrash = registerForActivityResult(CreateLocalCrashReport()) { uri ->
         val name = pendingCrashReport
         pendingCrashReport = null
         if (uri == null || name == null) return@registerForActivityResult
         val context = requireContext().applicationContext
         lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                try {
-                    val report = CrashReports.reportNamed(context, name) ?: return@withContext false
-                    report.inputStream().use { input ->
-                        val output = context.contentResolver.openOutputStream(uri)
-                            ?: return@withContext false
-                        output.use { input.copyTo(it) }
-                    }
-                    true
-                } catch (_: IOException) {
-                    false
-                } catch (_: SecurityException) {
-                    false
-                }
-            }
+            val saved = withContext(Dispatchers.IO) { CrashReports.exportTo(context, name, uri) }
             if (isAdded && view != null) {
                 snackbar(if (saved) R.string.crash_report_exported else R.string.crash_report_export_failed).show()
             }

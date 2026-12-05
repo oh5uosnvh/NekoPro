@@ -24,7 +24,8 @@ object CrashHandler {
             // A second crashing thread must not kill the process during the first atomic write.
             if (!writing.compareAndSet(false, true)) return@setDefaultUncaughtExceptionHandler
             try {
-                CrashReports.recordJavaCrash(context, process, thread, error)
+                val reportName = CrashReports.recordJavaCrash(context, process, thread, error)
+                if (process == context.packageName) CrashHandoff.offerFromCrash(context, reportName)
             } catch (_: Throwable) {
                 Log.e("NekoCrash", "Could not save Java crash report")
             } finally {

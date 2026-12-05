@@ -118,6 +118,7 @@ internal object GroupYamlDocument {
         val templateDns = editor && "dns" !in retainedFields && "dns" !in sidebandOverrides
         if (editor && "hosts" !in retainedFields) config.remove("hosts")
         applySidebands(config, sidebandOverrides)
+        if (editor) putDnsBeforeProxies(config)
         return dump(config, templateDns)
     }
 
@@ -143,7 +144,10 @@ internal object GroupYamlDocument {
         val cleaned = source.removePrefix("\uFEFF")
         val root = GroupHosts.loadDocument(cleaned)
         val templateDns = hasTemplateDns(cleaned, root["dns"])
-        if (!(templateDns && "dns" in sidebands) &&
+        val keys = root.keys.toList()
+        val dnsAfterProxies = sidebands["dns"] != null && "proxies" in root &&
+            keys.indexOf("dns") > keys.indexOf("proxies")
+        if (!(templateDns && "dns" in sidebands) && !dnsAfterProxies &&
             sidebands.all { (key, value) -> if (value == null) key !in root else orderedEquals(root[key], value) }
         ) return source
         return dump(root.toMutableMap().also { applySidebands(it, sidebands) }, templateDns && "dns" !in sidebands)
@@ -156,12 +160,28 @@ internal object GroupYamlDocument {
         else -> old == new
     }
 
-    private fun <K> applySidebands(config: MutableMap<K, Any?>, sidebands: Map<String, Any?>) {
+    internal fun <K> applySidebands(config: MutableMap<K, Any?>, sidebands: Map<String, Any?>) {
         for ((key, value) in sidebands) {
             @Suppress("UNCHECKED_CAST") // YAML root keys can be heterogeneous, sideband keys are always strings.
             val field = key as K
             if (value == null) config.remove(field) else config[field] = value
         }
+        if (sidebands["dns"] != null) putDnsBeforeProxies(config)
+    }
+
+    /** Keep new/explicitly overlaid editor DNS above the node-list boundary. */
+    internal fun <K> putDnsBeforeProxies(root: MutableMap<K, Any?>) {
+        val keys = root.keys.toList()
+        val dns = keys.indexOfFirst { it == "dns" }
+        val proxies = keys.indexOfFirst { it == "proxies" }
+        if (proxies < 0 || dns <= proxies) return
+        val reordered = linkedMapOf<K, Any?>()
+        for ((key, value) in root) {
+            if (key == "proxies") reordered[keys[dns]] = root[keys[dns]]
+            if (key != "dns") reordered[key] = value
+        }
+        root.clear()
+        root.putAll(reordered)
     }
 
     private fun Map<Any?, Any?>.isEmptyList(key: String) = when (val value = this[key]) {

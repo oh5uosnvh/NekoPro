@@ -6,7 +6,7 @@ import io.nekohasekai.sagernet.group.GroupDnsPolicy
 internal fun selectedPolicyEndpoints(current: String): String {
     if (!GroupDnsPolicy.isYaml(current)) return ""
     val policy = runCatching { GroupDnsPolicy.parse(current) }.getOrNull() ?: return ""
-    return (policy.serverRules.values + policy.rules.values).flatten().distinct().joinToString("\n")
+    return (listOf(policy.servers) + policy.serverRules.values + policy.rules.values).flatten().distinct().joinToString("\n")
 }
 
 /** Keep each source rule and its own fallback order; never save a scoped URL as a group default. */
@@ -17,18 +17,18 @@ internal fun mergeDetectedPolicy(current: String, source: GroupDnsPolicy, select
         else -> GroupDnsPolicy(servers = current.lineSequence().map(String::trim)
             .filter(String::isNotEmpty).distinct().toList())
     }
-    fun merge(
-        saved: Map<String, List<String>>, candidates: Map<String, List<String>>,
-    ): Map<String, List<String>> = saved.toMutableMap().apply {
-        for ((pattern, chain) in candidates) {
-            val chosen = chain.filter { it in selected }
-            val merged = mergeDetectedDoh(saved[pattern].orEmpty().joinToString("\n"),
-                chosen.joinToString("\n"), chain.toSet()).lineSequence().filter(String::isNotEmpty).toList()
-            if (merged.isEmpty()) remove(pattern) else put(pattern, merged)
+    fun merge(saved: Map<String, List<String>>, candidates: Map<String, List<String>>) =
+        linkedMapOf<String, List<String>>().apply {
+            // Selection filters the chain; it must not reorder or deduplicate the source.
+            candidates.forEach { (pattern, chain) ->
+                chain.filter { it in selected }.takeIf { it.isNotEmpty() }?.let { put(pattern, it) }
+            }
+            saved.forEach { (pattern, chain) -> if (pattern !in candidates) put(pattern, chain) }
         }
-    }
+    val servers = if (source.servers.isEmpty()) existing.servers else
+        source.servers.filter { it in selected } + existing.servers.filterNot { it in source.servers }
     return GroupDnsPolicy(merge(existing.rules, source.rules), merge(existing.serverRules, source.serverRules),
-        existing.servers, existing.bootstrap.ifEmpty { source.bootstrap }).toEditorText()
+        servers, existing.bootstrap).toEditorText()
 }
 
 /** Only the validated, node-scoped resolver chain can fill DoH automatically. */

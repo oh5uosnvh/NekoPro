@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"sync"
 	"time"
 )
 
@@ -33,9 +34,6 @@ func UrlTestContext(ctx context.Context, client *http.Client, link string, stand
 		return http.ErrUseLastResponse
 	}
 
-	var time_start time.Time
-	var hsk_end time.Time
-	var time_end time.Time
 	var times int
 
 	switch standard {
@@ -56,37 +54,51 @@ func UrlTestContext(ctx context.Context, client *http.Client, link string, stand
 		return 0, err
 	}
 
-	trace := &httptrace.ClientTrace{
-		TLSHandshakeDone: func(cs tls.ConnectionState, err error) {
-			hsk_end = time.Now()
-		},
-		GotFirstResponseByte: func() {
-			time_end = time.Now()
-		},
-		WroteHeaders: func() {
-			hsk_end = time.Now()
-		},
-	}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-
+	var elapsed time.Duration
 	for i := 0; i < times; i++ {
-		time_start = time.Now()
-		resp, err := client.Do(req)
+		start := time.Now()
+		// httptrace hooks may run concurrently or after Client.Do returns. Give
+		// each sample its own trace so late hooks cannot change another sample.
+		var mu sync.Mutex
+		var headers, firstByte time.Time
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeDone: func(tls.ConnectionState, error) {
+				mu.Lock()
+				if headers.IsZero() {
+					headers = time.Now()
+				}
+				mu.Unlock()
+			},
+			WroteHeaders: func() {
+				mu.Lock()
+				headers = time.Now()
+				mu.Unlock()
+			},
+			GotFirstResponseByte: func() {
+				mu.Lock()
+				firstByte = time.Now()
+				mu.Unlock()
+			},
+		}
+		sample := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		resp, err := client.Do(sample)
 		if err != nil {
 			return 0, err
 		}
+		mu.Lock()
+		from, to := start, firstByte
+		if standard == UrlTestStandard_RTT && !headers.IsZero() &&
+			(firstByte.IsZero() || !headers.After(firstByte)) {
+			from = headers
+		}
+		if to.IsZero() {
+			to = time.Now()
+		}
+		mu.Unlock()
 		resp.Body.Close()
+		elapsed = to.Sub(from)
 	}
-
-	if time_end.IsZero() {
-		time_end = time.Now()
-	}
-
-	if standard == UrlTestStandard_RTT {
-		time_start = hsk_end
-	}
-
-	return int32(time_end.Sub(time_start).Milliseconds()), nil
+	return int32(elapsed.Milliseconds()), nil
 }
 
 func TcpPing(address string, timeout int32) (ms int32, err error) {

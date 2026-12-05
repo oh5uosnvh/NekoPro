@@ -238,7 +238,7 @@ data class ProxyEntity(
             throw IllegalArgumentException("Invalid ProxyEntity bean payload size: $payloadSize")
         }
         val payload = input.readBytes(payloadSize)
-        if (isStrict) putByteArrayForBackup(payload) { _, snapshot ->
+        if (isStrict) putByteArrayForBackup(payload) { _, snapshot, _ ->
             require(snapshot.isNullOrBlank()) { "Unsupported per-profile DNS policy; no data was changed" }
         } else putByteArray(payload)
 
@@ -255,10 +255,10 @@ data class ProxyEntity(
     @JvmOverloads
     fun putByteArray(byteArray: ByteArray, isStrict: Boolean = false) = putByteArray(byteArray, isStrict, null)
 
-    internal fun putByteArrayForBackup(byteArray: ByteArray, checkTrailer: (Int, String?) -> Unit) =
+    internal fun putByteArrayForBackup(byteArray: ByteArray, checkTrailer: (Int, String?, String?) -> Unit) =
         putByteArray(byteArray, true, checkTrailer)
 
-    private fun putByteArray(byteArray: ByteArray, isStrict: Boolean, checkTrailer: ((Int, String?) -> Unit)?) {
+    private fun putByteArray(byteArray: ByteArray, isStrict: Boolean, checkTrailer: ((Int, String?, String?) -> Unit)?) {
         fun <T : AbstractBean> decodeBean(bean: T): T {
             if (checkTrailer == null) return if (isStrict) KryoConverters.deserializeStrict(bean, byteArray)
                 else KryoConverters.deserialize(bean, byteArray)

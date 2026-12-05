@@ -55,6 +55,8 @@ import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.GroupDnsManagement
+import io.nekohasekai.sagernet.group.LocalDnsHeader
+import io.nekohasekai.sagernet.group.SubscriptionEditorDns
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import io.nekohasekai.sagernet.template.BuiltInTemplates
@@ -83,6 +85,7 @@ import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
 import io.github.rosemoe.sora.R as SoraR
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
+import java.io.Reader
 import java.util.regex.PatternSyntaxException
 import kotlin.coroutines.resume
 
@@ -121,6 +124,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     )
     private var editorFormat = Format.LINKS
     private var editorYamlContext: String? = null
+    private var initialDnsText = ""
     private var converting = false
     private var needsNormalization = false
     private val previousDocuments = ArrayDeque<EditorDocument>()
@@ -218,9 +222,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
             props.enableRoundTextBackground = true
             props.roundTextBackgroundFactor = 0.22f
             setColorScheme(scheme)
-            setCursorWidth(dpUnit)
-            setCursorAnimationEnabled(false)
-            setCursorBlinkPeriod(CodeEditor.DEFAULT_CURSOR_BLINK_PERIOD)
             styleTextActions(this)
             subscribeAlways(ContentChangeEvent::class.java) { change ->
                 documentVersion++
@@ -799,7 +800,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 }
                 val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
                 val overlays = withContext(Dispatchers.IO) {
-                    GroupDnsManagement.yamlOverrides(local.group, local.snapshot ?: local.retainedSnapshot)
+                    GroupDnsManagement.editorYamlOverrides(local.group, local.snapshot ?: local.retainedSnapshot)
                 }
                 val (draft, document) = try {
                     withContext(Dispatchers.Default) {
@@ -821,6 +822,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (isFinishing || isDestroyed) return@launch
                 editorFormat = draft.format
                 editorYamlContext = draft.yamlContext
+                initialDnsText = withContext(Dispatchers.Default) { SubscriptionEditorDns.text(draft) }
                 needsNormalization = canSaveGroup && source != draft.text
                 installOriginalText(draft.text, document)
                 ready = true
@@ -848,24 +850,44 @@ class SubscriptionConfigActivity : ThemedActivity() {
 
     private fun openDnsManager() {
         if (!ready || isBusy) return
-        val document = binding.editor.text
+        val document = currentEditorDocument()
         val version = documentVersion
+        val hasYaml = conversionSourceFormat() == Format.YAML
         lifecycleScope.launch {
-            val context = editorYamlContext
-            val fallback = editorFormat
-            val source = if (hasUnsavedEdits) withContext(Dispatchers.Default) {
-                val draft = SubscriptionEditorFormat.edited(document.toString(), fallback, context)
-                if (draft.format == Format.YAML) draft.text
-                else runCatching { SubscriptionEditorFormat.prepare(draft).yamlContext }.getOrNull() ?: draft.text
-            } else null
+            val dns = withContext(Dispatchers.Default) {
+                if (hasYaml) LocalDnsHeader.inspect(editorReader(document.content), document.content.getLineString(0).take(100))
+                else document.yamlContext?.let(LocalDnsHeader::inspect)
+            }
             if (version == documentVersion && !isFinishing && !isDestroyed) {
-                PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId,
-                    autoInspectDns = source != null, draftSource = source, onSaved = ::reloadDnsOverrides)
+                PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, dns,
+                    hostsSource = { if (hasYaml) document.content.toString() else document.yamlContext },
+                    onSaved = ::reloadDnsOverrides)
             }
         }
     }
 
-    private fun reloadDnsOverrides() {
+    /** Avoid copying or parsing the node list just to inspect the live editor header. */
+    private fun editorReader(document: Content) = object : Reader() {
+        private var line = 0
+        private var column = 0
+        override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            if (line >= document.lineCount) return -1
+            val count = minOf(length, document.getColumnCount(line) - column)
+            if (count > 0) {
+                document.getRegionOnLine(line, column, column + count, buffer, offset)
+                column += count
+                return count
+            }
+            line++
+            column = 0
+            buffer[offset] = '\n'
+            return 1
+        }
+        override fun close() = Unit
+    }
+
+    private fun reloadDnsOverrides(dnsChanged: Boolean, hostsChanged: Boolean) {
         if (!ready || isBusy || isFinishing || isDestroyed) return
         val document = currentEditorDocument()
         val version = documentVersion
@@ -874,7 +896,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val overrides = withContext(Dispatchers.IO) {
                     val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
                     GroupDnsManagement.yamlOverrides(group, SubscriptionConfigStore.read(groupId)).filterKeys {
-                        if (it == "dns") group.dohOverride != null else group.hostsOverride != null
+                        if (it == "dns") dnsChanged && group.dohOverride != null else hostsChanged && group.hostsOverride != null
                     }
                 }
                 withContext(Dispatchers.Default) {
@@ -887,6 +909,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 null // Keep an invalid, in-progress draft editable; apply masks when saving it.
             } ?: return@launch
             if (version != documentVersion || isBusy || isFinishing || isDestroyed) return@launch
+            val dnsBaseline = if (dnsChanged) withContext(Dispatchers.Default) { SubscriptionEditorDns.text(updated) } else null
+            if (version != documentVersion || isBusy || isFinishing || isDestroyed) return@launch
+            dnsBaseline?.let { initialDnsText = it }
             val wasDirty = hasUnsavedEdits
             editorFormat = updated.format
             editorYamlContext = updated.yamlContext
@@ -913,14 +938,15 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     Toast.makeText(this@SubscriptionConfigActivity, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
-                val masks = withContext(Dispatchers.IO) {
+                val hostsMask = withContext(Dispatchers.IO) {
                     val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
-                    GroupDnsManagement.yamlOverrides(group, SubscriptionConfigStore.read(groupId)).filterValues { it == null }
+                    if (group.hostsOverride?.isBlank() == true) mapOf("hosts" to null) else emptyMap()
                 }
-                val draft = withContext(Dispatchers.Default) {
-                    SubscriptionEditorFormat.prepare(SubscriptionEditorFormat.edited(
+                val (draft, dnsChange) = withContext(Dispatchers.Default) {
+                    val prepared = SubscriptionEditorFormat.prepare(SubscriptionEditorFormat.edited(
                         document.content.toString(), document.format, document.yamlContext,
-                    ), masks)
+                    ), hostsMask)
+                    prepared to SubscriptionEditorDns.change(initialDnsText, prepared)
                 }
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
@@ -934,6 +960,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     RawUpdater.applyEditedSubscriptionConfig(
                         group, draft.text, expectedSnapshotAtMs = snapshotAtMs,
                         editorYaml = draft.yamlContext.takeIf { draft.format == Format.LINKS },
+                        localDnsOverride = dnsChange,
                     )
                 }
                 hasUnsavedEdits = false

@@ -896,7 +896,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         private val subscriptionAction = GroupSubscriptionAction(
             binding.groupSubscriptionAction, binding.groupSubscriptionUpdate, binding.groupSubscriptionCancel,
         )
-        private val subscriptionDate = binding.groupSubscriptionDate
         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
         private var optionsPopup: FlMenuPopup? = null
         private var liveUpdateState: UpdateState? = null
@@ -1065,26 +1064,17 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             val status = when {
                 count == null -> if (sameGroup) groupStatus.text else ""
                 isSubscription -> {
-                    val summary = if (count == 0L && (subscription?.lastUpdated ?: 0) <= 0) {
-                        getString(R.string.group_status_empty_subscription)
-                    } else {
-                        getString(R.string.group_status_proxies, count)
+                    val updated = SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong())
+                    when {
+                        updated != "-" -> getString(R.string.group_status_proxies_subscription, count, updated)
+                        count == 0L -> getString(R.string.group_status_empty_subscription)
+                        else -> getString(R.string.group_status_proxies, count)
                     }
-                    getString(R.string.subscription_card_action_prefix, summary)
                 }
                 count == 0L -> getString(R.string.group_status_empty)
                 else -> getString(R.string.group_status_proxies, count)
             }
             if (!TextUtils.equals(groupStatus.text, status)) groupStatus.text = status
-            if (isSubscription) {
-                val updated = SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong())
-                val date = if (updated == "-") "" else getString(R.string.subscription_card_action_date, updated)
-                if (!TextUtils.equals(subscriptionDate.text, date)) subscriptionDate.text = date
-                subscriptionDate.isVisible = date.isNotEmpty()
-            } else {
-                subscriptionDate.isGone = true
-                subscriptionDate.text = ""
-            }
         }
 
         fun bindProgress(animate: Boolean = true) {
