@@ -152,7 +152,8 @@ class DuplicateGroupNavigationInstrumentedTest {
             val list = page.view?.findViewById<RecyclerView>(R.id.duplicate_group_detail_list) ?: return@await false
             if (!list.isShown || host.pageSlideTransition.isRunning) return@await false
             val state = host.duplicateGroupSession.state.value
-            if (state.detail?.primary?.id != family.primary) return@await false
+            if (!state.showResults || host.duplicateGroupSession.pendingResultReturn ||
+                state.detail?.primary?.id != family.primary) return@await false
             assertSame(initial, state.result)
             assertNull(state.browse)
             assertFalse(host.binding.vpnControlBar.isShown)
@@ -165,11 +166,13 @@ class DuplicateGroupNavigationInstrumentedTest {
         await(scenario, "locked configuration group $id") { host ->
             val page = findConfig(host) ?: return@await false
             if (page.view?.isShown != true || host.pageSlideTransition.isRunning ||
-                page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id != id) return@await false
+                !page.isDuplicateGroupSettled(id)) return@await false
             val group = page.getCurrentGroupFragment() ?: return@await false
             if (group.adapter == null) return@await false
             val list = group.view?.findViewById<RecyclerView>(R.id.configuration_list) ?: return@await false
-            val node = list.getChildAt(0) ?: return@await false
+            val node = (0 until list.childCount).asSequence().map(list::getChildAt)
+                .filterNotNull().firstOrNull { it.isShown &&
+                    !it.findViewById<TextView>(R.id.profile_name)?.text.isNullOrBlank() } ?: return@await false
             val state = host.duplicateGroupSession.state.value
             assertSame(initial, state.result)
             assertEquals(family.all, page.adapter.groupList.map { it.id })

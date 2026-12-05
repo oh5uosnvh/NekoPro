@@ -521,6 +521,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         adapter.groupList.getOrNull(position)?.let { pageTransition?.request(it.id) }
     }
 
+    internal fun isDuplicateGroupSettled(id: Long): Boolean =
+        isBrowsingDuplicates && !restoringPager && groupSelection.pendingId == null &&
+            pageTransition?.isActive == false && groupPager.scrollState == ViewPager2.SCROLL_STATE_IDLE &&
+            adapter.groupList.getOrNull(groupPager.currentItem)?.id == id && duplicateBrowse?.groupId == id
+
     internal fun selectGroupAfterNavigation(id: Long) {
         val transition = pageTransition
         if (view != null && transition != null && !restoringPager &&

@@ -74,7 +74,9 @@ class NativeConfigurationBehaviorTest {
             return (0 until menu.childNodes.length).mapNotNull { menu.childNodes.item(it) as? Element }
                 .filter { it.tagName == "item" }.map(::id)
         }
-        assertEquals(listOf("action_scan_qr_code", "action_import_clipboard", "action_import_file", "action_new_group", "action_manual_input"), children("action_add"))
+        assertEquals(listOf("action_scan_qr_code", "action_import_clipboard", "action_import_file",
+            "action_batch_operations", "action_new_group", "action_manual_input"), children("action_add"))
+        assertEquals(listOf("action_batch_import_links", "action_batch_import_files"), children("action_batch_operations"))
         assertEquals(listOf("action_tcp_ping_all", "action_tcp_ping_failed", "action_tcp_ping_untested"), children("action_connection_tcp_ping"))
         assertEquals(listOf("action_url_test_all", "action_url_test_failed", "action_url_test_untested"), children("action_connection_url_test"))
         assertEquals(listOf(
