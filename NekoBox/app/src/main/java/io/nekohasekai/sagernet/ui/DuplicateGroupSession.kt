@@ -1,15 +1,21 @@
 package io.nekohasekai.sagernet.ui
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.nekohasekai.sagernet.database.DeleteUndoBatch
+import io.nekohasekai.sagernet.database.DurableDeleteManager
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -28,28 +34,40 @@ internal class DuplicateGroupSession : ViewModel() {
         val result: Result = Result.NotScanned,
         val showResults: Boolean = false,
         val browse: Browse? = null,
-        val hidden: Set<Long> = emptySet(),
+        val detail: Match? = null,
+        val deleting: Boolean = false,
     )
+
+    sealed interface DeleteEvent {
+        data class Removed(val batch: DeleteUndoBatch) : DeleteEvent
+        data object Unavailable : DeleteEvent
+    }
 
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
+    private val pendingDeleteEvents = Channel<DeleteEvent>(Channel.BUFFERED)
+    val deleteEvents = pendingDeleteEvents.receiveAsFlow()
+    private val removedGroupIds = mutableSetOf<Long>()
     var anchor: Anchor? = null
     var pendingResultReturn = false
         private set
     private var scan: Job? = null
+    private var undoNeedsRescan = false
 
     fun open() {
         val current = state.value
-        if (current.browse != null) return
-        mutableState.value = current.copy(showResults = true)
-        if (current.result == Result.NotScanned || current.result == Result.Failed) rescan()
+        if (current.browse != null || current.showResults || current.deleting || pendingResultReturn) return
+        rescan()
     }
 
     fun rescan() {
-        if (scan?.isActive == true || state.value.browse != null) return
+        val current = state.value
+        if (scan?.isActive == true || current.browse != null || current.deleting || pendingResultReturn) return
+        undoNeedsRescan = false
         anchor = null
-        mutableState.value = state.value.copy(result = Result.Scanning, showResults = true)
+        mutableState.value = current.copy(result = Result.Scanning, showResults = true, detail = null)
         scan = viewModelScope.launch {
+            val startedAt = SystemClock.uptimeMillis()
             val next = try {
                 val matches = withContext(Dispatchers.IO) {
                     val groups = SagerDatabase.groupDao.allGroups()
@@ -62,12 +80,33 @@ internal class DuplicateGroupSession : ViewModel() {
                 // A database/decoder exception may contain private profile fields.
                 Result.Failed
             }
+            // Let the centered status appear even when the local DAO returns immediately.
+            delay((SCAN_STATUS_MS - (SystemClock.uptimeMillis() - startedAt)).coerceAtLeast(0L))
             mutableState.value = state.value.copy(result = next)
         }
     }
 
     fun dismissResults() {
-        mutableState.value = state.value.copy(showResults = false)
+        val current = state.value
+        if (!current.showResults || current.deleting) return
+        scan?.cancel()
+        scan = null
+        anchor = null
+        mutableState.value = current.copy(result = Result.NotScanned, showResults = false, detail = null)
+    }
+
+    fun openDetail(match: Match) {
+        val current = state.value
+        if (!current.showResults || current.deleting || current.detail != null ||
+            !resultContains(match, match.primary.id)) return
+        mutableState.value = current.copy(detail = match)
+    }
+
+    fun closeDetail() {
+        val current = state.value
+        if (!current.showResults || current.detail == null) return
+        mutableState.value = current.copy(detail = null)
+        if (undoNeedsRescan) rescan()
     }
 
     fun resultContains(match: Match, id: Long): Boolean =
@@ -85,14 +124,21 @@ internal class DuplicateGroupSession : ViewModel() {
     }
 
     fun canBrowse(match: Match, id: Long): Boolean = resultContains(match, id) &&
-        state.value.let { it.showResults || it.browse?.match === match }
+        state.value.let { !it.deleting && it.detail === match && (it.showResults || it.browse?.match === match) }
 
     fun finishBrowse(returnToResults: Boolean): Browse? {
         val current = state.value
-        val browse = current.browse ?: return null
+        if (current.browse == null) {
+            if (!returnToResults && pendingResultReturn) {
+                pendingResultReturn = false
+                mutableState.value = current.copy(detail = null, showResults = false)
+            }
+            return null
+        }
         pendingResultReturn = returnToResults
-        mutableState.value = current.copy(browse = null, showResults = false)
-        return browse
+        mutableState.value = current.copy(browse = null, showResults = false,
+            detail = current.detail.takeIf { returnToResults })
+        return current.browse
     }
 
     fun resumeResults() {
@@ -101,15 +147,44 @@ internal class DuplicateGroupSession : ViewModel() {
         mutableState.value = state.value.copy(showResults = true)
     }
 
-    fun hideDuplicates(result: Result.Ready) {
+    /** Keep the reviewed objects unchanged until the backend validates and commits the batch. */
+    fun delete(expected: List<Match>) {
         val current = state.value
-        if (current.result !== result) return
-        val primaryIds = result.matches.mapTo(HashSet()) { it.primary.id }
-        val duplicateIds = result.matches.flatMap { match -> match.duplicates.map { it.id } }
-        mutableState.value = current.copy(hidden = duplicateIds.toSet() - primaryIds)
+        val ready = current.result as? Result.Ready ?: return
+        if (!current.showResults || current.detail != null || current.deleting || expected.isEmpty() ||
+            expected.any { candidate -> ready.matches.none { it === candidate } }) return
+        mutableState.value = current.copy(deleting = true)
+        viewModelScope.launch {
+            val batch = try {
+                DurableDeleteManager.removeDuplicateGroups(expected)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val latest = state.value
+            if (batch != null) {
+                expected.forEach { match -> match.duplicates.mapTo(removedGroupIds) { it.id } }
+                val kept = ready.matches.filterNot { candidate -> expected.any { it === candidate } }
+                mutableState.value = latest.copy(result = Result.Ready(kept), deleting = false)
+                pendingDeleteEvents.send(DeleteEvent.Removed(batch))
+            } else {
+                mutableState.value = latest.copy(deleting = false)
+                pendingDeleteEvents.send(DeleteEvent.Unavailable)
+            }
+            if (undoNeedsRescan) rescan()
+        }
     }
 
-    fun clearFilter() {
-        mutableState.value = state.value.copy(hidden = emptySet())
+    /** Durable undo notifies GroupManager for every restored group. Refresh the active review once. */
+    fun groupRestored(id: Long) {
+        if (!removedGroupIds.remove(id)) return
+        val current = state.value
+        undoNeedsRescan = true
+        if (current.showResults && current.detail == null && !current.deleting) rescan()
+    }
+
+    private companion object {
+        const val SCAN_STATUS_MS = 260L
     }
 }

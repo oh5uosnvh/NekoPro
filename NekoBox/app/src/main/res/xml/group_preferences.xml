@@ -98,11 +98,6 @@
             app:key="subscriptionUpdateWhenConnectedOnly"
             app:summary="@string/update_when_connected_only_sum"
             app:title="@string/update_when_connected_only" />
-        <io.nekohasekai.sagernet.widget.UserAgentPreference
-            app:icon="@drawable/ic_baseline_grid_3x3_24"
-            app:key="subscriptionUserAgent"
-            app:title="@string/subscription_user_agent"
-            app:useSimpleSummaryProvider="true" />
         <SwitchPreference
             app:icon="@drawable/ic_baseline_flip_camera_android_24"
             app:key="subscriptionAutoUpdate"
@@ -116,6 +111,12 @@
     </PreferenceCategory>
 
     <PreferenceCategory app:title="@string/cag_misc">
+        <Preference
+            app:icon="@drawable/ic_baseline_grid_3x3_24"
+            app:key="subscriptionUserAgentDialog"
+            app:persistent="false"
+            app:title="@string/ua_title"
+            app:isPreferenceVisible="false" />
         <Preference
             app:icon="@drawable/ic_baseline_speed_24"
             app:key="groupConnectionTestURL"

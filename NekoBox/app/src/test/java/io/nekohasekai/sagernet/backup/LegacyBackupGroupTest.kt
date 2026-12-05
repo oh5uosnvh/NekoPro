@@ -191,6 +191,24 @@ class LegacyBackupGroupTest {
         }
     }
 
+    @Test fun subscriptionUaMaskSurvivesPrivateBackupAndKeepsLegacyFieldsAligned() {
+        for (mask in listOf(-1, 0, 5, 15)) {
+            val group = ProxyGroup(id = 17, type = GroupType.SUBSCRIPTION, frontProxy = 42, landingProxy = 43,
+                subscription = SubscriptionBean().apply {
+                    initializeDefaultValues()
+                    link = "https://subscription.example.test/list"
+                    customUserAgent = if (mask <= 0) "fixture-UA" else ""
+                    userAgentPresetMask = mask
+                })
+            val bytes = ByteBufferOutput(2048, -1).also(group::serializeToBuffer).toBytes()
+            val restored = LegacyBackupCodec.group(bytes).value
+            assertEquals(mask, restored.subscription!!.userAgentPresetMask)
+            assertEquals(group.subscription!!.customUserAgent, restored.subscription!!.customUserAgent)
+            assertEquals(42L, restored.frontProxy)
+            assertEquals(43L, restored.landingProxy)
+        }
+    }
+
     @Test fun truncationAndTrailingDataAreRejected() {
         val bytes = pre26(true)
         assertThrows(Exception::class.java) { LegacyBackupCodec.group(bytes.copyOf(bytes.size - 4)) }

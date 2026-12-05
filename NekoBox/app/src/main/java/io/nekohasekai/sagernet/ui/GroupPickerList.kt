@@ -6,7 +6,7 @@ import android.graphics.drawable.Drawable
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.TextUtils
-import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -99,7 +99,7 @@ internal class GroupPickerAdapter(
     }
 
     class Holder(val row: LinearLayout, val nameCard: LinearLayout,
-                 val label: TextView, val handle: TextView) : RecyclerView.ViewHolder(row) {
+                 val label: TextView, val count: TextView, val handle: TextView) : RecyclerView.ViewHolder(row) {
         var groupId = RecyclerView.NO_ID
     }
 
@@ -108,18 +108,36 @@ internal class GroupPickerAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
-        val label = TextView(context).apply {
+        fun text() = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setSingleLine(true)
+            setPadding(0, dp(10), 0, dp(10))
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val label = text().apply {
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(textColor)
-            setPadding(0, dp(10), 0, dp(10))
+        }
+        val count = text().apply { setTextColor(secondaryColor) }
+        val labelLine = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                count.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED)
+                val countWidth = if (count.visibility == GONE) 0 else count.measuredWidth
+                val limit = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE
+                    else (MeasureSpec.getSize(widthMeasureSpec) - countWidth).coerceAtLeast(0)
+                if (label.maxWidth != limit) label.maxWidth = limit
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(count, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val nameCard = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), 0, dp(2), 0)
-            addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(labelLine, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         val handle = TextView(context).apply {
             text = "≡"
@@ -144,7 +162,7 @@ internal class GroupPickerAdapter(
             isFocusable = true
             isLongClickable = false
         }
-        val holder = Holder(row, nameCard, label, handle)
+        val holder = Holder(row, nameCard, label, count, handle)
         row.setOnClickListener {
             // A holder can move without rebinding. Never capture an adapter position here.
             if (!dragging && rows.any { it.id == holder.groupId }) onClick(holder.groupId)
@@ -181,13 +199,13 @@ internal class GroupPickerAdapter(
     private fun bindLabel(holder: Holder, group: ProxyGroup) {
         val name = group.displayName()
         val count = counts[group.id]
-        holder.label.text = if (count == null) name else {
-            val full = "$name·$count"
-            SpannableString(full).apply {
-                setSpan(ForegroundColorSpan(secondaryColor), name.length, full.length,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
+        val suffix = if (count == null) "" else "\u00b7$count"
+        holder.label.text = name
+        holder.count.visibility = if (count == null) android.view.View.GONE else android.view.View.VISIBLE
+        holder.count.text = SpannableString(suffix).apply {
+            if (isNotEmpty()) setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        holder.row.contentDescription = name + suffix
     }
 
     fun move(from: Int, to: Int): Boolean {

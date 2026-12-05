@@ -62,7 +62,6 @@ import kotlin.coroutines.resumeWithException
 @Suppress("EXPERIMENTAL_API_USAGE")
 object RawUpdater : GroupUpdater() {
 
-    private const val CLASH_META_USER_AGENT = "clash-meta"
     private const val MAX_SUBSCRIPTION_BYTES = 8L * 1024 * 1024
     private const val MAX_YAML_ALIASES = 8
     private const val MAX_YAML_NESTING_DEPTH = 20
@@ -70,13 +69,6 @@ object RawUpdater : GroupUpdater() {
         "ssh", "shadowtls", "naive", "direct", "reject", "reject-drop", "pass", "dns",
     )
     private val HTML_DOCUMENT_PREFIX = Regex("""(?is)^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<script\b)""")
-
-    /**
-     * Default DNS-inspection clients, most reliable first. FlClash and Clash Verge are
-     * commonly served the complete profile, while plain `clash-meta` is often answered
-     * with a nodes-only payload.
-     */
-    internal val DNS_CANDIDATE_USER_AGENTS = ClashDnsCandidates.CLIENT_USER_AGENTS
 
     /** Reads a subscription HTTP response body capped at [MAX_SUBSCRIPTION_BYTES] (8 MiB). */
     private fun readBoundedResponseText(response: libcore.HTTPResponse): String =
@@ -406,20 +398,16 @@ object RawUpdater : GroupUpdater() {
             downloadedRawText = contentText
             winningUserAgent = "content-uri"
         } else {
-            // WHY: Always prioritize FlClash / Clash Verge / clash-meta User-Agents ahead of bare
-            // `NekoPro/Android/...` when no custom UA is configured. Otherwise commercial panels
-            // fall back to stripped Base64 node links without `dns:` or Clash protocol metadata.
-            val candidateUserAgents = buildList {
-                subscription.customUserAgent?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-                addAll(DNS_CANDIDATE_USER_AGENTS)
-                add(USER_AGENT)
-                add("v2rayN/7.8.2")
-                add("sing-box/1.14.0")
-            }.distinct()
-
+            val userAgentWaves = SubscriptionUserAgentPolicy.waves(
+                groupMask = subscription.userAgentPresetMask,
+                groupCustom = subscription.customUserAgent,
+                globalMask = DataStore.subscriptionUaMask,
+                globalCustom = DataStore.subscriptionUaCustom,
+                defaultUserAgent = USER_AGENT,
+            )
             val failedStages = mutableSetOf<SubscriptionRefreshSelector.Stage>()
             val selected = SubscriptionRefreshSelector.select(
-                candidateUserAgents, adoptDns, requireAdoptedDns = false,
+                userAgentWaves, adoptDns, requireAdoptedDns = false,
                 fetch = { ua, remainingMillis ->
                     withSubscriptionResponse(link, ua, forceProxy, remainingMillis) { response ->
                         SubscriptionRefreshSelector.Response(

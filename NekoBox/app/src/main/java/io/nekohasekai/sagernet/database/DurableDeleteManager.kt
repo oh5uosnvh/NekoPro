@@ -1,13 +1,17 @@
 package io.nekohasekai.sagernet.database
 
+import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.SubscriptionUpdater
+import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
+import io.nekohasekai.sagernet.ktx.Logs
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.Protocols
 
@@ -54,16 +58,13 @@ object DurableDeleteManager {
 
     internal fun eligible(
         db: SagerDatabase, store: DeleteUndoStore, candidates: Collection<Long>, active: Set<Long>,
-        removingGroup: Long? = null,
+        removingGroups: Set<Long> = emptySet(),
     ): Set<Long> {
         if (candidates.isEmpty()) return emptySet()
         val eligible = candidates.toMutableSet()
         eligible.removeAll(active)
         eligible.removeAll(store.ids("SELECT DISTINCT outbound FROM rules WHERE outbound > 0").toSet())
-        val externalGroups = if (removingGroup == null) "" else " AND id != ?"
-        val args = listOfNotNull(removingGroup).toTypedArray()
-        eligible.removeAll(store.ids("SELECT DISTINCT frontProxy FROM proxy_groups WHERE frontProxy > 0$externalGroups", *args).toSet())
-        eligible.removeAll(store.ids("SELECT DISTINCT landingProxy FROM proxy_groups WHERE landingProxy > 0$externalGroups", *args).toSet())
+        eligible.removeAll(store.groupProxyReferences(excluding = removingGroups))
 
         // A chain deleted with its targets is safe. Any surviving chain keeps its full
         // dependency closure, including a chain retained because another row references it.
@@ -82,6 +83,17 @@ object DurableDeleteManager {
     private inline fun <T> lockGroup(groupId: Long, work: () -> T?): T? {
         if (!GroupUpdater.updating.add(groupId)) return null
         return try { work() } finally { GroupUpdater.updating.remove(groupId) }
+    }
+
+    /** Reserve all IDs or none; the same monitor protects GroupUpdater's synchronized set. */
+    internal fun <T> lockGroups(groupIds: Set<Long>, work: () -> T?): T? {
+        if (groupIds.isEmpty()) return null
+        val locks = GroupUpdater.updating
+        synchronized(locks) {
+            if (groupIds.any { it in locks }) return null
+            locks.addAll(groupIds)
+        }
+        return try { work() } finally { locks.removeAll(groupIds) }
     }
 
     internal suspend fun removeNodes(groupId: Long, ids: Collection<Long>?): DeleteUndoBatch? =
@@ -184,7 +196,7 @@ object DurableDeleteManager {
                 val group = db.groupDao().getById(groupId) ?: return@transaction null
                 if (group.ungrouped) return@transaction null
                 val ids = store.ids("SELECT id FROM proxy_entities WHERE groupId = ?", groupId)
-                if (eligible(db, store, ids, activeIds(), removingGroup = groupId).size != ids.size) return@transaction null
+                if (eligible(db, store, ids, activeIds(), removingGroups = setOf(groupId)).size != ids.size) return@transaction null
                 val groups = db.groupDao().allGroups()
                 val visible = groups.filterNot {
                     groups.size > 1 && it.ungrouped && db.proxyDao().countByGroup(it.id) == 0L
@@ -203,6 +215,93 @@ object DurableDeleteManager {
         }
     }
 
+    private data class DuplicateGroupRequest(
+        val matches: List<DuplicateGroupScanner.Match>, val primaryIds: Set<Long>, val duplicateIds: Set<Long>,
+    ) {
+        companion object {
+            fun parse(expected: List<DuplicateGroupScanner.Match>): DuplicateGroupRequest? {
+                if (expected.isEmpty()) return null
+                val primaries = HashSet<Long>()
+                val duplicates = sortedSetOf<Long>()
+                val matches = expected.map { match ->
+                    if (match.primary.id <= 0 || !primaries.add(match.primary.id) || match.duplicates.isEmpty()) return null
+                    val members = match.duplicates.toList()
+                    for (member in members) if (member.id <= 0 || !duplicates.add(member.id)) return null
+                    match.copy(duplicates = members)
+                }
+                if (primaries.any { it in duplicates }) return null
+                return DuplicateGroupRequest(matches, primaries, duplicates)
+            }
+        }
+    }
+
+    internal suspend fun removeDuplicateGroups(expected: List<DuplicateGroupScanner.Match>): DeleteUndoBatch? {
+        val request = DuplicateGroupRequest.parse(expected) ?: return null
+        return withContext(Dispatchers.IO + NonCancellable) {
+            val batch = lockGroups(request.primaryIds + request.duplicateIds) {
+                transaction { db, store ->
+                    removeVerifiedDuplicateGroups(db, store, request) {
+                        // Read at the final validation point; unlike DataStore.selectedGroup, this
+                        // preference read cannot create a default group inside our transaction.
+                        DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) to activeIds()
+                    }
+                }
+            } ?: return@withContext null
+            for (id in request.duplicateIds) GroupManager.iterator { afterGroupCommit { groupRemoved(id) } }
+            afterGroupCommit { SubscriptionUpdater.reconfigureUpdater() }
+            batch
+        }
+    }
+
+    /** Transaction seam also used with an isolated Room database in instrumentation tests. */
+    internal fun removeVerifiedDuplicateGroups(
+        db: SagerDatabase, store: DeleteUndoStore, expected: List<DuplicateGroupScanner.Match>,
+        selectedGroup: Long, activeProfiles: Set<Long>,
+    ): DeleteUndoBatch? {
+        val request = DuplicateGroupRequest.parse(expected) ?: return null
+        return removeVerifiedDuplicateGroups(db, store, request) { selectedGroup to activeProfiles }
+    }
+
+    private fun removeVerifiedDuplicateGroups(
+        db: SagerDatabase, store: DeleteUndoStore, request: DuplicateGroupRequest,
+        selection: () -> Pair<Long, Set<Long>>,
+    ): DeleteUndoBatch? {
+        val groups = db.groupDao().allGroups()
+        val byId = groups.associateBy { it.id }
+        if (!byId.keys.containsAll(request.primaryIds)) return null
+        if (request.duplicateIds.any { byId[it]?.ungrouped != false }) return null
+
+        // The scanner never dispatches/suspends internally: blocking here keeps all DAO reads
+        // on Room's transaction thread. Include unrelated groups so primary ranking and URL
+        // reservations are exactly the same as in the review (not a pairwise approximation).
+        val fresh = runBlocking { DuplicateGroupScanner.scan(groups, db.proxyDao()::getByGroup) }
+            .associateBy { it.primary.id }
+        for (match in request.matches) {
+            val current = fresh[match.primary.id] ?: return null
+            if (current.primary != match.primary) return null
+            val members = current.duplicates.associateBy { it.id }
+            if (match.duplicates.any { members[it.id] != it }) return null
+        }
+
+        val ids = request.duplicateIds.flatMap { db.proxyDao().getIdsByGroup(it) }
+        if (eligible(db, store, ids, emptySet(), request.duplicateIds).size != ids.size) return null
+        if (!store.groupDependenciesExist(request.duplicateIds)) return null
+        // If the selection preference isn't set yet, DataStore treats the first group as current.
+        val (storedGroup, activeProfiles) = selection()
+        val selected = storedGroup.takeIf { it in byId } ?: groups.firstOrNull()?.id
+        if (selected in request.duplicateIds || ids.any { it in activeProfiles }) return null
+        return store.removeDuplicateGroups(request.duplicateIds)
+    }
+
+    private suspend fun afterGroupCommit(work: suspend () -> Unit) {
+        try {
+            work()
+        } catch (_: Exception) {
+            // A post-commit notification failure must not hide a valid undo token.
+            Logs.w("Could not publish a duplicate-group database change")
+        }
+    }
+
     internal suspend fun removeRule(ruleId: Long): DeleteUndoBatch? = withContext(Dispatchers.IO + NonCancellable) {
         val batch = transaction { db, store ->
             prune(store)
@@ -218,6 +317,22 @@ object DurableDeleteManager {
             store.restore(batch, kind)
         }
         val (batch, kind) = pending
+        if (kind == DeleteKind.DUPLICATE_GROUPS) {
+            val groupIds = transaction { _, store -> store.archivedGroupIds(batchId).toSet() }
+            if (groupIds.size != batch.count) return@withContext false
+            val restored = lockGroups(groupIds) {
+                transaction { db, store ->
+                    val record = store.get(batchId) ?: return@transaction null
+                    if (record != pending || store.archivedGroupIds(batchId).toSet() != groupIds ||
+                        !store.restore(batch, kind)) return@transaction null
+                    // Capture all rows before commit so notifications use the restored values.
+                    groupIds.map { checkNotNull(db.groupDao().getById(it)) }
+                }
+            } ?: return@withContext false
+            for (group in restored) GroupManager.iterator { afterGroupCommit { groupRestored(group) } }
+            afterGroupCommit { SubscriptionUpdater.reconfigureUpdater() }
+            return@withContext true
+        }
         val restored = if (kind == DeleteKind.ROUTES) restore() else lockGroup(batch.groupId, ::restore) == true
         if (!restored) return@withContext false
         when (kind) {
@@ -229,6 +344,7 @@ object DurableDeleteManager {
             }
             DeleteKind.NODES, DeleteKind.CLEAR_GROUP -> GroupManager.postMembershipChange(batch.groupId)
             DeleteKind.ROUTES -> ProfileManager.ruleIterator { onRestored() }
+            DeleteKind.DUPLICATE_GROUPS -> error("Duplicate-group undo must use the batch path")
         }
         true
     }

@@ -2,6 +2,7 @@
 <resources>
     <string name="custom_theme_color">Custom theme color</string>
     <string name="theme_color_add_action">Add</string>
+    <string name="theme_color_reset">Reset</string>
     <string name="theme_color_spectrum">Saturation and brightness</string>
     <string name="theme_color_hue">Hue</string>
     <string name="theme_color_hex">Hex color</string>

@@ -2,9 +2,11 @@ package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.format.Formatter
@@ -55,6 +57,8 @@ import io.nekohasekai.sagernet.widget.NodeCardGridLayoutManager
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
+import io.nekohasekai.sagernet.widget.FlMenu
+import io.nekohasekai.sagernet.widget.FlMenuPopup
 import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.Key
@@ -81,6 +85,7 @@ import io.nekohasekai.sagernet.databinding.LayoutProfileListBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.http.parseHttp
 import io.nekohasekai.sagernet.fmt.toUniversalLink
+import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
@@ -159,8 +164,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private val topBar = TopBarController(this)
     private var duplicateBrowse: DuplicateGroupSession.Browse? = null
-    private var duplicateToolbar: DuplicateGroupToolbar? = null
-    internal val duplicatePopupList get() = duplicateToolbar?.popupList
+    internal val isBrowsingDuplicates get() = duplicateBrowse != null
+    private var duplicateGroupIds = emptyList<Long>()
+    private val searchAcrossGroups get() = isBrowsingDuplicates || searchScope.current == SearchScopeController.Scope.GLOBAL
+    private var duplicateGroupPicker: FlMenuPopup? = null
     private val searchScope = SearchScopeController()
     private var coldPageId: Long? = null
     private var groupPillMotion: GroupPillMotion? = null
@@ -181,7 +188,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private val searchBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = topBar.collapseSearch()
     }
-    fun onSearchStateChanged(expanded: Boolean) { searchBackCallback.isEnabled = expanded }
+    fun onSearchStateChanged(expanded: Boolean) { searchBackCallback.isEnabled = expanded && !isBrowsingDuplicates }
     // Observe the host activity, not tab/navigation hides: backgrounding alone minimizes tests.
     private val hostLifecycleObserver = object : androidx.lifecycle.DefaultLifecycleObserver {
         override fun onStop(owner: androidx.lifecycle.LifecycleOwner) { minimizeActiveLatencyTest() }
@@ -207,7 +214,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         syncLatencyQueue()
         coldPageId = null
         adapter.selectedGroupIndex = position
-        if (!select && duplicateBrowse == null && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
+        val browse = duplicateBrowse
+        if (browse != null) {
+            (activity as? MainActivity)?.onDuplicateGroupSettled(browse.match, id)?.let { duplicateBrowse = it }
+        } else if (!select && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
             DataStore.selectedGroup = id
         }
         if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText, reusePrepared = true)
@@ -225,6 +235,10 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        childFragmentManager.setFragmentResultListener(BatchSubscriptionLinksDialog.KEY, this) { _, result ->
+            val links = result.getStringArrayList(BatchSubscriptionLinksDialog.LINKS).orEmpty()
+            if (links.isNotEmpty()) launchBatchGroupSettings(links = links)
+        }
         groupActions.restoreState(savedInstanceState)
         pendingNodeLink = savedInstanceState?.getString("node.link.export")
         savedInstanceState?.getLong(STATE_PENDING_GROUP)?.takeIf { it > 0L }?.let(groupSelection::request)
@@ -250,10 +264,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 override fun onTitleClicked() = scrollFromTitle()
                 override fun onTitleLongClicked() = scrollFromTitle(bottom = true)
                 override fun onAddClicked(anchor: View) {
+                    if (isBrowsingDuplicates) return
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_add)?.subMenu,
                         anchor, { onMenuItemClick(it) })
                 }
                 override fun onMoreClicked(anchor: View) {
+                    if (isBrowsingDuplicates) return
                     prepareConfigurationMenu(toolbar.menu)
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_misc)?.subMenu,
                         anchor, { onMenuItemClick(it) }, { reserveLatencyTestRequest(it) },
@@ -267,40 +283,106 @@ class ConfigurationFragment @JvmOverloads constructor(
         })
     }
 
-    internal fun renderDuplicateBrowse(browse: DuplicateGroupSession.Browse?) {
-        val wasBrowsing = duplicateBrowse != null
-        duplicateBrowse = browse
-        if (view == null || !::groupPager.isInitialized || select) return
-        if (browse == null) {
-            if (!wasBrowsing) return
-            duplicateToolbar?.close()
-            duplicateToolbar = null
-            attachNormalTopBar()
-        } else {
-            if (!wasBrowsing || duplicateToolbar == null) {
-                topBar.collapseSearch()
-                topBar.detach()
-                toolbar.menu.clear()
-                duplicateToolbar = DuplicateGroupToolbar(toolbar)
+    private fun attachDuplicateTopBar() {
+        // Keep the standard row, search animation, and icon spacing; replace only the review actions.
+        val root = requireView()
+        root.findViewById<ImageView>(R.id.compact_navigation_anchor).apply {
+            setImageResource(R.drawable.baseline_arrow_back_24)
+            contentDescription = getString(R.string.duplicate_group_back)
+            setOnClickListener { (activity as? MainActivity)?.returnToDuplicateResults() }
+        }
+        root.findViewById<View>(R.id.native_topbar_jump).apply {
+            setOnTouchListener(null)
+            setOnLongClickListener(null)
+            setOnClickListener {
+                val primary = duplicateBrowse?.match?.primary?.id ?: return@setOnClickListener
+                val index = adapter.groupList.indexOfFirst { it.id == primary }
+                if (index >= 0) requestGroupPage(index) else snackbar(R.string.duplicate_group_unavailable).show()
             }
-            val host = activity as? MainActivity ?: return
-            duplicateToolbar?.render(browse, { host.returnToDuplicateResults() }, host::openDuplicateGroup)
         }
-        groupPager.isUserInputEnabled = browse == null
-        tabLayout.isGone = browse != null || adapter.groupList.isEmpty()
-        if (browse != null) {
-            groupHeaderHeight = 0
-            groupCapsuleBottom = 0
-            childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.applyGroupHeader(0, 0) }
+        root.findViewById<View>(R.id.native_topbar_groups).apply {
+            setOnTouchListener(null) // The normal picker can persist a drag/reorder.
+            setOnClickListener(::showDuplicateGroupPicker)
         }
-        childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
-            it.adapter?.notifyDataSetChanged()
+        // Every command in the overflow changes data/preferences or starts a test.
+        for (id in listOf(R.id.native_topbar_add, R.id.native_topbar_more)) {
+            root.findViewById<View>(id).apply {
+                isEnabled = false
+                isFocusable = false
+                alpha = 0.38f
+            }
         }
+        toolbar.menu.findItem(R.id.action_add)?.isEnabled = false
+        toolbar.menu.findItem(R.id.action_misc)?.isEnabled = false
+    }
+
+    private fun showDuplicateGroupPicker(anchor: View) {
+        if (!isBrowsingDuplicates || !anchor.isAttachedToWindow) return
+        duplicateGroupPicker?.cancelImmediately()
+        val groups = adapter.groupList.toList()
+        if (groups.isEmpty()) return
+        val menu = PopupMenu(requireContext(), anchor).menu
+        val currentId = groups.getOrNull(groupPager.currentItem)?.id
+        groups.forEachIndexed { position, group ->
+            menu.add(0, position + 1, position, group.displayName()).apply {
+                isCheckable = true
+                isChecked = group.id == currentId
+            }
+        }
+        duplicateGroupPicker = FlMenu.showNavigation(anchor, menu) { item ->
+            if (isBrowsingDuplicates) {
+                val id = groups.getOrNull(item.itemId - 1)?.id
+                val position = adapter.groupList.indexOfFirst { it.id == id }
+                if (position >= 0) requestGroupPage(position)
+            }
+            true
+        }
+    }
+
+    internal fun renderDuplicateBrowse(browse: DuplicateGroupSession.Browse?) {
+        if (select) return
+        val previous = duplicateBrowse
+        if (previous == null && browse == null) return
+        val scopeChanged = previous?.match !== browse?.match
+        if (view != null && scopeChanged) {
+            cancelSelectedCardJump()
+            cancelLatencyTestReservation()
+            topBar.collapseSearch()
+            duplicateGroupPicker?.cancelImmediately()
+            duplicateGroupPicker = null
+            searchScope.detach()
+            searchResultsAdapter = null
+        }
+        duplicateBrowse = browse
+        if (scopeChanged) duplicateGroupIds = browse?.match?.let { match ->
+            (listOf(match.primary.id) + match.duplicates.map { it.id }).distinct()
+        }.orEmpty()
+        val requested = browse?.groupId ?: previous?.previousGroupId ?: return
+        if (requested > 0L) groupSelection.request(requested)
+        if (view == null || !::adapter.isInitialized) return
+
+        if (scopeChanged) {
+            attachNormalTopBar()
+            if (browse != null) attachDuplicateTopBar()
+            updateLatencyOverlay()
+            childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.onDuplicateBrowseScopeChanged() }
+            adapter.applyBrowseScope()
+            adapter.reload()
+        }
+        selectGroupWhenReady(requested, persist = false, reloadIfMissing = !scopeChanged)
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        if (!select) attachNormalTopBar() else topBar.attachSelection(toolbar, titleRes)
+        if (!select) {
+            (activity as? MainActivity)?.duplicateGroupSession?.state?.value?.browse?.let { browse ->
+                duplicateBrowse = browse
+                duplicateGroupIds = (listOf(browse.match.primary.id) + browse.match.duplicates.map { it.id }).distinct()
+                groupSelection.request(browse.groupId)
+            }
+            attachNormalTopBar()
+            if (isBrowsingDuplicates) attachDuplicateTopBar()
+        } else topBar.attachSelection(toolbar, titleRes)
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
@@ -317,16 +399,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
         }
-        if (!select) {
-            val windowContent = requireActivity().findViewById<FrameLayout>(android.R.id.content)
-            val anchor = view.findViewById<View>(R.id.group_list_foreground)
-            val cardInset = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding) +
-                resources.getDimensionPixelSize(R.dimen.rule_card_vertical_margin)
-            latencyOverlay = LatencyTestOverlay(windowContent, anchor,
-                cardList = { getCurrentGroupFragment()?.view?.findViewById(R.id.configuration_list) },
-                fallbackCardInset = cardInset,
-            ) { activeLatencyDialog?.cancel(showSummary = true) }
-        }
+        updateLatencyOverlay()
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateGroupHeader()
             if (!restoringPager && groupSelection.pendingId == null && !tabLayout.isViewportLocked &&
@@ -349,22 +422,18 @@ class ConfigurationFragment @JvmOverloads constructor(
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
-        // Restore the in-memory visit before dispatching any pager selection callbacks.
-        if (!select) (activity as? MainActivity)?.duplicateGroupSession?.state?.value?.browse?.let {
-            renderDuplicateBrowse(it)
-            groupSelection.request(it.groupId)
-        }
         // Main.immediate can resume inline. Publish and wire the adapter first.
         adapter.reload()
     }
 
     private fun bindGroupTab(tab: TabLayout.Tab, group: ProxyGroup) {
         val id = group.id
-        GroupTabPill.bindTab(tab, group.displayName())
+        GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
         tabLongPressBindings.remove(tab.view)?.unbind()
-        tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
+        if (!isBrowsingDuplicates) tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
             val current = adapter.groupList.firstOrNull { it.id == id }
-            if (isAdded && viewLifecycleOwnerLiveData.value != null && tab.position >= 0 && current != null) {
+            if (!isBrowsingDuplicates && isAdded && viewLifecycleOwnerLiveData.value != null &&
+                tab.position >= 0 && current != null) {
                 showTabGroupMenu(anchor, current)
                 true
             } else false
@@ -406,7 +475,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 bindGroupTab(added, group)
                 tabLayout.addTab(added, index, false)
             } else if (tab.text != group.displayName()) {
-                GroupTabPill.bindTab(tab, group.displayName())
+                GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
             }
         }
         return ids.associateWith { groupTabs.getValue(it) }
@@ -463,15 +532,15 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    internal fun selectGroupWhenReady(id: Long, persist: Boolean = duplicateBrowse == null) {
-        if (id <= 0L) return
+    internal fun selectGroupWhenReady(id: Long, persist: Boolean = !isBrowsingDuplicates, reloadIfMissing: Boolean = true) {
+        if (id <= 0L || (isBrowsingDuplicates && id !in duplicateGroupIds)) return
         groupPillMotion?.finish()
         // Record the request before writing the preference or letting a pager callback run.
         groupSelection.request(id)
-        if (!select && persist) DataStore.selectedGroup = id
+        if (!select && persist && !isBrowsingDuplicates) DataStore.selectedGroup = id
         if (view != null) {
             resetPageTransition()
-            if (!adapter.containsItem(id)) adapter.reload()
+            if (reloadIfMissing && !adapter.containsItem(id)) adapter.reload()
             applyPendingGroupSelection()
         }
     }
@@ -492,7 +561,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val current = groupSelection.pendingPosition(adapter.groupList.map { it.id })
             if (current < 0) return@doOnPreDraw
             if (groupPager.currentItem != current || groupPager.isLayoutRequested ||
-                (duplicateBrowse == null && tabLayout.isLayoutRequested) || groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE
+                tabLayout.isLayoutRequested || groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE
             ) {
                 applyPendingGroupSelection()
                 return@doOnPreDraw
@@ -521,12 +590,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val incoming = groupFragment(id)?.adapter
                 val cold = distant && incoming == null
                 coldPageId = id.takeIf { cold }
-                incoming?.ensureLoaded(searchQueryText, searchScope.current == SearchScopeController.Scope.GLOBAL)
+                incoming?.ensureLoaded(searchQueryText, searchAcrossGroups)
                 if (searchQueryText.isNotBlank()) searchScope.updateDeleteVisibility(false)
             },
             isPageReady = { id ->
-                groupFragment(id)?.adapter?.isPageReady(searchQueryText,
-                    searchScope.current == SearchScopeController.Scope.GLOBAL) == true && !groupPager.isLayoutRequested
+                groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true && !groupPager.isLayoutRequested
             },
             releaseColdTail = { groupFragment(it)?.adapter?.releaseColdTail() },
             onSettled = { position ->
@@ -573,9 +641,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         attachedLatencyCards.clear()
         latencyOverlay?.release()
         latencyOverlay = null
-        duplicateToolbar?.close()
-        duplicateToolbar = null
+        duplicateGroupPicker?.cancelImmediately()
+        duplicateGroupPicker = null
         duplicateBrowse = null
+        duplicateGroupIds = emptyList()
         topBar.detach()
         searchScope.detach()
         searchBackCallback.isEnabled = false
@@ -660,7 +729,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         // Old rows are still on screen while the new query loads. They are not deletable results.
         searchScope.updateDeleteVisibility(false)
-        val global = searchScope.current == SearchScopeController.Scope.GLOBAL
+        val global = searchAcrossGroups
         if (reusePrepared) {
             current?.let {
                 it.ensureLoaded(query, global)
@@ -672,12 +741,13 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun onSearchResultsChanged(source: GroupFragment.ConfigurationAdapter) {
         if (getCurrentGroupFragment()?.adapter !== source) return
         searchScope.updateDeleteVisibility(
-            !select && searchQueryText.isNotBlank() && source.hasCurrentSearchResult() &&
+            !select && !isBrowsingDuplicates && searchQueryText.isNotBlank() && source.hasCurrentSearchResult() &&
                 source.configurationIdList.isNotEmpty(),
         )
     }
 
     private fun deleteCurrentSearchResults() {
+        if (isBrowsingDuplicates) return
         val query = topBar.searchField?.query?.toString().orEmpty()
         val page = getCurrentGroupFragment() ?: return
         val adapter = page.adapter ?: return
@@ -692,12 +762,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val rows = ProfileManager.getProfiles(first).associateBy { it.id }
                 first.mapNotNull { id -> rows[id]?.let { AddressRedactor.beanTitle(it.requireBean(), DataStore.hideNodeAddress) } }
             }
-            if (page.adapter !== adapter || !adapter.hasCurrentSearchResult() || adapter.configurationIdList != ids) return@launch
+            if (isBrowsingDuplicates || page.adapter !== adapter || !adapter.hasCurrentSearchResult() ||
+                adapter.configurationIdList != ids) return@launch
             val message = resources.getQuantityString(R.plurals.configuration_cleanup_count, ids.size, ids.size) +
                 "\n\n" + names.joinToString("\n") + if (ids.size > names.size) "\n…" else ""
             MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm).setMessage(message)
                 .setPositiveButton(R.string.yes) { _, _ ->
-                    if (getCurrentGroupFragment() !== page || page.adapter !== adapter || !adapter.hasCurrentSearchResult() ||
+                    if (isBrowsingDuplicates || getCurrentGroupFragment() !== page || page.adapter !== adapter ||
+                        !adapter.hasCurrentSearchResult() ||
                         searchScope.current != scope || topBar.searchField?.query?.toString() != query ||
                         adapter.configurationIdList != ids) return@setPositiveButton
                     page.deleteNodes(ids, global = scope == SearchScopeController.Scope.GLOBAL)
@@ -720,7 +792,9 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private suspend fun stageNodeDeletion(ids: Collection<Long>, groupId: Long?, cleanup: ProfileCleanupPreview? = null) {
+        if (isBrowsingDuplicates) return
         val targets = DurableDeleteManager.previewNodeDeletion(ids, groupId, cleanup?.duplicate)
+        if (isBrowsingDuplicates) return
         if (targets.isEmpty()) {
             if (pendingNodeDeletion.count == 0) {
                 snackbar(if (cleanup == null) R.string.configuration_no_cleanup else R.string.configuration_cleanup_changed).show()
@@ -831,7 +905,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     fun createSearchView(): SearchView = SearchView(requireContext()).apply {
         setOnQueryTextListener(this@ConfigurationFragment)
-        searchScope.attach(this, { onSearchQueryChanged(query.toString()) }, { deleteCurrentSearchResults() })
+        if (!isBrowsingDuplicates) {
+            searchScope.attach(this, { onSearchQueryChanged(query.toString()) }, { deleteCurrentSearchResults() })
+        }
+        // Review has exactly one scope: every still-available group in the locked cluster.
     }
     fun clearSearchQuery() = onSearchQueryChanged("")
     fun showKeyboard(v: View) {
@@ -861,6 +938,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             topBar.collapseSearch()
             topBar.dismissGroupPicker(immediate = true)
+            duplicateGroupPicker?.cancelImmediately()
+            duplicateGroupPicker = null
         } else {
             applyPendingGroupSelection()
             resumeActiveLatencyTest()
@@ -868,7 +947,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onStop() {
-        duplicateToolbar?.closePopup()
+        duplicateGroupPicker?.cancelImmediately()
+        duplicateGroupPicker = null
         super.onStop()
     }
 
@@ -894,6 +974,33 @@ class ConfigurationFragment @JvmOverloads constructor(
             output.write(buffer, 0, read)
         }
         return output.toByteArray()
+    }
+
+    private val batchGroupSettings =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                val groupId = result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID, 0L) ?: 0L
+                (activity as? MainActivity)?.openConfigurationAt(groupId)
+            }
+        }
+
+    private val importBatchFiles = registerForActivityResult(BatchLocalDocuments()) { files ->
+        if (files.isEmpty() || select || isBrowsingDuplicates || view == null) return@registerForActivityResult
+        when {
+            files.size > BatchLocalDocuments.MAX_FILES ->
+                snackbar(getString(R.string.batch_files_too_many, BatchLocalDocuments.MAX_FILES)).show()
+            !BatchLocalDocuments.sizeIsAllowed(files) ->
+                snackbar(R.string.batch_file_paths_too_long).show()
+            files.any { !BatchLocalDocuments.isDocumentUri(it) } ->
+                snackbar(R.string.batch_files_invalid).show()
+            else -> launchBatchGroupSettings(files = files)
+        }
+    }
+
+    private fun launchBatchGroupSettings(links: List<String> = emptyList(), files: List<Uri> = emptyList()) {
+        if (select || isBrowsingDuplicates || view == null) return
+        val context = context ?: return
+        batchGroupSettings.launch(GroupSettingsActivity.batchIntent(context, links = links, files = files))
     }
 
     private val importFile =
@@ -1058,6 +1165,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
+        if (isBrowsingDuplicates) return true
         when (item.itemId) {
             R.id.action_always_show_address -> {
                 DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
@@ -1076,6 +1184,17 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             R.id.action_import_file -> {
                 startFilesForResult(importFile, "*/*")
+            }
+
+            R.id.action_batch_import_links -> BatchSubscriptionLinksDialog.show(childFragmentManager)
+            R.id.action_batch_import_files -> {
+                try {
+                    importBatchFiles.launch(arrayOf("*/*"))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    snackbar(R.string.file_manager_missing).show()
+                } catch (_: SecurityException) {
+                    snackbar(R.string.file_manager_missing).show()
+                }
             }
 
             R.id.action_new_socks -> {
@@ -1268,6 +1387,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun showTabGroupMenu(anchor: View, group: ProxyGroup) {
+        if (isBrowsingDuplicates) return
         val context = requireContext()
 
         fun export(action: (LongArray?) -> Unit) {
@@ -1457,6 +1577,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         return LatencyTestRequest(target, pair.first, pair.second)
     }
     private fun reserveLatencyTestRequest(item: MenuItem): Boolean {
+        if (isBrowsingDuplicates) return false
         if (LatencyTestMenuPolicy.isCleanup(item.itemId) &&
             (DataStore.runningTest || pendingLatencyRequest != null)) return false
         val request = latencyRequest(item.itemId) ?: return true
@@ -1601,6 +1722,24 @@ class ConfigurationFragment @JvmOverloads constructor(
     private inline fun <T> traceLatency(section: String, block: () -> T): T {
         android.os.Trace.beginSection(section)
         return try { block() } finally { android.os.Trace.endSection() }
+    }
+
+    private fun updateLatencyOverlay() {
+        if (select || isBrowsingDuplicates) {
+            latencyOverlay?.release()
+            latencyOverlay = null
+            return
+        }
+        if (latencyOverlay != null) return
+        val anchor = view?.findViewById<View>(R.id.group_list_foreground) ?: return
+        val windowContent = requireActivity().findViewById<FrameLayout>(android.R.id.content)
+        val cardInset = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding) +
+            resources.getDimensionPixelSize(R.dimen.rule_card_vertical_margin)
+        latencyOverlay = LatencyTestOverlay(windowContent, anchor,
+            cardList = { getCurrentGroupFragment()?.view?.findViewById(R.id.configuration_list) },
+            fallbackCardInset = cardInset,
+        ) { activeLatencyDialog?.cancel(showSummary = true) }
+        activeLatencyDialog?.let { if (it.isVisible()) it.renderProgress(it.counts()) }
     }
 
     private var latencyOverlay: LatencyTestOverlay? = null
@@ -1888,17 +2027,51 @@ class ConfigurationFragment @JvmOverloads constructor(
         var groupFragments: HashMap<Long, GroupFragment> = HashMap()
 
         private var reloadJob: Job? = null
+        private var allGroups: List<ProxyGroup> = emptyList()
+
+        private fun groupsInScope(): ArrayList<ProxyGroup> = if (isBrowsingDuplicates) {
+            val byId = allGroups.associateBy { it.id }
+            ArrayList(duplicateGroupIds.mapNotNull(byId::get))
+        } else ArrayList(allGroups)
+
+        fun applyBrowseScope() {
+            groupPillMotion?.finish()
+            tabLongPressBindings.values.forEach { it.unbind() }
+            tabLongPressBindings.clear()
+            tabLayout.removeAllTabs()
+            groupTabs.clear()
+            applyScopedGroups(groupsInScope())
+        }
+
+        private fun applyScopedGroups(groups: ArrayList<ProxyGroup>) {
+            val preferred = groupSelection.pendingId ?: groupList.getOrNull(groupPager.currentItem)?.id
+                ?: duplicateBrowse?.groupId ?: DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
+            val ids = groups.map { it.id }
+            groupSelection.restore(ids, preferred)
+            // Keep an explicit request while the initial/return snapshot hasn't arrived.
+            if (ids.isEmpty() && preferred > 0L) groupSelection.request(preferred)
+            restoringPager = true
+            try {
+                resetPageTransition()
+                selectedGroupIndex = groupSelection.pendingPosition(ids)
+                replaceGroups(groups)
+            } finally {
+                restoringPager = false
+            }
+            applyPendingGroupSelection()
+        }
         // Restore and ordinary insertion both add IDs, so keep the restore cause.
         private val restoredGroups = mutableSetOf<Long>()
         private val recentlyRemovedGroups = LinkedHashSet<Long>()
 
         fun reload() {
             val owner = viewLifecycleOwnerLiveData.value ?: return
+            val reviewReload = isBrowsingDuplicates
             reloadJob?.cancel()
             reloadJob = owner.lifecycleScope.launch {
                 val newGroupList = withContext(Dispatchers.IO) {
                     var groups = ArrayList(SagerDatabase.groupDao.allGroups())
-                    if (groups.isEmpty()) {
+                    if (groups.isEmpty() && !reviewReload) {
                         SagerDatabase.groupDao.createGroup(ProxyGroup(ungrouped = true))
                         groups = ArrayList(SagerDatabase.groupDao.allGroups())
                     }
@@ -1910,6 +2083,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                     groups
                 }
                 if (viewLifecycleOwnerLiveData.value !== owner || adapter !== this@GroupPagerAdapter) return@launch
+                allGroups = newGroupList
+                if (isBrowsingDuplicates) {
+                    val scoped = groupsInScope()
+                    if (scoped.map { it.id } == groupList.map { it.id } && groupSelection.pendingId == null) {
+                        groupList = scoped
+                        syncGroupTabs()
+                    } else applyScopedGroups(scoped)
+                    return@launch
+                }
 
                 val ids = newGroupList.map { it.id }
                 val oldIds = groupList.map { it.id }
@@ -1961,7 +2143,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             groupFragments.keys.retainAll(ids)
             val tabs = syncGroupTabs()
             notifyDataSetChanged()
-            tabLayout.isGone = duplicateBrowse != null || groups.isEmpty()
+            tabLayout.isGone = groups.isEmpty()
             toolbar.elevation = 0F
             return tabs
         }
@@ -2048,12 +2230,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         override suspend fun groupUpdated(group: ProxyGroup) {
             tabLayout.post {
                 if (view == null || adapter !== this@GroupPagerAdapter) return@post
+                allGroups = allGroups.map { if (it.id == group.id) group else it }
                 val index = groupList.indexOfFirst { it.id == group.id }
                 if (index < 0) return@post
                 val orderChanged = groupList[index].userOrder != group.userOrder
                 groupList[index] = group
                 if (orderChanged) reload() else {
-                    groupTabs[group.id]?.let { GroupTabPill.bindTab(it, group.displayName()) }
+                    groupTabs[group.id]?.let { GroupTabPill.bindTab(it, group.displayName(), limitGroupName = true) }
                 }
             }
         }
@@ -2214,7 +2397,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         fun checkOrderMenu() {
-            if (select || !::proxyGroup.isInitialized) return
+            if (select || isDuplicateBrowse || !::proxyGroup.isInitialized) return
 
             val pf = requireParentFragment() as? ToolbarFragment ?: return
             val menu = pf.toolbar.menu
@@ -2294,15 +2477,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             configurationListView = view.findViewById(R.id.configuration_list)
             val list = configurationListView
-            val overlayClearance = resources.getDimensionPixelSize(R.dimen.vpn_bar_scroll_clearance)
-            val baseBottomPadding = if (activity is MainActivity && !select) overlayClearance else 0
-            // Bottom padding reserves space for the control bar as the last cards scroll into view.
+            // Reserve space only on pages that have the VPN control bar.
             ViewCompat.setOnApplyWindowInsetsListener(list) { _, insets ->
-                list.updatePadding(bottom = baseBottomPadding + insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+                applyBottomPadding(insets)
                 insets
             }
-            list.updatePadding(bottom = baseBottomPadding + (ViewCompat.getRootWindowInsets(list)
-                ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0))
+            applyBottomPadding(ViewCompat.getRootWindowInsets(list))
             ViewCompat.requestApplyInsets(list)
             baseCardTopPadding = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
             val parent = parentFragment as? ConfigurationFragment
@@ -2320,7 +2500,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             configurationListView.setItemViewCacheSize(20)
             val active = parent?.takeIf { cold || it.getCurrentGroupFragment()?.adapter === adapter }
             adapter?.filter(active?.searchQueryText.orEmpty(),
-                active?.searchScope?.current == SearchScopeController.Scope.GLOBAL)
+                active?.searchAcrossGroups == true)
 
             if (!select) {
                 val cards = checkNotNull(adapter)
@@ -2335,6 +2515,21 @@ class ConfigurationFragment @JvmOverloads constructor(
                 cardTouchHelper = ItemTouchHelper(drag).also { it.attachToRecyclerView(list) }
             }
 
+        }
+
+        private fun applyBottomPadding(insets: WindowInsetsCompat?) {
+            val clearance = if (activity is MainActivity && !select && !isDuplicateBrowse) {
+                resources.getDimensionPixelSize(R.dimen.vpn_bar_scroll_clearance)
+            } else 0
+            configurationListView.updatePadding(bottom = clearance +
+                (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0))
+        }
+
+        internal fun onDuplicateBrowseScopeChanged() {
+            if (view == null || !::configurationListView.isInitialized) return
+            cancelCardDrag()
+            applyBottomPadding(ViewCompat.getRootWindowInsets(configurationListView))
+            adapter?.resetBrowseScope()
         }
 
         private fun cancelCardDrag() {
@@ -2478,6 +2673,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                             revision = latencyRevision
                             rows = withContext(Dispatchers.IO) { ProfileManager.getProfiles(pageIds) }
                         } while (revision != latencyRevision)
+                        if (isDuplicateBrowse && rows.any { !includesGroup(it.groupId) }) {
+                            reloadProfiles()
+                            return@launch
+                        }
                         if (end > configurationIdList.size || configurationIdList.subList(start, end) != pageIds) return@launch
                         for (row in rows) if (row.id !in configurationList) configurationList[row.id] = row
                         // Rebind only visible holders that were actually waiting for the page.
@@ -2596,9 +2795,23 @@ class ConfigurationFragment @JvmOverloads constructor(
                 searchGeneration.invalidate()
                 appliedSearch = null
             }
+            fun resetBrowseScope() {
+                cancelSearch()
+                configurationIdList.clear()
+                configurationList.clear()
+                membershipReloadPending = false
+                notifyDataSetChanged()
+                reloadProfiles()
+            }
+
             fun filter(name: String, global: Boolean = false, membershipChanged: Boolean = false,
                        latencyRefresh: Boolean = false) {
                 val query = pageQuery(name, global)
+                val clusterIds = (parentFragment as? ConfigurationFragment)?.takeIf { it.isBrowsingDuplicates }
+                    ?.duplicateGroupIds
+                val allowedIds = clusterIds?.toHashSet()
+                // A previous Configuration child can still be attached while its page is being removed.
+                if (allowedIds != null && query.groupId !in allowedIds) return
                 val latencyAtStart = latencyRevision
                 if (beforeMove != null) {
                     deferredFilter = query
@@ -2625,6 +2838,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val order = SagerDatabase.groupDao.getOrder(query.groupId) ?: return@launch
                     val dao = SagerDatabase.proxyDao
                     val ids = when {
+                        query.isGlobal && clusterIds != null -> clusterIds.flatMap(dao::getIdsByGroup)
                         query.isGlobal -> dao.getAllIds()
                         order == GroupOrder.BY_DELAY -> dao.getIdsByGroupByDelay(query.groupId)
                         // Original order reads the stored group ranks, not the name/delay projection.
@@ -2659,6 +2873,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             val rows = dao.getEntities(page).associateBy { it.id }
                             for (id in page) {
                                 val row = rows[id] ?: continue
+                                if (allowedIds != null && row.groupId !in allowedIds) continue
                                 if (hideFailed && NodeNameSearch.isFailed(row.status) ||
                                     NodeNameSearch.hidden(row.displayName(), blocked)) continue
                                 if (matches != null) {
@@ -2701,6 +2916,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 hideFailed != DataStore.hideFailedNodeCards ||
                                 customFilterEnabled != DataStore.customNodeFilterEnabled
                             ) return@onMainDispatcher false
+                            // An imported/moved row can change ownership between the ID and entity reads.
+                            if (allowedIds != null && rows.any { it.groupId !in allowedIds }) {
+                                filter(name, global, membershipChanged)
+                                return@onMainDispatcher false
+                            }
                             if (latencyRefresh && !latencyListIsIdle()) {
                                 latencyOrderPending = true
                                 scheduleLatencyOrder()
@@ -2813,11 +3033,17 @@ class ConfigurationFragment @JvmOverloads constructor(
                 } ?: scheduleLatencyOrder()
             }
 
+            private fun includesGroup(groupId: Long): Boolean {
+                if (searchGeneration.currentQuery?.isGlobal != true) return groupId == proxyGroup.id
+                val host = parentFragment as? ConfigurationFragment
+                return host?.isBrowsingDuplicates != true || groupId in host.duplicateGroupIds
+            }
+
             override suspend fun onAdd(profile: ProxyEntity) {
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter || profile.id in configurationIdList) return@post
                     if (profile.id in (parentFragment as? ConfigurationFragment)?.pendingNodeDeletion?.hiddenIds.orEmpty()) return@post
-                    if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
+                    if (!includesGroup(profile.groupId)) return@post
                     if (hasCustomFilter || DataStore.hideFailedNodeCards || beforeMove != null || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
                         proxyGroup.order != GroupOrder.ORIGIN) {
                         reloadProfiles()
@@ -2833,7 +3059,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             override suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean) {
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
-                    if (searchGeneration.currentQuery?.isGlobal != true && profile.groupId != proxyGroup.id) return@post
+                    if (!includesGroup(profile.groupId)) return@post
                     if (hasCustomFilter || DataStore.hideFailedNodeCards || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true) {
                         reloadProfiles()
                         return@post
@@ -2890,7 +3116,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             override suspend fun onRemoved(groupId: Long, profileId: Long) {
                 configurationListView.post {
                     if (view == null || adapter !== this@ConfigurationAdapter) return@post
-                    if (searchGeneration.currentQuery?.isGlobal != true && groupId != proxyGroup.id) return@post
+                    if (!includesGroup(groupId)) return@post
                     if (beforeMove != null || !hasCurrentSearchResult() || coldStart) {
                         reloadProfiles()
                         return@post
@@ -2915,12 +3141,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             override suspend fun groupUpdated(groupId: Long) {
                 if (groupId == proxyGroup.id) {
                     proxyGroup = SagerDatabase.groupDao.getById(groupId) ?: return
-                } else if (searchGeneration.currentQuery?.isGlobal != true) return
+                } else if (!includesGroup(groupId)) return
                 reloadProfiles()
             }
 
             override suspend fun groupMembershipChanged(groupId: Long) {
-                if (groupId == proxyGroup.id || searchGeneration.currentQuery?.isGlobal == true) {
+                if (includesGroup(groupId)) {
                     reloadProfiles(membershipChanged = true)
                 }
             }
@@ -2934,7 +3160,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val active = host?.takeIf {
                         it.coldPageId == proxyGroup.id || it.getCurrentGroupFragment()?.adapter === this
                     }
-                    filter(active?.searchQueryText.orEmpty(), active?.searchScope?.current == SearchScopeController.Scope.GLOBAL,
+                    filter(active?.searchQueryText.orEmpty(), active?.searchAcrossGroups == true,
                         membershipChanged = membershipChanged)
                 }
             }
@@ -2942,6 +3168,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         fun deleteNodes(ids: List<Long>, global: Boolean = false, groupId: Long = proxyGroup.id) {
+            if (isDuplicateBrowse) return
             val host = parentFragment as? ConfigurationFragment ?: return
             host.viewLifecycleOwner.lifecycleScope.launch {
                 try {
@@ -3017,6 +3244,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                 } else {
                     view.setOnClickListener {
+                        if (isDuplicateBrowse) return@setOnClickListener
                         runOnDefaultDispatcher {
                             if (!SagerNet.isTv && DataStore.selectedProxy == proxyEntity.id) return@runOnDefaultDispatcher
                             var update: Boolean
@@ -3174,6 +3402,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     if (!android.text.TextUtils.equals(profileStatus.text, text)) profileStatus.text = text
                     if (rawError.isNotBlank() && !isDuplicateBrowse) {
                         profileStatus.setOnClickListener {
+                            if (isDuplicateBrowse) return@setOnClickListener
                             val ctx = context ?: return@setOnClickListener
                             val sanitizedErr = Protocols.sanitizeErrorMessage(rawError)
                                 .let { if (DataStore.hideNodeAddress) AddressRedactor.scrub(it) else it }
@@ -3226,7 +3455,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 shareButton.setColorFilter(view.context.getColour(R.color.card_icon_tint))
                 shareButton.isVisible = true
 
-                val selected = (selectedItem?.id ?: DataStore.selectedProxy) == proxyEntity.id
+                val selected = !isDuplicateBrowse && (selectedItem?.id ?: DataStore.selectedProxy) == proxyEntity.id
                 val started = selected && DataStore.serviceState.started && DataStore.currentProfile == proxyEntity.id
                 editButton.isEnabled = !started
                 removeButton.isEnabled = !started

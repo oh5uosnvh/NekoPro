@@ -9,7 +9,7 @@ data class DeleteUndoBatch(val id: Long, val scope: DeleteUndoScope, val groupId
 
 internal enum class DeleteKind(val scope: DeleteUndoScope) {
     NODES(DeleteUndoScope.NODES), CLEAR_GROUP(DeleteUndoScope.GROUPS),
-    GROUP(DeleteUndoScope.GROUPS), ROUTES(DeleteUndoScope.ROUTES),
+    GROUP(DeleteUndoScope.GROUPS), DUPLICATE_GROUPS(DeleteUndoScope.GROUPS), ROUTES(DeleteUndoScope.ROUTES),
 }
 
 /** Call mutators inside a Room transaction. Snapshot copy and removal commit together. */
@@ -73,6 +73,16 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
         }
     }
 
+    fun groupProxyReferences(excluding: Set<Long>): Set<Long> = query(
+        "SELECT id, frontProxy, landingProxy FROM proxy_groups WHERE frontProxy > 0 OR landingProxy > 0",
+    ).use { cursor ->
+        buildSet {
+            while (cursor.moveToNext()) if (cursor.getLong(0) !in excluding) {
+                for (column in 1..2) cursor.getLong(column).takeIf { it > 0 }?.let(::add)
+            }
+        }
+    }
+
     private fun archive(table: String, batchId: Long, where: String, args: List<Long>) {
         val fields = columns(table)
         db.execSQL(
@@ -97,6 +107,31 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
         archive("proxy_groups", batch.id, "id = ?", listOf(groupId))
     }
 
+    fun removeDuplicateGroups(groupIds: Set<Long>): DeleteUndoBatch? {
+        if (groupIds.isEmpty()) return null
+        val chunks = groupIds.sorted().chunked(CHUNK)
+        // An explicitly reused ID must not take ownership of a previous group's undo/files.
+        for (chunk in chunks) {
+            val bindings = placeholders(chunk.size)
+            val args = chunk.toTypedArray()
+            if (ids("SELECT id FROM proxy_groups WHERE id IN ($bindings)", *args).size != chunk.size ||
+                exists("SELECT 1 FROM undo_proxy_groups WHERE id IN ($bindings) LIMIT 1", *args) ||
+                exists("SELECT 1 FROM proxy_entities AS live JOIN undo_proxy_entities AS old ON old.id = live.id " +
+                    "WHERE live.groupId IN ($bindings) LIMIT 1", *args)) return null
+        }
+        return create(DeleteKind.DUPLICATE_GROUPS, 0, groupIds.size).also { batch ->
+            for (chunk in chunks) {
+                val bindings = placeholders(chunk.size)
+                archive("proxy_entities", batch.id, "groupId IN ($bindings)", chunk)
+                archive("proxy_groups", batch.id, "id IN ($bindings)", chunk)
+            }
+        }
+    }
+
+    fun archivedGroupIds(batchId: Long): List<Long> = ids(
+        "SELECT id FROM undo_proxy_groups WHERE batchId = ? ORDER BY id", batchId,
+    )
+
     fun removeRule(rule: RuleEntity): DeleteUndoBatch = create(DeleteKind.ROUTES, 0, 1).also { batch ->
         if (rule.builtinKey.isNotBlank()) {
             db.execSQL("INSERT OR REPLACE INTO deleted_builtin_routes (builtinKey, batchId) VALUES (?, ?)",
@@ -115,8 +150,9 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
     }
 
     fun expiredGroups(): List<Long> = ids(
-        "SELECT groupId FROM delete_undo_batches WHERE kind = ? AND expiresAt <= ?",
-        DeleteKind.GROUP.name, now,
+        "SELECT DISTINCT old.id FROM undo_proxy_groups AS old " +
+            "JOIN delete_undo_batches AS batch ON batch.id = old.batchId WHERE batch.expiresAt <= ?",
+        now,
     )
 
     fun prune() {
@@ -145,14 +181,31 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
 
     private fun exists(sql: String, vararg args: Any) = query(sql, *args).use { it.moveToFirst() }
 
-    private fun hasMissingChainTargets(batchId: Long): Boolean {
-        val targets = query("SELECT chainBean FROM undo_proxy_entities WHERE batchId = ? AND chainBean IS NOT NULL", batchId).use { cursor ->
-            buildSet {
-                while (cursor.moveToNext()) {
-                    addAll(KryoConverters.chainDeserialize(cursor.getBlob(0))?.proxies.orEmpty())
-                }
-            }
+    private fun chainTargets(sql: String, vararg args: Any): Set<Long> = query(sql, *args).use { cursor ->
+        buildSet {
+            while (cursor.moveToNext()) addAll(KryoConverters.chainDeserialize(cursor.getBlob(0))?.proxies.orEmpty())
         }
+    }
+
+    // Same-source subscriptions can match even with opaque/referencing profiles. Do not
+    // create an undo token that would already fail its dependency checks at deletion time.
+    fun groupDependenciesExist(groupIds: Set<Long>): Boolean {
+        val targets = mutableSetOf<Long>()
+        for (chunk in groupIds.chunked(CHUNK)) {
+            val bindings = placeholders(chunk.size)
+            val args = chunk.toTypedArray()
+            for (column in listOf("frontProxy", "landingProxy")) {
+                targets.addAll(ids("SELECT $column FROM proxy_groups WHERE id IN ($bindings) AND $column > 0", *args))
+            }
+            targets.addAll(chainTargets("SELECT chainBean FROM proxy_entities WHERE groupId IN ($bindings) AND chainBean IS NOT NULL", *args))
+        }
+        return targets.chunked(CHUNK).all { chunk ->
+            ids("SELECT id FROM proxy_entities WHERE id IN (${placeholders(chunk.size)})", *chunk.toTypedArray()).size == chunk.size
+        }
+    }
+
+    private fun hasMissingChainTargets(batchId: Long): Boolean {
+        val targets = chainTargets("SELECT chainBean FROM undo_proxy_entities WHERE batchId = ? AND chainBean IS NOT NULL", batchId)
         return targets.chunked(CHUNK).any { chunk ->
             // Count distinct target IDs that are still live or will be restored with the chain.
             val placeholders = placeholders(chunk.size)
@@ -167,6 +220,7 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
     }
 
     fun restore(batch: DeleteUndoBatch, kind: DeleteKind): Boolean {
+        if (kind == DeleteKind.DUPLICATE_GROUPS && archivedGroupIds(batch.id).size != batch.count) return false
         if (kind == DeleteKind.NODES || kind == DeleteKind.CLEAR_GROUP) {
             if (!exists("SELECT 1 FROM proxy_groups WHERE id = ?", batch.groupId)) return false
         }

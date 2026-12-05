@@ -2,8 +2,11 @@ package io.nekohasekai.sagernet.ui
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Parcelable
 import android.view.Menu
@@ -14,6 +17,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.preference.*
 import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
@@ -22,9 +32,11 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.bg.SubscriptionUpdater
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.group.GroupUpdater
+import io.nekohasekai.sagernet.group.BatchGroupImport
 import io.nekohasekai.sagernet.group.SubscriptionNames
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
@@ -32,6 +44,9 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.OutboundPreference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
 import moe.matsuri.nb4a.ui.SimpleMenuPreference
 
@@ -45,6 +60,52 @@ class GroupSettingsActivity(
     private lateinit var landingProxyPreference: OutboundPreference
     private var savedAdoptedDns: Boolean = false
     private var savedSubscriptionLink: String = ""
+    private val batchLinks by lazy { intent.getStringArrayListExtra(EXTRA_BATCH_LINKS).orEmpty() }
+    private val batchFiles by lazy { IntentCompat.getParcelableArrayListExtra(intent, EXTRA_BATCH_FILES, Uri::class.java).orEmpty() }
+    private val batchType get() = when {
+        batchLinks.isNotEmpty() -> GroupType.SUBSCRIPTION
+        batchFiles.isNotEmpty() -> GroupType.BASIC
+        else -> null
+    }
+    private val batchSave by lazy { ViewModelProvider(this)[BatchSave::class.java] }
+
+    class BatchSave : ViewModel() {
+        sealed interface Status {
+            data object Idle : Status
+            data object Saving : Status
+            data object Failed : Status
+            data class Saved(val groupId: Long) : Status
+        }
+
+        val status = MutableStateFlow<Status>(Status.Idle)
+
+        fun start(template: ProxyGroup, links: List<String>, files: List<Uri>) {
+            if (status.value != Status.Idle) return
+            status.value = Status.Saving
+            viewModelScope.launch {
+                try {
+                    val created = BatchGroupImport.create(template, links, files)
+                    val first = created.first()
+                    runOnDefaultDispatcher {
+                        runCatching { GroupManager.iterator { groupRestored(first) } }
+                        if (links.isNotEmpty()) {
+                            runCatching { SubscriptionUpdater.reconfigureUpdater() }
+                            for (group in created) {
+                                try { GroupUpdater.executeUpdate(group, byUser = true) }
+                                catch (cancelled: CancellationException) { throw cancelled }
+                                catch (_: Exception) { /* A failed refresh must not block the next subscription. */ }
+                            }
+                        }
+                    }
+                    status.value = Status.Saved(first.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    status.value = Status.Failed
+                }
+            }
+        }
+    }
 
     /** Populate the editor from Room, including manual DNS saved by older releases. */
     fun ProxyGroup.init() {
@@ -64,7 +125,12 @@ class GroupSettingsActivity(
         DataStore.subscriptionForceResolve = subscription.forceResolve!!
         DataStore.subscriptionDeduplication = subscription.deduplication!!
         DataStore.subscriptionUpdateWhenConnectedOnly = subscription.updateWhenConnectedOnly!!
-        DataStore.subscriptionUserAgent = subscription.customUserAgent!!
+        val customUserAgent = subscription.customUserAgent.orEmpty()
+        DataStore.subscriptionUserAgent = customUserAgent
+        // Old subscriptions had a custom UA but no preset mask. Keep it as an explicit override.
+        DataStore.subscriptionGroupUaMask = if (subscription.userAgentPresetMask == SubscriptionUserAgentDialog.INHERIT_GLOBAL &&
+            customUserAgent.isNotBlank()
+        ) 0 else subscription.userAgentPresetMask
         DataStore.subscriptionAutoUpdate = subscription.autoUpdate!!
         DataStore.subscriptionAutoUpdateDelay = subscription.autoUpdateDelay!!
         DataStore.subscriptionNodeDns = manualNodeDns().orEmpty()
@@ -78,7 +144,7 @@ class GroupSettingsActivity(
     /** Store the group preference independently of the subscription source. */
     fun ProxyGroup.serialize() {
         val wasSubscription = type == GroupType.SUBSCRIPTION
-        type = DataStore.groupType
+        type = batchType ?: DataStore.groupType
         if (order != GroupOrder.CUSTOM_MANUAL || DataStore.groupOrder != GroupOrder.CUSTOM) {
             order = DataStore.groupOrder
         }
@@ -107,7 +173,12 @@ class GroupSettingsActivity(
                 forceResolve = DataStore.subscriptionForceResolve
                 deduplication = DataStore.subscriptionDeduplication
                 updateWhenConnectedOnly = DataStore.subscriptionUpdateWhenConnectedOnly
-                customUserAgent = DataStore.subscriptionUserAgent
+                userAgentPresetMask = DataStore.subscriptionGroupUaMask
+                customUserAgent = if (userAgentPresetMask == SubscriptionUserAgentDialog.INHERIT_GLOBAL) {
+                    ""
+                } else {
+                    DataStore.subscriptionUserAgent
+                }
                 autoUpdate = DataStore.subscriptionAutoUpdate
                 autoUpdateDelay = DataStore.subscriptionAutoUpdateDelay
                 autoAdoptNodeDns = DataStore.subscriptionAutoAdoptNodeDns
@@ -134,6 +205,16 @@ class GroupSettingsActivity(
         rootKey: String?,
     ) {
         addPreferencesFromResource(R.xml.group_preferences)
+        if (batchType != null) {
+            findPreference<Preference>(Key.GROUP_NAME)?.apply {
+                setTitle(R.string.batch_group_name_prefix)
+                summaryProvider = null
+                setSummary(R.string.batch_group_name_hint)
+            }
+            findPreference<Preference>(Key.GROUP_TYPE)?.isVisible = false
+            findPreference<Preference>(Key.SUBSCRIPTION_LINK)?.isVisible = false
+            findPreference<Preference>("editSubscriptionConfig")?.isVisible = false
+        }
 
         val probe = findPreference<Preference>(Key.GROUP_CONNECTION_TEST_URL)!!
         fun updateProbeSummary() {
@@ -190,11 +271,25 @@ class GroupSettingsActivity(
         val groupType = findPreference<SimpleMenuPreference>(Key.GROUP_TYPE)!!
         val groupSubscription = findPreference<PreferenceCategory>(Key.GROUP_SUBSCRIPTION)!!
         val subscriptionUpdate = findPreference<PreferenceCategory>(Key.SUBSCRIPTION_UPDATE)!!
+        val subscriptionUserAgent = SubscriptionUserAgentDialog.bind(
+            host = this,
+            group = true,
+            globalMask = { DataStore.subscriptionUaMask },
+            mask = { DataStore.subscriptionGroupUaMask },
+            custom = { DataStore.subscriptionUserAgent },
+        ) { mask, custom ->
+            if (DataStore.subscriptionGroupUaMask != mask || DataStore.subscriptionUserAgent != custom) {
+                DataStore.subscriptionGroupUaMask = mask
+                DataStore.subscriptionUserAgent = custom
+                DataStore.dirty = true
+            }
+        }
 
         fun updateGroupType(groupType: Int = DataStore.groupType) {
             val isSubscription = groupType == GroupType.SUBSCRIPTION
             groupSubscription.isVisible = isSubscription
             subscriptionUpdate.isVisible = isSubscription
+            subscriptionUserAgent.isVisible = isSubscription
         }
         updateGroupType()
         groupType.setOnPreferenceChangeListener { _, newValue ->
@@ -343,6 +438,24 @@ class GroupSettingsActivity(
         const val EXTRA_GROUP_ID = "id"
         internal const val EXTRA_CREATED_GROUP_ID = "created_group_id"
         internal const val EXTRA_SUBSCRIPTION_LINK = "subscription_link"
+        private const val EXTRA_BATCH_LINKS = "batch_subscription_links"
+        private const val EXTRA_BATCH_FILES = "batch_local_sources"
+
+        internal fun batchIntent(context: Context, links: List<String> = emptyList(), files: List<Uri> = emptyList()): Intent {
+            require(links.isNotEmpty() xor files.isNotEmpty())
+            require(links.size <= 64 && files.size <= 64 && links.all { it.length <= 4096 } && links.sumOf(String::length) <= 65536)
+            require(files.all { it.scheme == "content" && it.toString().length <= 4096 } && files.sumOf { it.toString().length } <= 65536)
+            return Intent(context, GroupSettingsActivity::class.java).apply {
+                if (links.isNotEmpty()) putStringArrayListExtra(EXTRA_BATCH_LINKS, ArrayList(links))
+                if (files.isNotEmpty()) {
+                    putParcelableArrayListExtra(EXTRA_BATCH_FILES, ArrayList(files))
+                    clipData = ClipData.newRawUri("", files.first()).apply {
+                        files.drop(1).forEach { addItem(ClipData.Item(it)) }
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+        }
     }
 
     @SuppressLint("CommitTransaction")
@@ -350,9 +463,28 @@ class GroupSettingsActivity(
         super.onCreate(savedInstanceState)
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
-            setTitle(R.string.group_settings)
+            setTitle(if (batchType == null) R.string.group_settings else R.string.batch_group_settings_title)
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
+        }
+
+        if (batchType != null) lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                batchSave.status.collect { status ->
+                    invalidateOptionsMenu()
+                    when (status) {
+                        BatchSave.Status.Failed -> {
+                            Toast.makeText(this@GroupSettingsActivity, R.string.batch_group_save_failed, Toast.LENGTH_LONG).show()
+                            batchSave.status.value = BatchSave.Status.Idle
+                        }
+                        is BatchSave.Status.Saved -> {
+                            setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_CREATED_GROUP_ID, status.groupId))
+                            finish()
+                        }
+                        else -> Unit
+                    }
+                }
+            }
         }
 
         if (savedInstanceState == null) {
@@ -361,7 +493,8 @@ class GroupSettingsActivity(
             runOnDefaultDispatcher {
                 if (editingId == 0L) {
                     val link = intent.getStringExtra(EXTRA_SUBSCRIPTION_LINK)?.takeIf { it.isNotBlank() }
-                    if (link == null) ProxyGroup().init()
+                    if (batchType != null) ProxyGroup(type = checkNotNull(batchType)).init()
+                    else if (link == null) ProxyGroup().init()
                     else ProxyGroup(name = SubscriptionNames.fromUrl(link), type = GroupType.SUBSCRIPTION).apply {
                         subscription = SubscriptionBean().applyDefaultValues().apply { this.link = link }
                     }.init()
@@ -413,6 +546,10 @@ class GroupSettingsActivity(
 
     /** Save the user's explicit resolver without performing a subscription refresh. */
     suspend fun saveAndExit() {
+        if (batchType != null) {
+            onMainDispatcher { startBatchSave() }
+            return
+        }
         val editingId = DataStore.editingId
         if (editingId in GroupUpdater.updating) {
             onMainDispatcher { Toast.makeText(this@GroupSettingsActivity, R.string.group_settings_updating, Toast.LENGTH_SHORT).show() }
@@ -442,11 +579,24 @@ class GroupSettingsActivity(
         finish()
     }
 
+    private fun startBatchSave() {
+        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved || batchSave.status.value != BatchSave.Status.Idle) return
+        val template = ProxyGroup().apply {
+            serialize()
+            name = SubscriptionNames.explicitTitle(DataStore.groupName)
+        }
+        batchSave.start(template, batchLinks, batchFiles)
+    }
+
     private fun childFragment(): MyPreferenceFragmentCompat? =
         supportFragmentManager.findFragmentById(R.id.settings) as? MyPreferenceFragmentCompat
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.profile_config_menu, menu)
+        if (batchType != null) {
+            menu.findItem(R.id.action_delete)?.isVisible = false
+            menu.findItem(R.id.action_apply)?.isEnabled = batchSave.status.value == BatchSave.Status.Idle
+        }
         return true
     }
 
@@ -458,12 +608,14 @@ class GroupSettingsActivity(
     }
 
     override fun onBackPressed() {
+        if (batchType != null && batchSave.status.value == BatchSave.Status.Saving) return
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else super.onBackPressed()
     }
 
     override fun onSupportNavigateUp(): Boolean {
+        if (batchType != null && batchSave.status.value == BatchSave.Status.Saving) return true
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else if (!super.onSupportNavigateUp()) {

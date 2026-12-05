@@ -10,6 +10,7 @@ import android.text.InputType
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
@@ -71,12 +72,12 @@ class ColorPickerPreference @JvmOverloads constructor(
         super.onDetached()
     }
 
-    private fun showPalette(initialSelection: Int = getPersistedInt(0)) {
+    private fun showPalette(initialSelection: Int = getPersistedInt(0), resetDraft: List<Int>? = null) {
         var selected = initialSelection
         val panelColor = color(R.color.vpn_bar_panel)
         val panelInk = color(R.color.vpn_bar_text)
         val presets = context.resources.getIntArray(R.array.material_colors)
-        val selections = customColors() + (1..presets.size)
+        val selections = (resetDraft ?: customColors()) + (1..presets.size)
         fun presetIndex() = selected.takeIf { it in 1..presets.size } ?: Theme.PINK_SSR
         fun selectedColor() = ThemeColor.customColor(selected) ?: presets[presetIndex() - 1]
         val preview = preview(selectedColor(), ThemeColor.contrastingInk(selectedColor()))
@@ -104,8 +105,9 @@ class ColorPickerPreference @JvmOverloads constructor(
             setOnClickListener {
                 openDialog?.dismiss()
                 showSpectrum(selectedColor()) { custom ->
-                    if (custom != null) addCustomColor(custom)
-                    showPalette(custom ?: selected)
+                    if (custom != null && resetDraft == null) addCustomColor(custom)
+                    val nextDraft = resetDraft?.let { (it + listOfNotNull(custom)).distinct() }
+                    showPalette(custom ?: selected, nextDraft)
                 }
             }
         }
@@ -139,9 +141,21 @@ class ColorPickerPreference @JvmOverloads constructor(
             addView(grid, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         val dialog = showDialog(MaterialAlertDialogBuilder(context).setTitle(title).setView(body)
-            .setNeutralButton(android.R.string.cancel, null).setPositiveButton(R.string.save, null))
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { dialog.dismiss() }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { saveSelection(selected) }
+            .setNeutralButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.theme_color_reset, null).setPositiveButton(R.string.save, null))
+        val cancel = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+        val reset = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+        (cancel.parent as? ViewGroup)?.takeIf { reset.parent === it }?.let { bar ->
+            // Keep the spacer before Save rather than between Cancel and Reset.
+            bar.removeView(reset)
+            bar.addView(reset, bar.indexOfChild(cancel) + 1)
+        }
+        cancel.setOnClickListener { dialog.dismiss() }
+        reset.setOnClickListener {
+            dialog.dismiss()
+            showPalette(0, emptyList())
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { saveSelection(selected, resetDraft) }
     }
 
     private fun showSpectrum(initialColor: Int, backToPalette: (Int?) -> Unit) {
@@ -209,7 +223,11 @@ class ColorPickerPreference @JvmOverloads constructor(
     private fun addCustomColor(color: Int) {
         val colors = customColors()
         if (color in colors) return
-        val saved = ThemeColor.writePalette(colors + color)
+        saveCustomColors(colors + color)
+    }
+
+    private fun saveCustomColors(colors: List<Int>) {
+        val saved = if (colors.isEmpty()) null else ThemeColor.writePalette(colors)
         val store = preferenceDataStore
         if (store != null) store.putString(Key.APP_THEME_PALETTE, saved)
         else sharedPreferences?.edit()?.putString(Key.APP_THEME_PALETTE, saved)?.apply()
@@ -223,12 +241,14 @@ class ColorPickerPreference @JvmOverloads constructor(
         show()
     }
 
-    private fun saveSelection(selection: Int) {
+    private fun saveSelection(selection: Int, resetDraft: List<Int>?) {
         if (selection == getPersistedInt(0)) {
+            if (resetDraft != null) saveCustomColors(resetDraft)
             openDialog?.dismiss()
             return
         }
         if (!callChangeListener(selection) || !persistInt(selection)) return
+        if (resetDraft != null) saveCustomColors(resetDraft)
         openDialog?.dismiss()
         notifyChanged()
         onThemeSaved?.invoke()

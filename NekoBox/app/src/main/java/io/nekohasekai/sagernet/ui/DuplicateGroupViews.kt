@@ -1,337 +1,386 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.text.TextUtils
+import android.os.Build
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.animation.LinearInterpolator
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.AppCompatButton
+import androidx.appcompat.widget.AppCompatImageButton
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.card.MaterialCardView
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
-import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Member
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
-import io.nekohasekai.sagernet.widget.MenuAppearance
-import io.nekohasekai.sagernet.widget.ThemedChoiceStyle
-import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.ContentMotion
+import io.nekohasekai.sagernet.widget.canAnimateContent
 
 internal fun duplicateGroupInk(context: Context): Int =
     if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
         Configuration.UI_MODE_NIGHT_YES) Color.WHITE else Color.BLACK
 
-private fun Context.dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+private const val MATCH_PARENT = ViewGroup.LayoutParams.MATCH_PARENT
+private const val WRAP_CONTENT = ViewGroup.LayoutParams.WRAP_CONTENT
+
+private fun Context.dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+internal fun String.duplicateGroupDisplayName(): String =
+    if (DataStore.hideNodeAddress) AddressRedactor.scrub(this) else this
+
 private fun Context.label(size: Float) = TextView(this).apply {
     textSize = size
     setTextColor(ContextCompat.getColor(context, R.color.surge_text_primary))
     gravity = Gravity.CENTER_VERTICAL
 }
 
-/** The name may ellipsize independently of the bold middot and count. */
-private fun Context.memberPill(
-    member: Member, selected: Boolean, nameWidthDp: Int? = null, click: (View) -> Unit,
-): LinearLayout {
-    val name = if (DataStore.hideNodeAddress) AddressRedactor.scrub(member.name) else member.name
-    return LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(48)
-        setPaddingRelative(dp(12), 0, dp(12), 0)
-        background = ThemedChoiceStyle.itemCard(context, selected)
-        isSelected = selected
-        isFocusable = true
-        contentDescription = context.getString(R.string.duplicate_group_member_label, name, member.count)
-        addView(context.label(15f).apply {
-            text = name
-            setSingleLine()
-            ellipsize = TextUtils.TruncateAt.END
-            if (nameWidthDp != null) maxWidth = dp(nameWidthDp)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(if (nameWidthDp == null) 0 else ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT, if (nameWidthDp == null) 1f else 0f))
-        addView(context.label(15f).apply {
-            text = "·"
-            setTypeface(typeface, Typeface.BOLD)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        })
-        addView(context.label(15f).apply {
-            text = java.text.NumberFormat.getIntegerInstance().format(member.count)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        })
-        setOnClickListener(click)
-    }
-}
-
-private fun Context.copiesPill(count: Int, click: (View) -> Unit) = label(13f).apply {
-    id = R.id.duplicate_group_copies_button
-    text = resources.getQuantityString(R.plurals.duplicate_group_copies, count, count)
-    minHeight = dp(48)
-    maxWidth = dp(136)
-    maxLines = 2
-    ellipsize = TextUtils.TruncateAt.END
+internal fun duplicateGroupSeparator(context: Context) = context.label(24f).apply {
+    text = "⇅"
     gravity = Gravity.CENTER
-    setPaddingRelative(dp(8), 0, dp(8), 0)
-    background = ThemedChoiceStyle.itemCard(context, true)
-    isFocusable = true
-    setOnClickListener(click)
+    setTypeface(typeface, Typeface.BOLD)
+    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    minimumHeight = context.dp(32)
 }
 
-/** Focusable and window-bounded; uses the group picker's panel, row padding and selected outline. */
-internal class DuplicateGroupPopup {
-    private var popup: PopupWindow? = null
-    internal var list: RecyclerView? = null
-        private set
-
-    fun close() {
-        popup?.dismiss()
-        popup = null
-        list = null
-    }
-
-    fun show(anchor: View, match: Match, selectedId: Long?, select: (Long) -> Unit) {
-        close()
-        if (!anchor.isAttachedToWindow || !anchor.isShown || match.duplicates.isEmpty()) return
-        val context = anchor.context
-        val rows = RecyclerView(context).apply {
-            id = R.id.duplicate_group_popup_list
-            layoutManager = LinearLayoutManager(context)
-            setPadding(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
-            itemAnimator = null
-            adapter = DuplicateGroupRowAdapter(match.duplicates) { member ->
-                context.memberPill(member, member.id == selectedId) {
-                    close()
-                    select(member.id)
-                }
-            }
-        }
-        val window = PopupWindow(rows, minOf(context.dp(240), ThemedChoiceStyle.maximumPopupWidth(context)),
-            ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
-            isOutsideTouchable = true
-            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            elevation = context.dp(8).toFloat()
-        }
-        rows.background = MenuAppearance.popupBackground(context)
-        rows.clipToOutline = true
-        val gap = context.dp(4)
-        window.height = minOf(window.getMaxAvailableHeight(anchor, gap).coerceAtLeast(1),
-            context.dp(12) + context.dp(48) * match.duplicates.size.coerceAtMost(12))
-        window.setOnDismissListener {
-            if (popup === window) {
-                popup = null
-                list = null
-            }
-        }
-        popup = window
-        list = rows
-        try {
-            window.showAsDropDown(anchor, 0, gap, Gravity.END)
-        } catch (_: android.view.WindowManager.BadTokenException) {
-            // The modal/Activity can detach after a row click and before WindowManager adds it.
-            close()
-        }
-    }
-}
-
-private class DuplicateGroupRowAdapter<T>(
-    private val rows: List<T>,
-    private val content: (T) -> View,
-) : RecyclerView.Adapter<DuplicateGroupRowAdapter.Holder>() {
-    class Holder(val row: LinearLayout) : RecyclerView.ViewHolder(row)
-
-    override fun getItemCount() = rows.size
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Holder(LinearLayout(parent.context).apply {
-        orientation = LinearLayout.VERTICAL
-        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    })
-    override fun onBindViewHolder(holder: Holder, position: Int) {
-        holder.row.removeAllViews()
-        holder.row.addView(content(rows[position]), ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
-}
-
-internal class DuplicateGroupResults(
-    private val context: Context,
+/** Keeps the ordinary Group RecyclerView mounted; the review owns its own lists and toolbar. */
+internal class DuplicateGroupReviewViews(
+    private val normalList: RecyclerView,
+    private val normalToolbar: Toolbar,
     private val session: DuplicateGroupSession,
-    private val select: (Match, Long) -> Unit,
+    delete: (Match) -> Unit,
 ) {
-    private val popup = DuplicateGroupPopup()
-    private var rendered: DuplicateGroupSession.State? = null
-    internal var dialog: AlertDialog? = null
-        private set
-    internal val popupList get() = popup.list
-    internal var confirm: AlertDialog? = null
-        private set
-    private var resultsList: RecyclerView? = null
+    private val context = normalList.context
+    private val summaries = SummaryAdapter(session::openDetail, delete)
+    private val summaryList = makeList(R.id.duplicate_group_result_list).apply { adapter = summaries }
+    val detailList = makeList(R.id.duplicate_group_detail_list)
+    private val progress = ProgressBar(context)
+    private val message = context.label(16f).apply {
+        id = R.id.duplicate_group_status
+        gravity = Gravity.CENTER
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val retry = AppCompatButton(context).apply {
+        setText(R.string.duplicate_group_rescan)
+        setOnClickListener { session.rescan() }
+    }
+    private val status = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPaddingRelative(context.dp(24), 0, context.dp(24), normalList.paddingBottom)
+        addView(progress, context.dp(32), context.dp(32))
+        addView(message, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            topMargin = context.dp(12)
+        })
+        addView(retry, WRAP_CONTENT, WRAP_CONTENT)
+    }
+    private val panel = FrameLayout(context).apply {
+        visibility = View.GONE
+        addView(summaryList, MATCH_PARENT, MATCH_PARENT)
+        addView(detailList, MATCH_PARENT, MATCH_PARENT)
+        addView(status, MATCH_PARENT, MATCH_PARENT)
+        // Consume blank-area touches rather than letting them hit the ordinary list during a swap.
+        isClickable = true
+        (normalList.parent as ViewGroup).addView(this, MATCH_PARENT, MATCH_PARENT)
+    }
+    val toolbar: Toolbar = (normalToolbar.parent as ViewGroup).let { appBar ->
+        // Inflate under the same toolbar theme as the app bar; preserve the normal instance and menu.
+        val wrapper = android.view.LayoutInflater.from(context).inflate(R.layout.layout_appbar, appBar, false) as ViewGroup
+        val reviewBar = wrapper.findViewById<Toolbar>(R.id.toolbar)
+        wrapper.removeView(reviewBar)
+        reviewBar.id = R.id.duplicate_group_toolbar
+        reviewBar.visibility = View.GONE
+        appBar.addView(reviewBar)
+        reviewBar
+    }
+    private var content: View? = null
+    private var chrome: Boolean? = null
+    private var previousDetail: Match? = null
+    private var lastMatches: List<Match>? = null
+    private var motion: ValueAnimator? = null
+    private var settleMotion: (() -> Unit)? = null
+    private var summaryAnchor: DuplicateGroupSession.Anchor? = null
 
-    fun close(remember: Boolean = true) {
-        popup.close()
-        confirm?.dismiss()
-        confirm = null
-        if (remember) saveAnchor()
-        resultsList = null
-        rendered = null
-        dialog?.setOnDismissListener(null)
-        dialog?.dismiss()
-        dialog = null
+    fun render(state: DuplicateGroupSession.State, searchOpen: Boolean) {
+        // While Configuration owns the screen, keep detail mounted in the retained fragment.
+        val showReview = state.showResults || state.detail != null
+        val detail = state.detail
+        val result = state.result
+        val matches = (result as? DuplicateGroupSession.Result.Ready)?.matches.orEmpty()
+        val next = when {
+            !showReview -> null
+            detail != null -> detailList
+            matches.isNotEmpty() -> summaryList
+            else -> status
+        }
+        if (summaryList === content && next === detailList) saveSummaryAnchor()
+        if (lastMatches !== matches) {
+            lastMatches = matches
+            if (result == DuplicateGroupSession.Result.Scanning || !showReview) summaryAnchor = null
+            summaries.submitList(matches) { restoreSummaryAnchor() }
+        }
+        if (detail !== previousDetail && detail != null) detailList.scrollToPosition(0)
+        previousDetail = detail
+        summaries.setDeleting(state.deleting)
+        if (next === status) {
+            val scanning = result == DuplicateGroupSession.Result.Scanning
+            progress.isVisible = scanning
+            retry.isVisible = !scanning
+            message.setText(when (result) {
+                DuplicateGroupSession.Result.Scanning -> R.string.duplicate_group_scanning
+                DuplicateGroupSession.Result.Failed -> R.string.duplicate_group_scan_failed
+                else -> R.string.duplicate_group_empty
+            })
+        }
+        if (showReview) {
+            toolbar.setTitle(if (detail == null) R.string.duplicate_group_title else R.string.duplicate_group_detail_title)
+            toolbar.navigationIcon = if (detail == null) null else context.reviewIcon(R.drawable.baseline_arrow_back_24)
+            if (detail == null) toolbar.setNavigationOnClickListener(null)
+            else {
+                toolbar.setNavigationContentDescription(R.string.duplicate_group_back)
+                toolbar.setNavigationOnClickListener { session.closeDetail() }
+            }
+            toolbar.menu.findItem(R.id.action_duplicate_group_delete_all)?.apply {
+                isVisible = detail == null && matches.isNotEmpty()
+                isEnabled = !state.deleting
+            }
+            toolbar.menu.findItem(R.id.action_duplicate_group_exit)?.apply {
+                isVisible = detail == null
+                isEnabled = !state.deleting
+            }
+        }
+        if (!showReview) summaryAnchor = null
+        val modeChanged = showReview != chrome
+        val contentChanged = next !== content
+        if (!modeChanged && !contentChanged) return
+        val outgoing = if (chrome == true) listOfNotNull(content, toolbar.takeIf { !showReview })
+            else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
+        val entering = if (showReview) listOfNotNull(next, toolbar.takeIf { chrome != true })
+            else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
+        val animate = chrome != null && outgoing.any { it.canAnimateContent() }
+        chrome = showReview
+        content = next
+        swap(outgoing, entering, animate) {
+            normalList.visibility = if (showReview) View.INVISIBLE else View.VISIBLE
+            normalToolbar.isVisible = !showReview && !searchOpen
+            toolbar.isVisible = showReview
+            panel.isVisible = showReview
+            status.isVisible = next === status
+            detailList.isVisible = next === detailList
+            summaryList.isVisible = next === summaryList
+            if (next === summaryList) restoreSummaryAnchor()
+        }
     }
 
-    private fun saveAnchor() {
-        val list = resultsList ?: return
-        val layout = list.layoutManager as? LinearLayoutManager ?: return
-        val position = layout.findFirstVisibleItemPosition()
-        val first = layout.findViewByPosition(position) ?: return
-        session.anchor = DuplicateGroupSession.Anchor(position, layout.getDecoratedTop(first) - list.paddingTop)
-    }
-
-    fun render(state: DuplicateGroupSession.State) {
-        if (!state.showResults) {
-            close()
+    private fun swap(outgoing: List<View>, entering: List<View>, animate: Boolean, update: () -> Unit) {
+        finishMotion()
+        val from = outgoing.filter { it.isVisible && it !in entering }
+        val to = entering.filterNot { it in outgoing }
+        if (!animate || from.isEmpty()) {
+            update()
             return
         }
-        if (rendered == state && dialog?.isShowing == true) return
-        close(remember = state.result != DuplicateGroupSession.Result.Scanning)
-        rendered = state
-        val result = state.result
-        val builder = MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.duplicate_group_title)
-            .setNegativeButton(android.R.string.cancel, null)
-        if (result == DuplicateGroupSession.Result.Scanning) {
-            builder.setView(LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPaddingRelative(context.dp(24), context.dp(16), context.dp(24), context.dp(16))
-                addView(ProgressBar(context), context.dp(28), context.dp(28))
-                addView(context.label(15f).apply {
-                    setText(R.string.duplicate_group_scanning)
-                    setPaddingRelative(context.dp(12), 0, 0, 0)
-                })
-            })
-        } else {
-            if (result is DuplicateGroupSession.Result.Ready && result.matches.isNotEmpty()) {
-                val layout = LinearLayoutManager(context)
-                val matches = result.matches
-                resultsList = RecyclerView(context).apply {
-                    id = R.id.duplicate_group_result_list
-                    layoutManager = layout
-                    itemAnimator = null
-                    setPadding(context.dp(16), context.dp(4), context.dp(16), context.dp(4))
-                    adapter = DuplicateGroupRowAdapter(matches) { match -> resultRow(match) }
-                    session.anchor?.takeIf { it.position in matches.indices }?.let {
-                        layout.scrollToPositionWithOffset(it.position, it.offset)
-                    }
+        // Suppress the outgoing accessibility tree while its final pixels are still fading.
+        val accessibility = from.map { it.importantForAccessibility }
+        from.forEach { it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+        var applied = false
+        fun reveal() {
+            if (applied) return
+            applied = true
+            update()
+            from.forEachIndexed { i, view ->
+                view.importantForAccessibility = accessibility[i]
+                ContentMotion.apply(view, 1f)
+            }
+        }
+        settleMotion = {
+            reveal()
+            to.forEach { ContentMotion.apply(it, 1f) }
+        }
+        val exit = ContentMotion.EXIT_MS
+        val enter = ContentMotion.ENTER_MS
+        val animator = ValueAnimator.ofFloat(0f, (exit + enter).toFloat()).apply {
+            duration = exit + enter
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val elapsed = it.animatedValue as Float
+                if (elapsed < exit) {
+                    val remaining = 1f - ContentMotion.easing.getInterpolation(elapsed / exit)
+                    from.forEach { view -> ContentMotion.apply(view, remaining) }
+                } else {
+                    reveal()
+                    val fraction = ((elapsed - exit) / enter).coerceIn(0f, 1f)
+                    to.forEach { view -> ContentMotion.apply(view, ContentMotion.easing.getInterpolation(fraction)) }
                 }
-                val height = minOf(context.dp(56) * matches.size.coerceAtMost(10) + context.dp(8),
-                    (context.resources.displayMetrics.heightPixels * .52f).toInt())
-                builder.setView(LinearLayout(context).apply {
-                    addView(resultsList, ViewGroup.LayoutParams.MATCH_PARENT, height)
-                })
-            } else {
-                builder.setMessage(if (result == DuplicateGroupSession.Result.Failed) R.string.duplicate_group_scan_failed
-                    else R.string.duplicate_group_empty)
             }
-            builder.setNeutralButton(R.string.duplicate_group_rescan, null)
-            if (state.hidden.isNotEmpty()) builder.setPositiveButton(R.string.duplicate_group_restore, null)
-            else if (result is DuplicateGroupSession.Result.Ready && result.matches.isNotEmpty()) {
-                builder.setPositiveButton(R.string.duplicate_group_hide, null)
-            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (motion === animation) finishMotion()
+                }
+            })
         }
-        dialog = builder.create().withDialogBackdrop().apply {
-            setOnDismissListener {
-                close()
-                session.dismissResults()
-            }
-            show()
-            getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { session.rescan() }
-            getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-                if (state.hidden.isNotEmpty()) session.clearFilter()
-                else if (result is DuplicateGroupSession.Result.Ready) confirmHide(result)
-            }
+        motion = animator
+        animator.start()
+    }
+
+    private fun finishMotion() {
+        val previous = motion
+        motion = null
+        previous?.cancel()
+        settleMotion?.invoke()
+        settleMotion = null
+    }
+
+    fun close() {
+        if (content === summaryList) saveSummaryAnchor()
+        finishMotion()
+        summaryList.adapter = null
+        detailList.adapter = null
+        (panel.parent as? ViewGroup)?.removeView(panel)
+        (toolbar.parent as? ViewGroup)?.removeView(toolbar)
+    }
+
+    private fun makeList(id: Int) = RecyclerView(context).apply {
+        this.id = id
+        layoutManager = LinearLayoutManager(context)
+        val padding = context.dp(8)
+        setPaddingRelative(padding, padding, padding,
+            context.resources.getDimensionPixelSize(R.dimen.route_group_list_bottom_padding))
+        clipToPadding = false
+        itemAnimator?.changeDuration = 0L
+        // The normal list handles its own insets. Review lists are siblings, not overlays on its adapter.
+        ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+            val bottom = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom
+            val base = context.resources.getDimensionPixelSize(R.dimen.route_group_list_bottom_padding)
+            view.setPaddingRelative(padding, padding, padding, base + bottom)
+            insets
         }
     }
 
-    private fun resultRow(match: Match) = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = context.dp(56)
-        val primary = context.memberPill(match.primary, true) { select(match, match.primary.id) }.apply {
-            id = R.id.duplicate_group_primary
-        }
-        addView(primary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = context.dp(6)
-        })
-        addView(context.copiesPill(match.duplicates.size) { anchor ->
-            popup.show(anchor, match, null) { select(match, it) }
-        })
+    private fun saveSummaryAnchor() {
+        val layout = summaryList.layoutManager as LinearLayoutManager
+        val position = layout.findFirstVisibleItemPosition()
+        val row = layout.findViewByPosition(position) ?: return
+        summaryAnchor = DuplicateGroupSession.Anchor(position, layout.getDecoratedTop(row) - summaryList.paddingTop)
+        session.anchor = summaryAnchor
     }
 
-    private fun confirmHide(result: DuplicateGroupSession.Result.Ready) {
-        popup.close()
-        confirm = MaterialAlertDialogBuilder(context)
-            .setTitle(R.string.duplicate_group_hide)
-            .setMessage(R.string.duplicate_group_confirm_hide)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ -> session.hideDuplicates(result) }
-            .showWithDialogBackdrop()
+    private fun restoreSummaryAnchor() {
+        val layout = summaryList.layoutManager as LinearLayoutManager
+        val anchor = summaryAnchor ?: session.anchor ?: return
+        if (content !== summaryList || anchor.position !in 0 until summaries.itemCount) return
+        layout.scrollToPositionWithOffset(anchor.position, anchor.offset)
+        summaryAnchor = null
+        session.anchor = null
     }
 }
 
-internal class DuplicateGroupToolbar(private val toolbar: Toolbar) {
-    private val popup = DuplicateGroupPopup()
-    private var row: LinearLayout? = null
-    internal val popupList get() = popup.list
+private class SummaryHolder(val card: MaterialCardView, edit: (Match) -> Unit, delete: (Match) -> Unit) :
+    RecyclerView.ViewHolder(card) {
+    private val context = card.context
+    private val primary = context.label(17f).apply {
+        id = R.id.duplicate_group_primary
+        setTypeface(typeface, Typeface.BOLD)
+        // No pill truncation: the full name wraps before the fixed-size actions.
+    }
+    private val duplicates = context.label(14f).apply { id = R.id.duplicate_group_names }
+    private var match: Match? = null
+    private val pencil = action(R.id.duplicate_group_edit, R.drawable.ic_image_edit, R.string.duplicate_group_detail_title, edit)
+    private val trash = action(R.id.duplicate_group_delete, R.drawable.ic_action_delete, R.string.duplicate_group_delete, delete)
 
-    fun closePopup() = popup.close()
-
-    fun close() {
-        closePopup()
-        row?.let(toolbar::removeView)
-        row = null
+    init {
+        card.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = context.dp(12)
+            setPaddingRelative(padding, 0, context.dp(4), padding)
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(primary, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(pencil, context.dp(48), context.dp(48))
+                addView(trash, context.dp(48), context.dp(48))
+            }, MATCH_PARENT, WRAP_CONTENT)
+            addView(duplicateGroupSeparator(context), MATCH_PARENT, WRAP_CONTENT)
+            addView(duplicates, MATCH_PARENT, WRAP_CONTENT)
+        }, MATCH_PARENT, WRAP_CONTENT)
     }
 
-    fun render(browse: DuplicateGroupSession.Browse, back: () -> Unit, select: (Match, Long) -> Unit) {
-        close()
-        val context = toolbar.context
-        toolbar.visibility = View.VISIBLE
-        toolbar.title = null
-        toolbar.subtitle = null
-        toolbar.navigationIcon = ContextCompat.getDrawable(context, R.drawable.baseline_arrow_back_24)?.mutate()?.also {
-            DrawableCompat.setTint(it, duplicateGroupInk(context))
+    private fun action(id: Int, icon: Int, description: Int, click: (Match) -> Unit) =
+        AppCompatImageButton(context).apply {
+            this.id = id
+            setImageDrawable(context.reviewIcon(icon))
+            val ripple = TypedValue()
+            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
+            if (ripple.resourceId != 0) setBackgroundResource(ripple.resourceId)
+            contentDescription = context.getString(description)
+            if (Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
+            setOnClickListener { match?.let(click) }
         }
-        toolbar.setNavigationContentDescription(R.string.duplicate_group_back)
-        toolbar.setNavigationOnClickListener { back() }
-        val match = browse.match
-        row = LinearLayout(context).apply {
-            id = R.id.duplicate_group_browse_bar
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPaddingRelative(0, 0, context.dp(6), 0)
-            val nameWidth = (context.resources.configuration.screenWidthDp - 222).coerceIn(20, 144)
-            val primary = context.memberPill(match.primary, true, nameWidthDp = nameWidth) {
-                select(match, match.primary.id)
-            }.apply {
-                id = R.id.duplicate_group_primary
-                isSelected = browse.groupId == match.primary.id
+
+    fun bind(match: Match, deleting: Boolean) {
+        this.match = match
+        primary.text = match.primary.name.duplicateGroupDisplayName()
+        val copies = match.duplicates.size
+        val count = context.resources.getQuantityString(R.plurals.duplicate_group_copies, copies, copies)
+        val names = match.duplicates.joinToString(" | ") { it.name.duplicateGroupDisplayName() }
+        duplicates.text = context.getString(R.string.duplicate_group_summary, count, names)
+        pencil.isEnabled = !deleting
+        trash.isEnabled = !deleting
+    }
+}
+
+private class SummaryAdapter(private val edit: (Match) -> Unit, private val delete: (Match) -> Unit) :
+    ListAdapter<Match, SummaryHolder>(object : DiffUtil.ItemCallback<Match>() {
+        override fun areItemsTheSame(oldItem: Match, newItem: Match) = oldItem.primary.id == newItem.primary.id
+        // Actions must always hold the exact snapshot that the session currently validates.
+        override fun areContentsTheSame(oldItem: Match, newItem: Match) = oldItem === newItem
+    }) {
+    private var deleting = false
+
+    init { setHasStableIds(true) }
+
+    override fun getItemId(position: Int) = getItem(position).primary.id
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SummaryHolder {
+        val context = parent.context
+        val card = MaterialCardView(context).apply {
+            layoutParams = RecyclerView.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(context.dp(4), context.dp(4), context.dp(4), context.dp(4))
             }
-            addView(primary, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = context.dp(6) })
-            addView(context.copiesPill(match.duplicates.size) { anchor ->
-                popup.show(anchor, match, browse.groupId) { select(match, it) }
-            })
-        }.also {
-            toolbar.addView(it, Toolbar.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL))
+            radius = resources.getDimension(R.dimen.ui_unified_card_radius)
+            cardElevation = context.dp(1).toFloat()
+            strokeWidth = 0
+            setCardBackgroundColor(ContextCompat.getColor(context, R.color.pre26_card_surface))
         }
+        return SummaryHolder(card, edit, delete)
     }
+
+    override fun onBindViewHolder(holder: SummaryHolder, position: Int) = holder.bind(getItem(position), deleting)
+
+    fun setDeleting(value: Boolean) {
+        if (deleting == value) return
+        deleting = value
+        notifyItemRangeChanged(0, itemCount)
+    }
+}
+
+private fun Context.reviewIcon(id: Int) = ContextCompat.getDrawable(this, id)?.mutate()?.also {
+    DrawableCompat.setTint(it, duplicateGroupInk(this))
 }

@@ -12,7 +12,6 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import kotlin.coroutines.resumeWithException
-import kotlin.system.measureTimeMillis
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -24,7 +23,8 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class SubscriptionRefreshHttpTest {
-    private val uas = ClashDnsCandidates.CLIENT_USER_AGENTS
+    private val uas = SubscriptionUserAgentPolicy.presets.map { it.userAgent }
+    private val waves = SubscriptionUserAgentPolicy.waves(null, null, null, null, "app-default")
     private val resolver = "https://resolver.example/dns-query"
     private fun nodes(host: String) = "proxies: [{name: $host, type: socks5, server: $host, port: 1080}]\n"
     private fun policy(host: String) = "dns: {enable: true, nameserver-policy: {$host: '$resolver'}}\n"
@@ -62,21 +62,26 @@ class SubscriptionRefreshHttpTest {
 
     // Project synthetic SOCKS fixtures to addresses; Android bean codecs are not under test here.
     private fun parse(body: String): SubscriptionRefreshSelector.Parsed<String> {
+        if (body.startsWith("socks://")) return SubscriptionRefreshSelector.Parsed(listOf(body.substringAfter("://")))
         val root = GroupHosts.loadDocument(body)
         val nodes = (root["proxies"] as? List<*>).orEmpty().map { (it as Map<*, *>)["server"] as String }
         return SubscriptionRefreshSelector.Parsed(nodes, root)
     }
 
     private suspend fun select(
-        server: MockWebServer, strict: Boolean = false, onParse: (String) -> Unit = {}, afterRead: (String) -> Unit = {},
+        server: MockWebServer, strict: Boolean = false, onParse: (String) -> Unit = {},
+        afterRead: (String) -> Unit = {}, plan: List<List<String>> = waves,
     ) = SubscriptionRefreshSelector.select(
-        uas, true, strict, fetch = { ua, _ -> fetch(server, ua).also { afterRead(ua) } },
+        plan, true, strict, fetch = { ua, _ -> fetch(server, ua).also { afterRead(ua) } },
         parse = { body -> onParse(body); parse(body) }, addresses = { listOf(it) }, onFailure = {},
     )
 
-    private fun requests(server: MockWebServer, expected: List<String>) {
-        assertEquals(expected.size, server.requestCount)
-        assertEquals(expected, expected.map { server.takeRequest(1, TimeUnit.SECONDS)?.getHeader("User-Agent") })
+    private fun requests(server: MockWebServer, vararg expectedWaves: List<String>) {
+        assertEquals(expectedWaves.sumOf(List<String>::size), server.requestCount)
+        for (wave in expectedWaves) {
+            // HTTP arrival order inside a wave is not guaranteed.
+            assertEquals(wave.toSet(), wave.map { server.takeRequest(1, TimeUnit.SECONDS)?.getHeader("User-Agent") }.toSet())
+        }
     }
 
     private fun winner(s: SubscriptionRefreshSelector.Snapshot<String>?, ua: String, body: String, host: String, dns: List<String>) {
@@ -90,7 +95,7 @@ class SubscriptionRefreshHttpTest {
         assertEquals("file-$ua", s.response.disposition)
     }
 
-    @Test fun acceptedRichYamlStopsAfterOneRequestAndOneNodeParse() = runBlocking {
+    @Test fun acceptedRichYamlStopsAfterFirstWaveAndOneNodeParse() = runBlocking {
         val body = buildString {
             appendLine("proxies:")
             repeat(64) { appendLine("  - {name: node$it, type: socks5, server: node$it.example, port: 1080}") }
@@ -98,65 +103,48 @@ class SubscriptionRefreshHttpTest {
             appendLine("rules: ['MATCH,PROXY']")
             appendLine("dns: {enable: true, nameserver: [https://dns.google/dns-query]}")
         }
-        val bodies = uas.associateWith { body }
-        val delays = uas.associateWith { 250L }
-        var parses = 0
-        val after = server(bodies, delays).use { http ->
-            measureTimeMillis {
-                val snapshot = select(http, onParse = { parses++ })!!
-                assertEquals(64, snapshot.nodes.size)
-                assertEquals(uas[0], snapshot.userAgent)
-                assertEquals(body, snapshot.response.body)
-                assertTrue(snapshot.adoptedDns.isEmpty())
-                assertNotNull(snapshot.sidebands.dns)
-                requests(http, listOf(uas[0]))
-            }
+        server(uas.associateWith { body }, mapOf(uas[0] to 250L, uas[2] to 900L)).use { http ->
+            var parses = 0
+            val snapshot = select(http, onParse = { parses++ })!!
+            assertEquals(64, snapshot.nodes.size)
+            assertEquals(uas[0], snapshot.userAgent)
+            assertEquals(body, snapshot.response.body)
+            assertTrue(snapshot.adoptedDns.isEmpty())
+            assertNotNull(snapshot.sidebands.dns)
+            assertEquals(1, parses)
+            requests(http, waves[0])
         }
-        assertEquals(1, parses)
-        val before = server(bodies, delays).use { http ->
-            measureTimeMillis {
-                for (ua in uas) { // Old selector: public DNS with no relevant Hosts never early-exited.
-                    val candidate = fetch(http, ua)
-                    val parsed = parse(candidate.body)
-                    assertFalse(ClashDnsCandidates.snapshotPolicy(candidate.body, parsed.nodes).preferred)
-                }
-                requests(http, uas)
-            }
-        }
-        println("rich YAML synthetic baseline=${before}ms new=${after}ms requests=${uas.size}->1 parses=${uas.size}->1")
-        assertTrue("baseline=$before new=$after", before - after >= 350)
     }
 
-    @Test fun fallbackDownloadsOverlapWithoutPreferringReplyOrder() = runBlocking {
+    @Test fun firstWaveDownloadsOverlapWithoutPreferringReplyOrder() = runBlocking {
         val laterFast = nodes("fast.example") + policy("fast.example")
         val earlierSlow = nodes("slow.example") + policy("slow.example")
-        server(mapOf(uas[0] to nodes("first.example"), uas[1] to earlierSlow, uas[2] to laterFast),
-            mapOf(uas[1] to 500L)).use { http ->
-            val finished = mutableListOf<String>()
-            winner(select(http, afterRead = { finished.add(it) }), uas[1], earlierSlow, "slow.example", listOf(resolver))
-            assertEquals(listOf(uas[0], uas[2], uas[1]), finished)
-            requests(http, uas.take(3))
+        server(mapOf(uas[0] to earlierSlow, uas[2] to laterFast), mapOf(uas[0] to 500L)).use { http ->
+            val finished = java.util.Collections.synchronizedList(mutableListOf<String>())
+            winner(select(http, afterRead = { finished.add(it) }), uas[0], earlierSlow, "slow.example", listOf(resolver))
+            assertEquals(listOf(uas[2], uas[0]), finished)
+            requests(http, waves[0])
         }
     }
 
     @Test fun identicalPayloadsAreParsedOnceAndFirstHeadersStayWithTheWinner() = runBlocking {
-        val body = nodes("same.example")
-        server(uas.associateWith { body }).use { http ->
+        val body = "socks://same.example"
+        server(uas.associateWith { body }, mapOf(uas[0] to 400L)).use { http ->
             var parses = 0
             winner(select(http, onParse = { parses++ }), uas[0], body, "same.example", emptyList())
             assertEquals(1, parses)
-            requests(http, uas)
+            requests(http, waves[0], waves[1])
         }
     }
 
     @Test fun scopedDnsAndHostsBeatUnrelatedSidebandsWithoutSplicing() = runBlocking {
         val hosts = nodes("first.example") + "hosts: {first.example: 192.0.2.1}\n"
         val scoped = nodes("second.example") + policy("second.example") + "hosts: {second.example: 192.0.2.2}\n"
-        server(mapOf(uas[0] to hosts, uas[1] to scoped)).use { http ->
+        server(mapOf(uas[0] to hosts, uas[2] to scoped)).use { http ->
             val snapshot = select(http)
-            winner(snapshot, uas[1], scoped, "second.example", listOf(resolver))
+            winner(snapshot, uas[2], scoped, "second.example", listOf(resolver))
             assertEquals(setOf("second.example"), snapshot!!.sidebands.hostsProjection().keys)
-            requests(http, uas.take(2))
+            requests(http, waves[0])
         }
     }
 
@@ -167,31 +155,41 @@ class SubscriptionRefreshHttpTest {
         assertFalse(GroupUpdater.needsDisconnectedWarning("content://example.test/sub", false))
     }
 
-    @Test fun laterFullResponseWinsWithoutSplicing() = runBlocking {
+    @Test fun laterWaveYamlWinsOverLinksWithoutSplicing() = runBlocking {
         val good = nodes("winner.example") + policy("winner.example")
-        // The middle response's DNS could only match a node from the FIRST response.
+        // The other response's DNS could only match a node from the FIRST wave.
         val unrelated = nodes("other.example") + "dns: {enable: true, nameserver-policy: " +
             "{first.example: '$resolver', extra.example: 'https://alternate.example/dns-query'}}\n"
-        server(mapOf(uas[0] to nodes("first.example"), uas[1] to unrelated, uas[2] to good)).use { http ->
-            winner(select(http), uas[2], good, "winner.example", listOf(resolver))
-            requests(http, uas.take(3))
+        server(mapOf(uas[0] to "socks://first.example", uas[2] to "socks://third.example",
+            uas[1] to unrelated, uas[3] to good)).use { http ->
+            winner(select(http), uas[3], good, "winner.example", listOf(resolver))
+            requests(http, waves[0], waves[1])
         }
     }
 
-    @Test fun allNodesOnlyPreservesFirstWholeResponse() = runBlocking {
-        val bodies = uas.mapIndexed { i, ua -> ua to nodes("node$i.example") }.toMap()
+    @Test fun aNodesOnlyYamlFromWaveTwoStillBeatsWaveOneLinks() = runBlocking {
+        val yaml = nodes("yaml.example")
+        server(mapOf(uas[0] to "socks://first.example", uas[2] to "socks://third.example",
+            uas[1] to "socks://second.example", uas[3] to yaml)).use { http ->
+            winner(select(http), uas[3], yaml, "yaml.example", emptyList())
+            requests(http, waves[0], waves[1])
+        }
+    }
+
+    @Test fun allLinksPreserveFirstWaveSnapshot() = runBlocking {
+        val bodies = uas.mapIndexed { i, ua -> ua to "socks://node$i.example" }.toMap()
         server(bodies).use { http ->
             winner(select(http), uas.first(), bodies.getValue(uas.first()), "node0.example", emptyList())
-            requests(http, uas)
+            requests(http, waves[0], waves[1])
         }
     }
 
     @Test fun publicDnsStaysInTheFallbackDocumentWithoutBecomingANodeResolver() = runBlocking {
         val rich = nodes("yaml.example") + "dns: {nameserver: [https://dns.google/dns-query]}\n"
-        val bodies = uas.associateWith { nodes("generic.example") } + (uas[1] to rich)
+        val bodies = uas.associateWith { nodes("generic.example") } + (uas[2] to rich)
         server(bodies).use { http ->
-            winner(select(http), uas[1], rich, "yaml.example", emptyList())
-            requests(http, uas)
+            winner(select(http), uas[2], rich, "yaml.example", emptyList())
+            requests(http, waves[0])
         }
     }
 
@@ -199,22 +197,31 @@ class SubscriptionRefreshHttpTest {
         server(uas.associateWith { nodes("fallback.example") }).use { http ->
             try { select(http, strict = true); fail("strict refresh accepted nodes only") }
             catch (_: SubscriptionRefreshSelector.MissingRequiredDns) { }
-            requests(http, uas)
+            requests(http, waves[0], waves[1])
         }
     }
 
-    @Test fun httpFailureAfterFallbackTriesNextClient() = runBlocking {
+    @Test fun disabledSlotsAreNotRequestedOrMovedToAnotherWave() = runBlocking {
+        val masked = SubscriptionUserAgentPolicy.waves(null, null, 0b0110, null, "app-default")
         val full = nodes("ok.example") + policy("ok.example")
-        server(mapOf(uas[0] to nodes("first.example"), uas[2] to full)).use { http ->
-            winner(select(http), uas[2], full, "ok.example", listOf(resolver))
-            requests(http, uas.take(3))
+        server(mapOf(uas[1] to full)).use { http ->
+            winner(select(http, plan = masked), uas[1], full, "ok.example", listOf(resolver))
+            requests(http, listOf(uas[2]), listOf(uas[1]))
+        }
+    }
+
+    @Test fun customOnlyPostsNoPresetEvenAfterDownloadFailure() = runBlocking {
+        val custom = SubscriptionUserAgentPolicy.waves(0, "custom-fixture", null, null, "app-default")
+        server(emptyMap()).use { http ->
+            assertNull(select(http, plan = custom))
+            requests(http, listOf("custom-fixture"))
         }
     }
 
     @Test fun downloadErrorsMalformedBodiesAndEmptyProfilesAreDistinguished() = runBlocking {
         val stages = mutableListOf<SubscriptionRefreshSelector.Stage>()
         val result = SubscriptionRefreshSelector.select<String>(
-            listOf("network", "malformed", "empty"), autoAdoptDns = false, requireAdoptedDns = false,
+            listOf(listOf("network", "malformed"), listOf("empty")), autoAdoptDns = false, requireAdoptedDns = false,
             fetch = { ua, _ ->
                 if (ua == "network") throw java.io.IOException("Network fixture error")
                 SubscriptionRefreshSelector.Response(ua, "", "", "")
@@ -227,15 +234,16 @@ class SubscriptionRefreshHttpTest {
     }
 
     @Test fun cancelledAfterSecondHttpReadNeverReturnsWinnerOrFallback() = runBlocking {
-        server(mapOf(uas[0] to nodes("first.example"), uas[1] to (nodes("full.example") + policy("full.example")))).use { http ->
+        server(mapOf(uas[0] to "socks://first.example", uas[1] to (nodes("full.example") + policy("full.example")),
+            uas[3] to "socks://fourth.example"), mapOf(uas[1] to 250L, uas[3] to 600L)).use { http ->
             try {
                 coroutineScope {
-                    select(http) { if (it == uas[1]) cancel("stop refresh") }
+                    select(http, afterRead = { if (it == uas[1]) cancel("stop refresh") })
                     fail("selector returned a snapshot after cancellation")
                 }
                 fail("cancellation did not propagate")
             } catch (_: CancellationException) { }
-            requests(http, uas.take(2))
+            requests(http, waves[0], waves[1])
         }
     }
 }

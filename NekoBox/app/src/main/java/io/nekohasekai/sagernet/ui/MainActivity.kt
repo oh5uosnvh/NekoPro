@@ -45,12 +45,14 @@ import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
 import io.nekohasekai.sagernet.databinding.LayoutMainBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.PluginEntry
+import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.SubscriptionNames
@@ -149,6 +151,7 @@ class MainActivity : ThemedActivity(),
         }
 
         binding.vpnControlBar.onToggle {
+            if (!binding.vpnControlBar.isShown || duplicateGroupSession.state.value.browse != null) return@onToggle
             val state = DataStore.serviceState
             if (state.canStop) {
                 SagerNet.stopService()
@@ -164,7 +167,9 @@ class MainActivity : ThemedActivity(),
                 }
             }
         }
-        binding.vpnControlBar.onTest { testControlLatency(isManual = true) }
+        binding.vpnControlBar.onTest {
+            if (binding.vpnControlBar.isShown && duplicateGroupSession.state.value.browse == null) testControlLatency(isManual = true)
+        }
 
         setContentView(binding.root)
         changeState(BaseService.State.Idle)
@@ -212,7 +217,9 @@ class MainActivity : ThemedActivity(),
 
     /** Both the custom three-line button and legacy Toolbar.openDrawer calls arrive here. */
     fun showNavigationPopup(anchor: View? = null) {
-        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved) return
+        if (isFinishing || isDestroyed || supportFragmentManager.isStateSaved ||
+            duplicateGroupSession.state.value.browse != null ||
+            (activeToolbarFragment() as? ConfigurationFragment)?.isBrowsingDuplicates == true) return
         if (navigationPopup?.isShowing == true) {
             navigationPopup?.dismiss()
             return
@@ -255,7 +262,7 @@ class MainActivity : ThemedActivity(),
         pageNavigationResumed = true
         activeToolbarFragment()?.let(::updateBottomBarVisibility)
         if (activeToolbarFragment() is GroupFragment && !pageSlideTransition.isRunning) {
-            duplicateGroupSession.resumeResults()
+            completeDuplicateResultReturn()
         }
         openPendingConfigurationGroup()
     }
@@ -377,6 +384,7 @@ class MainActivity : ThemedActivity(),
             val page = GroupFragment()
             if (!page.prepareGroupJump(groupId) || isFinishing || supportFragmentManager.isStateSaved ||
                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
+            abandonDuplicateBrowse()
             displayFragment(page)
             currentNavigationId = R.id.nav_group
             refreshNavMenu()
@@ -540,7 +548,7 @@ class MainActivity : ThemedActivity(),
         finally { navigatingBack = false }
     }
 
-    internal fun openDuplicateGroup(match: io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match, id: Long) {
+    internal fun openDuplicateGroup(match: DuplicateGroupScanner.Match, id: Long) {
         val session = duplicateGroupSession
         val source = activeToolbarFragment()
         if ((source !is GroupFragment && source !is ConfigurationFragment) || !session.canBrowse(match, id) || !pageNavigationResumed ||
@@ -567,7 +575,7 @@ class MainActivity : ThemedActivity(),
             pendingGroupJump?.cancel()
             val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
             configuration.renderDuplicateBrowse(session.state.value.browse)
-            configuration.selectGroupWhenReady(id)
+            updateBottomBarVisibility(configuration)
             if (source is GroupFragment) {
                 navigatingBack = true
                 try { displayFragment(configuration, keepGroupForDuplicateBrowse = true) }
@@ -576,31 +584,40 @@ class MainActivity : ThemedActivity(),
         }
     }
 
+    internal fun onDuplicateGroupSettled(match: DuplicateGroupScanner.Match, id: Long): DuplicateGroupSession.Browse? {
+        val session = duplicateGroupSession
+        val browse = session.state.value.browse ?: return null
+        if (browse.match !== match) return null
+        if (id == browse.groupId) return browse
+        return if (session.beginBrowse(match, id, browse.previousGroupId)) session.state.value.browse else null
+    }
+
     internal fun returnToDuplicateResults(): Boolean {
         if (activeToolbarFragment() !is ConfigurationFragment || duplicateGroupSession.state.value.browse == null ||
-            supportFragmentManager.isStateSaved) return false
+            supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return false
         duplicateGroupLookup?.cancel()
-        val browse = duplicateGroupSession.finishBrowse(returnToResults = true) ?: return false
-        val configuration = retainedConfigurationFragment()
+        duplicateGroupSession.finishBrowse(returnToResults = true) ?: return false
         val groups = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? GroupFragment ?: GroupFragment()
         navigatingBack = true
         try {
             displayFragment(groups) {
-                if (activeToolbarFragment() === groups) duplicateGroupSession.resumeResults()
+                if (activeToolbarFragment() === groups) completeDuplicateResultReturn()
             }
         } finally { navigatingBack = false }
-        configuration?.renderDuplicateBrowse(null)
-        configuration?.selectGroupWhenReady(browse.previousGroupId, persist = false)
         return true
+    }
+
+    private fun completeDuplicateResultReturn() {
+        // Keep the outgoing Configuration read-only and restricted through its exit animation.
+        if (!duplicateGroupSession.pendingResultReturn) return
+        retainedConfigurationFragment()?.renderDuplicateBrowse(null)
+        duplicateGroupSession.resumeResults()
     }
 
     private fun abandonDuplicateBrowse() {
         duplicateGroupLookup?.cancel()
-        val browse = duplicateGroupSession.finishBrowse(returnToResults = false) ?: return
-        retainedConfigurationFragment()?.let {
-            it.renderDuplicateBrowse(null)
-            it.selectGroupWhenReady(browse.previousGroupId, persist = false)
-        }
+        duplicateGroupSession.finishBrowse(returnToResults = false)
+        retainedConfigurationFragment()?.renderDuplicateBrowse(null)
     }
 
     private fun activeToolbarFragment(): ToolbarFragment? {
@@ -613,7 +630,8 @@ class MainActivity : ThemedActivity(),
 
 
     private fun updateBottomBarVisibility(fragment: androidx.fragment.app.Fragment) {
-        binding.vpnControlBar.isVisible = fragment is ConfigurationFragment
+        binding.vpnControlBar.isVisible = fragment is ConfigurationFragment && !fragment.isBrowsingDuplicates &&
+            duplicateGroupSession.state.value.browse == null
     }
 
     @SuppressLint("CommitTransaction")

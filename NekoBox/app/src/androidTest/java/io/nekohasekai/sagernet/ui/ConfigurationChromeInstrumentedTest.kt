@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
@@ -21,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
@@ -32,6 +34,31 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationChromeInstrumentedTest {
+    @Test fun namesEllipsizeWithoutLosingTheGroupPickerCount() = onMain { context ->
+        val exact = "\u897f".repeat(7)
+        val name = exact.repeat(8)
+        val strip = GroupPillTabLayout(context)
+        val fit = strip.newTab().apply { GroupTabPill.bindTab(this, exact, limitGroupName = true) }
+        val long = strip.newTab().apply { GroupTabPill.bindTab(this, name, limitGroupName = true) }
+        assertEquals(exact, (fit.customView as GroupTabPill).text.toString())
+        assertTrue((long.customView as GroupTabPill).text.endsWith("\u2026"))
+        assertEquals(name, long.contentDescription.toString())
+
+        val adapter = GroupPickerAdapter(context, listOf(ProxyGroup(id = 1L, name = name)),
+            { 1L }, { ColorDrawable(Color.TRANSPARENT) }, Color.BLACK, Color.GRAY) { }
+        adapter.updateCounts(mapOf(1L to 12345L))
+        val holder = adapter.onCreateViewHolder(LinearLayout(context), 0)
+        adapter.onBindViewHolder(holder, 0)
+        val width = (214 * context.resources.displayMetrics.density).toInt()
+        holder.row.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED)
+        holder.row.layout(0, 0, holder.row.measuredWidth, holder.row.measuredHeight)
+        assertTrue(holder.label.layout.getEllipsisCount(0) > 0)
+        assertEquals("\u00b712345", holder.count.text.toString())
+        assertEquals(0, holder.count.layout.getEllipsisCount(0))
+        assertTrue(holder.count.width >= holder.count.paint.measureText(holder.count.text.toString()))
+        assertEquals(name + "\u00b712345", holder.row.contentDescription.toString())
+    }
+
     @Test fun originalSortCanBeRestoredWithoutChangingAppearanceOrNodeFiltering() = onMain { context ->
         val menu = PopupMenu(context, View(context)).apply { inflate(R.menu.add_profile_menu) }.menu
         val sorts = listOf(R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay)

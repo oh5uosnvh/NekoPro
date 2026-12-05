@@ -205,6 +205,16 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         DataStore.initGlobal()
         addPreferencesFromResource(R.xml.global_preferences)
         configureLatencyPreferences()
+        SubscriptionUserAgentDialog.bind(
+            host = this,
+            group = false,
+            globalMask = { DataStore.subscriptionUaMask },
+            mask = { DataStore.subscriptionUaMask },
+            custom = { DataStore.subscriptionUaCustom },
+        ) { mask, custom ->
+            if (DataStore.subscriptionUaMask != mask) DataStore.subscriptionUaMask = mask
+            if (DataStore.subscriptionUaCustom != custom) DataStore.subscriptionUaCustom = custom
+        }
 
         findPreference<ColorPickerPreference>(Key.APP_THEME)!!.onThemeSaved = {
             Theme.apply(app)

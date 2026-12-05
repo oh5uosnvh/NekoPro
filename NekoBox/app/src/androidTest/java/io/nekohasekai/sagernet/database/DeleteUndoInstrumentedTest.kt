@@ -6,7 +6,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.fmt.internal.ChainBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import java.util.concurrent.Callable
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -47,6 +49,45 @@ class DeleteUndoInstrumentedTest {
         serverAddress = "private.endpoint.example"
         serverPort = 1080
     })
+
+    @Test fun duplicateGroupBatchRejectsReferencesAndRestoresEveryOriginalId() {
+        val batch = open().use { db ->
+            for (id in 1L..3L) {
+                db.groupDao().createGroup(ProxyGroup(id = id, userOrder = id, name = "group-$id"))
+                db.proxyDao().addProxy(profile(id, 1L).copy(id = id))
+            }
+            val expected = runBlocking { DuplicateGroupScanner.scan(db.groupDao().allGroups(), db.proxyDao()::getByGroup) }
+            assertEquals(listOf(2L, 3L), expected.single().duplicates.map { it.id })
+            val rule = db.rulesDao().createRule(RuleEntity(outbound = 3L))
+            db.undo {
+                assertNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, emptySet()))
+                assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+                assertTrue(ids("SELECT id FROM delete_undo_batches").isEmpty())
+            }
+            db.rulesDao().deleteById(rule)
+            db.undo {
+                assertNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, setOf(3L)))
+                val token = requireNotNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, emptySet()))
+                assertEquals(2, token.count)
+                assertEquals(listOf(2L, 3L), archivedGroupIds(token.id).sorted())
+                assertEquals(listOf(token.id), ids("SELECT id FROM delete_undo_batches"))
+                assertEquals(listOf(1L), ids("SELECT id FROM proxy_groups"))
+                token
+            }
+        }
+        open().use { db ->
+            assertEquals(listOf(2L, 3L), db.undo(now + DeleteUndoStore.WINDOW_MS) { expiredGroups().sorted() })
+            db.undo {
+                assertEquals(batch to DeleteKind.DUPLICATE_GROUPS, get(batch.id))
+                assertTrue(restore(batch, DeleteKind.DUPLICATE_GROUPS))
+                assertNull(get(batch.id))
+                assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+                assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_entities ORDER BY id"))
+            }
+            assertEquals(123L, db.proxyDao().getById(2L)?.tx)
+            assertEquals(456L, db.proxyDao().getById(3L)?.rx)
+        }
+    }
 
     @Test fun migrationValidatesAndPreservesLegacyColumnsAndOpaqueSnapshotBytes() {
         migration.createDatabase(databaseName, 16).use { old ->

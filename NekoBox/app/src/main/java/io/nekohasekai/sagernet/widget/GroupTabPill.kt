@@ -12,6 +12,14 @@ import android.view.View
 import androidx.appcompat.widget.AppCompatTextView
 import com.google.android.material.tabs.TabLayout
 
+internal object GroupPillText {
+    private const val WIDTH_REFERENCE = "\u897f\u897f\u897f\u897f\u897f\u897f\u897f"
+
+    fun limit(name: CharSequence, paint: TextPaint, available: Float = Float.MAX_VALUE): CharSequence =
+        TextUtils.ellipsize(name, paint, minOf(kotlin.math.ceil(paint.measureText(WIDTH_REFERENCE)), available.coerceAtLeast(0f)),
+            TextUtils.TruncateAt.END)
+}
+
 /** Text only. The scrolling strip draws the shared background and selection. */
 class GroupTabPill(context: Context) : AppCompatTextView(context) {
     private val regular = Typeface.create(typeface, Typeface.NORMAL)
@@ -59,11 +67,16 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
     companion object {
-        fun bindTab(tab: TabLayout.Tab, label: CharSequence?) {
+        fun bindTab(tab: TabLayout.Tab, label: CharSequence?, limitGroupName: Boolean = false) {
             tab.text = label; tab.contentDescription = label
             val existing = tab.customView as? GroupTabPill
             val pill = existing ?: GroupTabPill(tab.view.context).also { tab.customView = it }
-            pill.text = label
+            pill.text = if (limitGroupName && label != null) {
+                // Use the same visible text for both weights so selection does not shift the strip.
+                val normal = GroupPillText.limit(label, TextPaint(pill.paint).apply { typeface = pill.regular })
+                val selected = GroupPillText.limit(label, TextPaint(pill.paint).apply { typeface = pill.bold })
+                if (normal.length <= selected.length) normal else selected
+            } else label
             pill.minimumWidth = 0
             pill.layoutParams = (pill.layoutParams ?: ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT

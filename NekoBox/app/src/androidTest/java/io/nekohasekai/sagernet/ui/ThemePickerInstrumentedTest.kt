@@ -134,9 +134,46 @@ class ThemePickerInstrumentedTest {
                 }
                 scenario.recreate()
                 scenario.onActivity { activity ->
-                    assertEquals(0xff121234.toInt(), DataStore.appTheme)
-                    assertEquals(listOf(0xff121234.toInt(), 0xff4d3e43.toInt()),
+                    val firstCustom = 0xff121234.toInt()
+                    val secondCustom = 0xff4d3e43.toInt()
+                    assertEquals(firstCustom, DataStore.appTheme)
+                    assertEquals(listOf(firstCustom, secondCustom),
                         ThemeColor.readPalette(DataStore.configurationStore.getString(Key.APP_THEME_PALETTE, null)))
+                    val settings = SettingsPreferenceFragment()
+                    activity.supportFragmentManager.beginTransaction()
+                        .replace(R.id.fragment_holder, settings).commitNow()
+                    val preference = checkNotNull(settings.findPreference<ColorPickerPreference>(Key.APP_THEME))
+                    preference.onThemeSaved = null
+                    fun resetPalette(): AlertDialog {
+                        preference.performClick()
+                        val palette = dialogOf(preference)
+                        val cancel = palette.getButton(AlertDialog.BUTTON_NEUTRAL)
+                        val reset = palette.getButton(AlertDialog.BUTTON_NEGATIVE)
+                        val saveButton = palette.getButton(AlertDialog.BUTTON_POSITIVE)
+                        val bar = cancel.parent as ViewGroup
+                        assertEquals(bar.indexOfChild(cancel) + 1, bar.indexOfChild(reset))
+                        assertTrue(bar.indexOfChild(saveButton) > bar.indexOfChild(reset))
+                        assertEquals(activity.getString(R.string.theme_color_reset), reset.text.toString())
+                        assertTrue(reset.performClick())
+                        return dialogOf(preference).also { draft ->
+                            val colors = draft.findViewById<ScrollView>(R.id.theme_palette_scroll)!!
+                            assertTrue(colors.findViewWithTag<View>(firstCustom) == null)
+                            assertTrue(colors.findViewWithTag<View>(secondCustom) == null)
+                            assertTrue(preset(draft, Theme.PINK_SSR).isSelected)
+                        }
+                    }
+                    resetPalette().getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+                    assertEquals(firstCustom, DataStore.appTheme)
+                    assertEquals(listOf(firstCustom, secondCustom),
+                        ThemeColor.readPalette(DataStore.configurationStore.getString(Key.APP_THEME_PALETTE, null)))
+                    resetPalette().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+                    assertEquals(0, DataStore.appTheme)
+                    assertEquals(null, DataStore.configurationStore.getString(Key.APP_THEME_PALETTE, null))
+                }
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    assertEquals(0, DataStore.appTheme)
+                    assertEquals(null, DataStore.configurationStore.getString(Key.APP_THEME_PALETTE, null))
                     val palette = activity.resources.getIntArray(R.array.material_colors)
                     verifyToggleStates(activity, 0xff121234.toInt(), 0xff121234.toInt())
                     // Zero is the stored value on first launch, before any theme is selected.
