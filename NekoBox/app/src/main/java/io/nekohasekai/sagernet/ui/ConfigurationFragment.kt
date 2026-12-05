@@ -2388,7 +2388,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             // RecyclerView can retain detached holders after their row leaves the LRU.
             private val latencyHolders = java.util.WeakHashMap<ConfigurationHolder, Unit>()
 
-            fun acceptSavedLatency(groupId: Long, saved: Map<Long, LatencyMeasurement>) {
+            internal fun acceptSavedLatency(groupId: Long, saved: Map<Long, LatencyMeasurement>) {
                 val query = searchGeneration.currentQuery
                 if (proxyGroup.id != groupId && query?.isGlobal != true) return
                 latencyRevision++
