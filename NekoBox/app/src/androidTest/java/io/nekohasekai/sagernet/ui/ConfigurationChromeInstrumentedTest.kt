@@ -10,6 +10,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -18,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.tabs.TabLayout
+import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.ConfigurationNodeList
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
@@ -30,6 +32,37 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationChromeInstrumentedTest {
+    @Test fun originalSortCanBeRestoredWithoutChangingAppearanceOrNodeFiltering() = onMain { context ->
+        val menu = PopupMenu(context, View(context)).apply { inflate(R.menu.add_profile_menu) }.menu
+        val sorts = listOf(R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay)
+        fun checkedSorts() = sorts.filter { menu.findItem(it).isChecked }
+        val custom = menu.findItem(R.id.action_order_custom)
+        val filter = menu.findItem(R.id.action_node_filter)
+        val hidden = menu.findItem(R.id.action_hide_failed_nodes)
+        val double = menu.findItem(R.id.action_layout_double)
+        assertTrue(filter.isCheckable)
+        filter.isChecked = true
+        hidden.isChecked = true
+        double.isChecked = true
+        assertEquals(listOf(R.id.action_order_origin), checkedSorts())
+        for ((order, expected) in listOf(
+            GroupOrder.BY_DELAY to listOf(R.id.action_order_by_delay),
+            GroupOrder.ORIGIN to listOf(R.id.action_order_origin),
+            GroupOrder.BY_NAME to listOf(R.id.action_order_by_name),
+            GroupOrder.CUSTOM to emptyList(),
+            GroupOrder.CUSTOM_MANUAL to emptyList(),
+            GroupOrder.ORIGIN to listOf(R.id.action_order_origin),
+        )) {
+            ConfigurationOrderMenu.apply(menu, order)
+            assertEquals(expected, checkedSorts())
+            assertEquals(NodeCardOrder.isCustom(order), custom.isChecked)
+            assertTrue(sorts.all { menu.findItem(it).isVisible })
+            assertTrue(filter.isChecked)
+            assertTrue(hidden.isChecked)
+            assertTrue(double.isChecked)
+        }
+    }
+
     @Test fun singleAndDualColumnsClipAtTheInitialCardTopAndRecoverOnScrollBack() = onMain { context ->
         assertFixedCardTop(context, 1)
         assertFixedCardTop(context, 2)

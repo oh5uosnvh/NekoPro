@@ -22,16 +22,17 @@ internal object GroupDnsTargetPolicy {
     /** null is the unified toolbar entry; a specific picker only shows its own matches. */
     fun hasContent(target: Target, forHosts: Boolean? = null): Boolean {
         if (!eligible(target.group)) return false
-        val doh = target.hasDnsCandidates || when {
+        val doh = target.group.dohOverride != null || target.hasDnsCandidates || when {
             target.doh.isBlank() -> false
             GroupDnsPolicy.isYaml(target.doh) ->
                 runCatching { !GroupDnsPolicy.parse(target.doh).isEmpty }.getOrDefault(false)
             else -> true // An explicit user-set legacy resolver is not subscription detection.
         }
+        val hosts = target.group.hostsOverride != null || target.hasMatchingHosts
         return when (forHosts) {
-            true -> target.hasMatchingHosts
+            true -> hosts
             false -> doh
-            null -> doh || target.hasMatchingHosts
+            null -> doh || hosts
         }
     }
 

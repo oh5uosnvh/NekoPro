@@ -102,7 +102,11 @@ class GroupHostRewriteTest {
         local.dohEnabled = true
         local.dohOverride = ""
         assertTrue(local.effectiveNodeDnsList { error("explicit empty") }.isEmpty())
-        local.outboundDns = "tls://manual.example"
+        local.outboundDns = "tls://stale.example"
+        assertNull(local.manualNodeDns())
+        assertTrue(local.effectiveNodeDnsList { error("explicit empty") }.isEmpty())
+        local.saveManualNodeDns("tls://manual.example")
+        assertNull(local.dohOverride)
         assertEquals(listOf(local.outboundDns), local.effectiveNodeDnsList { error("manual") })
     }
 

@@ -20,14 +20,13 @@
     <string name="chain_add_server">Add server profile</string>
     <string name="chain_test_exit">Test exit latency</string>
     <string name="chain_slot_front">+ Select front proxy</string>
-    <string name="chain_slot_relay">+ Select relay (optional)</string>
     <string name="chain_slot_exit">+ Select exit proxy</string>
     <string name="chain_hop_connector" translatable="false">⇅</string>
     <string name="chain_edit_hop">Edit node</string>
     <string name="chain_remove_hop">Remove hop from draft</string>
     <string name="chain_missing_profile">Unavailable profile #%1$d</string>
     <string name="chain_missing_protocol">Unavailable</string>
-    <string name="chain_latency_empty">Add the front and exit nodes before testing. The relay is optional.</string>
+    <string name="chain_latency_empty">Add the front and exit nodes before testing.</string>
     <string name="chain_latency_unavailable">Replace or remove unavailable hops before testing.</string>
     <string name="chain_latency_result">Exit latency: %1$d ms</string>
 </resources>

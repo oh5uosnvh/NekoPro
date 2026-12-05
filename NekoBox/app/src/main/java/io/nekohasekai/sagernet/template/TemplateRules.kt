@@ -42,8 +42,6 @@ internal class TemplateRules(
     }
 
     private fun region(name: String, folded: String): String? {
-        // Subscription status rows can contain GB (a region alias) as a traffic unit.
-        if (infoPrefix.containsMatchIn(folded) || trafficAmount.containsMatchIn(folded)) return null
         var tokenRank = Int.MAX_VALUE
         var phraseRank = Int.MAX_VALUE
         var phraseLength = 0
@@ -72,12 +70,15 @@ internal class TemplateRules(
 
     fun name(name: String): String {
         if (name.isBlank() || existingFlag.containsMatchIn(name)) return name
-        val flag = flags[region(name, fold(name))]?.takeIf(::isFlag) ?: return name
+        val folded = fold(name)
+        if (isNotice(folded)) return name
+        val flag = flags[region(name, folded)]?.takeIf(::isFlag) ?: return name
         return "$flag $name"
     }
 
     fun key(name: String, protocol: String = ""): BuiltInTemplates.SortKey {
         val folded = fold(name)
+        if (isNotice(folded)) return noticeKey
         val region = region(name, folded) ?: return unknownKey
         val core = existingFlag.replace(folded, " ")
         return BuiltInTemplates.SortKey(
@@ -87,6 +88,7 @@ internal class TemplateRules(
             coreSeparators.replace(core, " ").trim(),
             digits.findAll(core).map { it.value.trimStart('0').ifEmpty { "0" } }.toList(),
             core.substringBefore('|', "").trim(),
+            isTunnel = tunnelLabel.containsMatchIn(core),
         )
     }
 
@@ -95,7 +97,15 @@ internal class TemplateRules(
         private val flagPattern = Regex("$regional{2}|🏴[\\x{E0020}-\\x{E007E}]+\\x{E007F}|[🏴🏳🚩🎌🏁](?:\\uFE0F)?")
         private val existingFlag = Regex("${flagPattern.pattern}|$regional|🌐")
         private val unknownKey = BuiltInTemplates.SortKey(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, "", emptyList())
+        private val noticeKey = BuiltInTemplates.SortKey(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, "", emptyList(), isNotice = true)
         private val infoPrefix = Regex("^\\s*(?:剩余流量|已用流量|总流量|套餐到期|订阅到期|流量重置|公告|官网|(?:remaining|used)\\s+traffic|(?:expires?|expiry)(?=[:：\\s]))")
+        private val infoText = Regex("更新\\s*(?:下\\s*)?订阅|续费\\s*(?:官网|网址|地址|链接)|(?:售后\\s*)?qq\\s*群|(?:续费|售后|客服|官方群)\\s*[:：]")
+        private val tunnelLabel = Regex("隧道|\\btunnel\\b")
+        // A traffic unit such as GB is also a region alias.
+        private fun isNotice(folded: String): Boolean {
+            val label = existingFlag.replace(folded, " ")
+            return infoPrefix.containsMatchIn(label) || infoText.containsMatchIn(label) || trafficAmount.containsMatchIn(label)
+        }
         private val trafficAmount = Regex("[0-9]+(?:\\.[0-9]+)?\\s*(?:mb|gb|tb)(?![a-z0-9])")
         private const val LATIN = "a-z\\u00C0-\\u024F\\u1E00-\\u1EFF"
         private val word = Regex("[$LATIN\\p{Nd}]+")

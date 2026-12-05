@@ -7,9 +7,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.DialogInterface
 import android.content.Intent
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -56,6 +53,7 @@ import io.nekohasekai.sagernet.group.RecoveredGroupConfig
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
+import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import io.nekohasekai.sagernet.template.BuiltInTemplates
@@ -81,7 +79,6 @@ import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.component.EditorTextActionWindow
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import io.github.rosemoe.sora.widget.schemes.SchemeDarcula
-import io.github.rosemoe.sora.widget.style.SelectionHandleStyle
 import io.github.rosemoe.sora.R as SoraR
 import moe.matsuri.nb4a.ui.ExtendedKeyboard
 import moe.matsuri.nb4a.utils.Util
@@ -221,7 +218,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
             setCursorWidth(dpUnit)
             setCursorAnimationEnabled(false)
             setCursorBlinkPeriod(CodeEditor.DEFAULT_CURSOR_BLINK_PERIOD)
-            setSelectionHandleStyle(ConfigEditorHandle(dpUnit))
             styleTextActions(this)
             subscribeAlways(ContentChangeEvent::class.java) { change ->
                 documentVersion++
@@ -799,12 +795,16 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     binding.subscriptionConfigMeta.setText(R.string.group_config_recovery_complete)
                 }
                 val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
+                val overlays = withContext(Dispatchers.IO) {
+                    GroupDnsManagement.yamlOverrides(local.group, local.snapshot)
+                }
                 val (draft, document) = try {
                     withContext(Dispatchers.Default) {
                         val opened = SubscriptionEditorFormat.open(
                             source, local.retainedYaml ?: local.snapshot?.editorYaml, preserveJsonGraph = basicGroup,
                         )
-                        opened to Content(opened.text, true)
+                        val effective = SubscriptionEditorFormat.overlay(opened, overlays)
+                        effective to Content(effective.text, true)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -856,8 +856,41 @@ class SubscriptionConfigActivity : ThemedActivity() {
             } else null
             if (version == documentVersion && !isFinishing && !isDestroyed) {
                 PrivateDnsDialogHelper.showManagerForGroup(this@SubscriptionConfigActivity, groupId,
-                    autoInspectDns = source != null, draftSource = source)
+                    autoInspectDns = source != null, draftSource = source, onSaved = ::reloadDnsOverrides)
             }
+        }
+    }
+
+    private fun reloadDnsOverrides() {
+        if (!ready || isBusy || isFinishing || isDestroyed) return
+        val document = currentEditorDocument()
+        val version = documentVersion
+        lifecycleScope.launch {
+            val updated = try {
+                val overrides = withContext(Dispatchers.IO) {
+                    val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    GroupDnsManagement.yamlOverrides(group, SubscriptionConfigStore.read(groupId)).filterKeys {
+                        if (it == "dns") group.dohOverride != null else group.hostsOverride != null
+                    }
+                }
+                withContext(Dispatchers.Default) {
+                    val draft = SubscriptionEditorFormat.edited(document.content.toString(), document.format, document.yamlContext)
+                    SubscriptionEditorFormat.overlay(draft, overrides).takeIf { it != draft }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // Keep an invalid, in-progress draft editable; apply masks when saving it.
+            } ?: return@launch
+            if (version != documentVersion || isBusy || isFinishing || isDestroyed) return@launch
+            val wasDirty = hasUnsavedEdits
+            editorFormat = updated.format
+            editorYamlContext = updated.yamlContext
+            if (updated.format == Format.YAML) {
+                if (wasDirty) replaceDocument(Content(updated.text, true))
+                else installOriginalText(updated.text, Content(updated.text, true))
+            }
+            hasUnsavedEdits = wasDirty
         }
     }
 
@@ -876,10 +909,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     Toast.makeText(this@SubscriptionConfigActivity, R.string.no_proxies_found_in_subscription, Toast.LENGTH_SHORT).show()
                     return@launch
                 }
+                val masks = withContext(Dispatchers.IO) {
+                    val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    GroupDnsManagement.yamlOverrides(group, SubscriptionConfigStore.read(groupId)).filterValues { it == null }
+                }
                 val draft = withContext(Dispatchers.Default) {
                     SubscriptionEditorFormat.prepare(SubscriptionEditorFormat.edited(
                         document.content.toString(), document.format, document.yamlContext,
-                    ))
+                    ), masks)
                 }
                 val committedCount = withContext(Dispatchers.IO) {
                     val group = SagerDatabase.groupDao.getById(groupId)
@@ -1040,9 +1077,17 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 binding.configConverting.isVisible = true
                 // Give the status line a frame even when the actual conversion is instantaneous.
                 delay(120L)
+                val overrides = withContext(Dispatchers.IO) {
+                    val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    GroupDnsManagement.yamlOverrides(group, SubscriptionConfigStore.read(groupId))
+                }
                 val converted = withContext(Dispatchers.Default) {
                     val input = SubscriptionEditorFormat.edited(document.content.toString(), document.format, document.yamlContext)
-                    val draft = SubscriptionEditorFormat.convert(input) {
+                    val sidebands = if (input.format == Format.LINKS && input.yamlContext == null) {
+                        // The bundled template provides portable routing, not imported group DNS.
+                        mapOf("dns" to null, "hosts" to null) + overrides
+                    } else overrides.filterValues { it == null }
+                    val draft = SubscriptionEditorFormat.convert(input, sidebands) {
                         BuiltInTemplates.read(applicationContext, BuiltInTemplates.Kind.CONFIG)
                     }
                     ConvertedDocument(Content(draft.text, true), draft)
@@ -1140,36 +1185,4 @@ class SubscriptionConfigActivity : ThemedActivity() {
             Intent(context, SubscriptionConfigActivity::class.java)
                 .putExtra(EXTRA_JSON_PROFILE_ID, profileId)
     }
-}
-
-private class ConfigEditorHandle(private val dpUnit: Float) : SelectionHandleStyle {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val drop = Path().apply {
-        moveTo(0f, 0f)
-        cubicTo(4f, 5f, 9f, 8f, 9f, 13f)
-        cubicTo(9f, 18f, 5f, 22f, 0f, 22f)
-        cubicTo(-5f, 22f, -9f, 18f, -9f, 13f)
-        cubicTo(-9f, 8f, -4f, 5f, 0f, 0f)
-        close()
-    }
-    private var alpha = 255
-    private var scale = 1f
-
-    override fun draw(
-        canvas: Canvas, handleType: Int, x: Float, y: Float, rowHeight: Int, color: Int,
-        descriptor: SelectionHandleStyle.HandleDescriptor,
-    ) {
-        val size = dpUnit * scale
-        val save = canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(size, size)
-        paint.color = color
-        paint.alpha = alpha
-        canvas.drawPath(drop, paint)
-        canvas.restoreToCount(save)
-        descriptor.set(x - 9f * size, y, x + 9f * size, y + 22f * size, SelectionHandleStyle.ALIGN_CENTER)
-    }
-
-    override fun setAlpha(alpha: Int) { this.alpha = alpha }
-    override fun setScale(factor: Float) { scale = factor }
 }

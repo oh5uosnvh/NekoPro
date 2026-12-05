@@ -351,11 +351,9 @@ class ChainSettingsActivity : ProfileSettingsActivity<ChainBean>(R.layout.layout
 
         fun bindPosition(position: Int) {
             row.chainHopConnector.isVisible = position != draft.exitIndex
-            row.chainHopEmpty.setText(when (position) {
-                0 -> R.string.chain_slot_front
-                draft.exitIndex -> R.string.chain_slot_exit
-                else -> R.string.chain_slot_relay
-            })
+            row.chainHopEmpty.setText(
+                if (position == 0) R.string.chain_slot_front else R.string.chain_slot_exit,
+            )
         }
 
         fun bind(position: Int) {

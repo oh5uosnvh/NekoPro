@@ -26,7 +26,11 @@ class DeleteUndoInstrumentedTest {
     @After fun clean() { context.deleteDatabase(databaseName) }
 
     private fun open() = Room.databaseBuilder(context, SagerDatabase::class.java, databaseName)
-        .addMigrations(SagerDatabase.MIGRATION_16_17, SagerDatabase.MIGRATION_17_18).build()
+        .addMigrations(
+            SagerDatabase.MIGRATION_16_17,
+            SagerDatabase.MIGRATION_17_18,
+            SagerDatabase.MIGRATION_18_19,
+        ).build()
 
     private inline fun <T> SagerDatabase.use(block: (SagerDatabase) -> T): T =
         try { block(this) } finally { close() }
@@ -84,11 +88,24 @@ class DeleteUndoInstrumentedTest {
         open().use { db ->
             val group = requireNotNull(db.groupDao().getById(8))
             assertNull(group.connectionTestOverride)
+            assertNull(group.importedDnsYaml)
+            assertNull(group.importedHostsYaml)
             val ruleId = db.rulesDao().createRule(RuleEntity(name = "legacy", enabled = true,
                 legacyRuleSets = "rssite:https://rules.example/fixture.srs"))
             assertEquals("rssite:https://rules.example/fixture.srs", db.rulesDao().getById(ruleId)?.legacyRuleSets)
             db.openHelper.writableDatabase.query("SELECT legacyRuleSets FROM undo_rules LIMIT 0").close()
             db.openHelper.writableDatabase.query("SELECT connectionTestOverride FROM undo_proxy_groups LIMIT 0").close()
+            val seeded = group.copy(
+                importedDnsYaml = "nameserver: [https://resolver.example/dns-query]",
+                importedHostsYaml = "node.example: 192.0.2.5",
+                dohOverride = "",
+            )
+            db.groupDao().updateGroup(seeded)
+            db.undo {
+                val batch = requireNotNull(removeGroup(seeded.id))
+                assertTrue(restore(batch, DeleteKind.GROUP))
+            }
+            assertEquals(seeded, db.groupDao().getById(seeded.id))
         }
     }
 

@@ -12,20 +12,27 @@ class ChainDraftTest {
         }
     }
 
-    @Test fun frontAndExitCanRunWithoutTheMiddleSlot() {
-        val draft = ChainDraft.fromSaved(emptyList()).replace(0, 8).replace(2, 3)
-        assertEquals(listOf(8L, null, 3L), draft.slots)
+    @Test fun newChainsOnlyHaveFrontAndExitSlots() {
+        val empty = ChainDraft.fromSaved(emptyList())
+        assertEquals(listOf(null, null), empty.slots)
+        val draft = empty.add(8).add(3)
+        assertEquals(listOf(8L, 3L), draft.slots)
         assertEquals(listOf(8L, 3L), draft.profileIds)
-        assertEquals(listOf(8L, 5L, 3L), draft.add(5).profileIds)
-        assertEquals(listOf(8L, 5L, 3L), draft.add(5).add(1).profileIds)
+        assertEquals(draft.slots, draft.add(5).slots)
     }
 
     @Test fun removalAndRestorationOnlyAffectTheDraft() {
         val original = ChainDraft.fromSaved(listOf(8L, 5L, 1L, 3L))
-        val draft = ChainDraft.restore(original.remove(1).remove(2).snapshot())
-        assertEquals(listOf(8L, null, 3L), draft.slots)
-        assertEquals(listOf(8L, 7L, 3L), draft.replace(1, 7).profileIds)
+        val draft = ChainDraft.restore(original.remove(1).remove(1).snapshot())
+        assertEquals(listOf(8L, 3L), draft.slots)
+        assertEquals(listOf(8L, null), draft.remove(1).slots)
+        assertEquals(listOf(8L, 7L), draft.remove(1).add(7).profileIds)
         assertEquals(listOf(8L, 5L, 1L, 3L), original.profileIds)
-        assertEquals(listOf(3L, null, 8L), draft.swap(0, 2).slots)
+        assertEquals(listOf(3L, 8L), draft.swap(0, 1).slots)
+    }
+
+    @Test fun oldActivityStateKeepsEndpointPositionsAndOmitsEmptyRelays() {
+        assertEquals(listOf(null, 5L, null), ChainDraft.restore(longArrayOf(0, 0, 5, 0)).slots)
+        assertEquals(listOf(null, 3L), ChainDraft.restore(longArrayOf(0, 0, 3)).slots)
     }
 }

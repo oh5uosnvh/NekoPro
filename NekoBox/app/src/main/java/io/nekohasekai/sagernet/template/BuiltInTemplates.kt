@@ -34,6 +34,8 @@ object BuiltInTemplates {
         private val core: String,
         private val numbers: List<String>,
         internal val family: String = "",
+        internal val isNotice: Boolean = false,
+        internal val isTunnel: Boolean = false,
     ) : Comparable<SortKey> {
         internal val matchesRegion: Boolean get() = region != Int.MAX_VALUE
 
@@ -111,7 +113,10 @@ object BuiltInTemplates {
     fun ordering(context: Context): (name: String, protocol: String) -> SortKey = rules(context)::key
 
     internal fun orderedIds(keys: List<Pair<Long, SortKey>>): List<Long> {
-        val matched = keys.filterTo(ArrayList()) { it.second.matchesRegion }
+        // A subscription may put its tunnel before the informational header. Keep that
+        // entry immediately after the header rather than replacing it with a region node.
+        val leadingTunnel = keys.firstOrNull()?.takeIf { it.second.isTunnel }
+        val matched = keys.filterTo(ArrayList()) { it !== leadingTunnel && it.second.matchesRegion }
         val familyPriority = HashMap<String, Int>()
         for ((_, key) in matched) {
             if (key.family.isEmpty()) continue
@@ -127,7 +132,14 @@ object BuiltInTemplates {
                 .thenBy { it.second })
         }
         val sorted = matched.iterator()
-        return keys.map { (id, key) -> if (key.matchesRegion) sorted.next().first else id }
+        return buildList(keys.size) {
+            for ((id, key) in keys) if (key.isNotice) add(id)
+            leadingTunnel?.let { add(it.first) }
+            for ((index, entry) in keys.withIndex()) {
+                val (id, key) = entry
+                if ((index != 0 || leadingTunnel == null) && !key.isNotice) add(if (key.matchesRegion) sorted.next().first else id)
+            }
+        }
     }
 
     internal fun formatImported(context: Context, beans: List<AbstractBean>) {

@@ -296,8 +296,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                     AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_misc)?.subMenu,
                         anchor, { onMenuItemClick(it) }, { reserveLatencyTestRequest(it) },
                         { cancelLatencyTestReservation() }, keepOpen = setOf(
-                            R.id.action_order_by_name, R.id.action_order_by_delay, R.id.action_layout_single,
-                            R.id.action_layout_double, R.id.action_order_custom, R.id.action_node_filter,
+                            R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay,
+                            R.id.action_layout_single, R.id.action_layout_double,
+                            R.id.action_order_custom, R.id.action_node_filter,
                             R.id.action_hide_failed_nodes,
                         ))
                 }
@@ -639,6 +640,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun updateDisplayMenuItems() {
         if (select || !isAdded) return
         toolbar.menu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
+        toolbar.menu.findItem(R.id.action_node_filter)?.isChecked = DataStore.customNodeFilterEnabled
     }
 
     private fun refreshCardDisplay() {
@@ -895,6 +897,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val resolver = context?.contentResolver ?: return@registerForActivityResult
                 runOnDefaultDispatcher {
                     try {
+                        val targetId = DataStore.selectedGroupForImport()
                         val fileName =
                             resolver.query(file, null, null, null, null)
                                 ?.use { cursor ->
@@ -902,14 +905,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
                                 }
                         val proxies = mutableListOf<AbstractBean>()
-                        val importedHosts = linkedMapOf<String, List<String>>()
+                        var sidebands = io.nekohasekai.sagernet.group.GroupYamlSidebands.Empty
                         var source: String? = null
                         suspend fun parseFile(text: String, name: String) {
                             val nodes = RawUpdater.parseRaw(text, name).orEmpty()
                             proxies.addAll(nodes)
-                            importedHosts.putAll(io.nekohasekai.sagernet.group.GroupHosts.fromImportedFile(
-                                text, nodes.mapNotNull { it.serverAddress },
-                            ))
+                            if (nodes.isNotEmpty()) {
+                                sidebands = sidebands.merged(io.nekohasekai.sagernet.group.GroupYamlSidebands.read(text))
+                            }
                         }
                         if (fileName != null && fileName.endsWith(".zip", ignoreCase = true)) {
                             // try parse wireguard zip (bounded against zip bombs)
@@ -952,7 +955,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (proxies.isEmpty()) onMainDispatcher {
                             if (!isAdded) return@onMainDispatcher
                             snackbar(getString(R.string.no_proxies_found_in_file)).show()
-                        } else import(proxies, importedHosts, source)
+                        } else import(proxies, source, sidebands, fileName, targetId)
                     } catch (e: SubscriptionFoundException) {
                         onMainDispatcher {
                             (activity as? MainActivity)?.importSubscription(e.link.toUri())
@@ -968,21 +971,17 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-    suspend fun import(
-        proxies: List<AbstractBean>, importedHosts: Map<String, List<String>> = emptyMap(), source: String? = null,
+    internal suspend fun import(
+        proxies: List<AbstractBean>, source: String? = null,
+        sidebands: io.nekohasekai.sagernet.group.GroupYamlSidebands =
+            io.nekohasekai.sagernet.group.GroupYamlSidebands.read(source),
+        fileName: String? = null,
+        targetId: Long = DataStore.selectedGroupForImport(),
     ) {
         require(source == null || source.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) {
             "Import source exceeds size limit"
         }
-        val targetId = DataStore.selectedGroupForImport()
-        val inserted = io.nekohasekai.sagernet.database.ProfileBulkImport.insert(targetId, proxies)
-        if (source != null) {
-            io.nekohasekai.sagernet.group.GroupDnsManagement.rememberImportedConfig(
-                targetId, source, importedHosts, ownedProfileIds = inserted,
-            )
-        } else {
-            io.nekohasekai.sagernet.group.GroupDnsManagement.rememberImportedHosts(targetId, importedHosts)
-        }
+        io.nekohasekai.sagernet.group.GroupDnsManagement.importProfiles(targetId, proxies, sidebands, source, fileName)
         onMainDispatcher {
             selectGroupWhenReady(targetId)
             val ctx = context ?: return@onMainDispatcher
@@ -1176,10 +1175,24 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_order_custom -> {
-                item.isChecked = !item.isChecked
-                getCurrentGroupFragment()?.toggleCustomOrder()
+                getCurrentGroupFragment()?.toggleCustomOrder(toolbar.menu, item.isChecked)
             }
-            R.id.action_node_filter -> BuiltInTemplatesFragment.showFilter(childFragmentManager)
+            R.id.action_node_filter -> {
+                val enabled = NodeFilterPolicy.toggledState(DataStore.customNodeFilterEnabled) {
+                    nodeFilterKeywords(requireContext())
+                }
+                if (enabled == null) {
+                    item.isChecked = false
+                    MaterialAlertDialogBuilder(requireContext())
+                        .setMessage(R.string.node_custom_filter_required)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                } else {
+                    DataStore.customNodeFilterEnabled = enabled
+                    item.isChecked = enabled
+                    refreshTemplateOrdering()
+                }
+            }
             R.id.action_hide_failed_nodes -> {
                 DataStore.hideFailedNodeCards = !DataStore.hideFailedNodeCards
                 item.isChecked = DataStore.hideFailedNodeCards
@@ -1795,7 +1808,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         ) {
             try {
                 val isTcp = request.method == LatencyTestMethod.TCP
-                val blocked = nodeFilterKeywords(SagerNet.application)
+                val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
+                    nodeFilterKeywords(SagerNet.application)
+                }
                 val profiles = LatencyTestSelector.select(SagerDatabase.proxyDao.getByGroup(request.groupId), request) {
                     !NodeNameSearch.hidden(it.displayName(), blocked) && (!isTcp || it.requireBean().canTCPing())
                 }
@@ -2182,20 +2197,22 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (::proxyGroup.isInitialized) adapter?.reloadProfiles()
         }
 
-        internal fun toggleCustomOrder() = changeGroupOrder {
-            if (NodeCardOrder.isCustom(it)) GroupOrder.ORIGIN else GroupOrder.CUSTOM
+        internal fun toggleCustomOrder(menu: Menu, checked: Boolean) {
+            setGroupOrder(menu, if (checked) GroupOrder.ORIGIN else GroupOrder.CUSTOM)
         }
 
-        private fun setGroupOrder(order: Int) = changeGroupOrder { order }
+        private var menuOrderWrite: Pair<Int, Job>? = null
 
-        private fun changeGroupOrder(request: (Int) -> Int) {
+        private fun setGroupOrder(menu: Menu, order: Int) {
             if (!::proxyGroup.isInitialized) return
+            ConfigurationOrderMenu.apply(menu, order)
             cancelCardDrag()
             val id = proxyGroup.id
-            runOnDefaultDispatcher {
+            val previous = menuOrderWrite?.second
+            menuOrderWrite = order to runOnDefaultDispatcher {
+                previous?.join()
                 NodeCardOrderStore.awaitPending()
                 val group = SagerDatabase.groupDao.getById(id) ?: return@runOnDefaultDispatcher
-                val order = request(group.order)
                 if (group.order != order) {
                     group.order = order
                     GroupManager.updateGroup(group)
@@ -2204,31 +2221,16 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         fun checkOrderMenu() {
-            if (select) return
+            if (select || !::proxyGroup.isInitialized) return
 
             val pf = requireParentFragment() as? ToolbarFragment ?: return
             val menu = pf.toolbar.menu
+            val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
             menu.findItem(R.id.action_hide_failed_nodes)?.isChecked = DataStore.hideFailedNodeCards
-            menu.findItem(R.id.action_order_custom)?.isChecked = NodeCardOrder.isCustom(proxyGroup.order)
-            when (proxyGroup.order) {
-                GroupOrder.BY_NAME -> {
-                    byName?.isChecked = true
-                }
-
-                GroupOrder.BY_DELAY -> {
-                    byDelay?.isChecked = true
-                }
-
-                else -> {
-                    // Exclusive submenu checks must all be cleared by turning off the current item.
-                    menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, false)
-                    listOf(byName, byDelay).forEach { it?.isChecked = false }
-                    menu.findItem(R.id.action_order)?.subMenu?.setGroupCheckable(R.id.group_order_items, true, true)
-                }
-
-            }
+            val order = menuOrderWrite?.takeIf { it.second.isActive }?.first ?: proxyGroup.order
+            ConfigurationOrderMenu.apply(menu, order)
 
             val layoutSingle = menu.findItem(R.id.action_layout_single)
             val layoutDouble = menu.findItem(R.id.action_layout_double)
@@ -2247,14 +2249,16 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
+            origin?.setOnMenuItemClickListener {
+                setGroupOrder(menu, GroupOrder.ORIGIN)
+                true
+            }
             byName?.setOnMenuItemClickListener {
-                it.isChecked = true
-                setGroupOrder(GroupOrder.BY_NAME)
+                setGroupOrder(menu, GroupOrder.BY_NAME)
                 true
             }
             byDelay?.setOnMenuItemClickListener {
-                it.isChecked = true
-                setGroupOrder(GroupOrder.BY_DELAY)
+                setGroupOrder(menu, GroupOrder.BY_DELAY)
                 true
             }
             layoutSingle?.setOnMenuItemClickListener {
@@ -2557,11 +2561,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val ids = when {
                         query.isGlobal -> dao.getAllIds()
                         order == GroupOrder.BY_DELAY -> dao.getIdsByGroupByDelay(query.groupId)
+                        // Original order reads the stored group ranks, not the name/delay projection.
                         else -> dao.getIdsByGroup(query.groupId)
                     }
                     val hideAddress = DataStore.hideNodeAddress
                     val hideFailed = DataStore.hideFailedNodeCards
-                    val blocked = nodeFilterKeywords(templateContext)
+                    val customFilterEnabled = DataStore.customNodeFilterEnabled
+                    val blocked = NodeFilterPolicy.activeKeywords(customFilterEnabled) {
+                        nodeFilterKeywords(templateContext)
+                    }
                     val liveIds = if (hidden.isEmpty()) ids else ids.filterNot { it in hidden }
                     val matches = query.text.takeIf(String::isNotBlank)?.let(NodeNameSearch::compile)
                     val customKey = if (order == GroupOrder.CUSTOM) {
@@ -2624,7 +2632,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val accepted = onMainDispatcher {
                             if (!isAdded || view == null || adapter !== this@ConfigurationAdapter ||
                                 !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress ||
-                                hideFailed != DataStore.hideFailedNodeCards
+                                hideFailed != DataStore.hideFailedNodeCards ||
+                                customFilterEnabled != DataStore.customNodeFilterEnabled
                             ) return@onMainDispatcher false
                             val membership = changes?.takeIf { start == 0 && base === configurationIdList &&
                                 optimisticOrder == order }

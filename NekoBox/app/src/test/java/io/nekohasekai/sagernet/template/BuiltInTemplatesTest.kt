@@ -66,12 +66,22 @@ class BuiltInTemplatesTest {
         assertEquals(listOf(2L, 0L, 1L, 3L, 4L), BuiltInTemplates.orderedIds(keys))
     }
 
-    @Test fun customOrderPermutesOnlyRegionSlotsAndLeavesStatusRowsInPlace() {
+    @Test fun customOrderBumpsStatusRowsToFrontWithoutReorderingThem() {
         val key = rules("- 香港\n- 日本\n- 美国\n")::key
         val labels = listOf("公告：日本线路维护", "US 1", "剩余流量：10083.65 GB", "JP 1", "edge alpha",
             "香港 1", "套餐到期：长期有效")
         val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
-        assertEquals(listOf(0L, 5L, 2L, 3L, 4L, 1L, 6L), BuiltInTemplates.orderedIds(keys))
+        assertEquals(listOf(0L, 2L, 6L, 5L, 3L, 4L, 1L), BuiltInTemplates.orderedIds(keys))
+    }
+
+    @Test fun subscriptionNoticesFillTheTopAndLeadingTunnelComesNext() {
+        val key = rules()::key
+        val labels = listOf("🇸🇬 新加坡隧道", "使用前请先更新下订阅", "宇宙续费官网：example.test",
+            "售后qq群123456", "🇭🇰 香港", "🇭🇰 香港1", "🇯🇵 日本")
+        val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "Trojan") }
+        assertEquals(listOf(1L, 2L, 3L, 0L, 4L, 5L, 6L), BuiltInTemplates.orderedIds(keys))
+        assertEquals(listOf(0L, 4L, 5L, 6L), BuiltInTemplates.orderedIds(keys.filterNot { it.second.isNotice }))
+        assertEquals(labels.subList(1, 4), labels.subList(1, 4).map(rules()::name))
     }
 
     @Test fun orderTemplateAcceptsPlainRegionList() {
@@ -87,7 +97,7 @@ class BuiltInTemplatesTest {
         val key = rules()::key
         val labels = listOf("US 1", "剩余流量：100 GB", "JP 1", "SG 1", "HK 1")
         val keys = labels.mapIndexed { index, name -> index.toLong() to key(name, "") }
-        assertEquals(listOf(4L, 1L, 3L, 2L, 0L), BuiltInTemplates.orderedIds(keys))
+        assertEquals(listOf(1L, 4L, 3L, 2L, 0L), BuiltInTemplates.orderedIds(keys))
     }
 
     @Test fun lightweightKeysSortLargeGroups() {

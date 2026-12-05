@@ -5,6 +5,9 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.SubscriptionBean
+import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
+import io.nekohasekai.sagernet.fmt.scopedDoh
+import io.nekohasekai.sagernet.fmt.unscopedNodeDns
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import io.nekohasekai.sagernet.ui.GroupDnsEditorDraft
 import io.nekohasekai.sagernet.ui.detectedDohDraft
@@ -33,10 +36,14 @@ class GroupDnsSaveInstrumentedTest {
             val resolver = "https://scoped.example/dns-query"
             val manual = "https://manual.example/dns-query"
             val base = "proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]\ndns:\n  enable: true\n"
-            val scoped = base + "  nameserver-policy: {entry.example: $resolver}\n"
+            val scoped = base + "  nameserver-policy: {entry.example: $resolver}\nhosts: {entry.example: 192.0.2.2}\n"
             val defaultOnly = base + "  nameserver: [https://ordinary.example/dns-query]\n"
+            fun runtimePolicy() = AndroidConfigBuildEnvironment.scopedDoh(current())
             reimport(scoped)
-            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+            reimport("socks5://entry.example:1080#fixture")
+            assertEquals(listOf(resolver), runtimePolicy().rules["entry.example"])
+            assertTrue(AndroidConfigBuildEnvironment.unscopedNodeDns(current(), runtimePolicy()).isEmpty())
+            assertEquals(listOf("192.0.2.2"), AndroidConfigBuildEnvironment.groupHosts(current())["entry.example"])
 
             val draft = GroupDnsEditorDraft(null, "", true, null, "")
             assertTrue(draft.doh.autofill(detectedDohDraft(ClashDnsCandidates.parse(scoped))))
@@ -44,13 +51,15 @@ class GroupDnsSaveInstrumentedTest {
             draft.hosts.edit("entry.example: 192.0.2.1")
             save(draft)
             assertNull(current().dohOverride)
-            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+            assertEquals(listOf(resolver), runtimePolicy().rules["entry.example"])
 
             draft.doh.select(resolver, setOf(resolver))
             save(draft)
             assertEquals(resolver, current().dohOverride)
             reimport(defaultOnly)
-            assertTrue(current().subscription?.adoptedNodeDns.isNullOrEmpty())
+            assertEquals(resolver, current().subscription?.adoptedNodeDns)
+            assertNotNull(current().importedDnsYaml)
+            assertNotNull(current().importedHostsYaml)
             assertEquals(listOf(resolver), current().effectiveNodeDnsList())
 
             val edit = GroupDnsEditorDraft(resolver, resolver, true, current().hostsOverride, draft.hosts.text)
@@ -65,12 +74,19 @@ class GroupDnsSaveInstrumentedTest {
             edit.dohEnabled = true
             save(edit)
             assertEquals(manual, current().dohOverride)
-            val clear = GroupDnsEditorDraft(manual, manual, true, null, "")
+            val clear = GroupDnsEditorDraft(manual, manual, true, current().hostsOverride, draft.hosts.text)
             clear.doh.clear()
+            clear.hosts.clear()
             save(clear)
             reimport(scoped)
-            assertEquals("", current().dohOverride)
-            assertTrue(current().effectiveNodeDnsList().isEmpty())
+            val cleared = current()
+            assertEquals("", cleared.dohOverride)
+            assertEquals("", cleared.hostsOverride)
+            assertTrue(runtimePolicy().isEmpty)
+            assertTrue(AndroidConfigBuildEnvironment.unscopedNodeDns(cleared, runtimePolicy()).isEmpty())
+            assertTrue(AndroidConfigBuildEnvironment.groupHosts(cleared).isEmpty())
+            assertEquals(mapOf("dns" to null, "hosts" to null),
+                GroupDnsManagement.yamlOverrides(cleared, SubscriptionConfigStore.read(id)))
         } finally {
             SagerDatabase.proxyDao.deleteByGroup(id)
             groups.deleteById(id)

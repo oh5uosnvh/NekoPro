@@ -25,15 +25,18 @@ internal object GroupYamlExport {
         readLocalNodes: () -> List<AbstractBean>,
         readTemplate: () -> String,
         readConversion: (() -> String)? = null,
+        sidebandOverrides: Map<String, Any?> = emptyMap(),
         parseLink: suspend (String) -> AbstractBean?,
     ): Result {
-        source?.let { GroupYamlDocument.originalClashYaml(it) }?.let { return Result(it, 0) }
+        source?.let { GroupYamlDocument.originalClashYaml(it) }?.let {
+            return Result(GroupYamlDocument.overlaySidebands(it, sidebandOverrides), 0)
+        }
         val script = readConversion?.let { GroupYamlScript(it()) }
         val links = source?.let(GroupYamlDocument::sourceLinks)
         if (links == null) {
             // Local rows are already the native parser's data model. Avoid a link round trip,
             // which can discard settings the converter needs to report as unsupported.
-            return build(readLocalNodes().asSequence(), readTemplate, script)
+            return build(readLocalNodes().asSequence(), readTemplate, script, sidebandOverrides)
         }
         val convertedLinks = script?.links(links)?.asSequence()
             ?: links.map { GroupYamlScript.LinkResult.Text(it) }
@@ -60,15 +63,18 @@ internal object GroupYamlExport {
             }
         }
         currentCoroutineContext().ensureActive()
-        return finish(proxies, unparsed, readTemplate, script)
+        return finish(proxies, unparsed, readTemplate, script, sidebandOverrides)
     }
 
     fun build(beans: List<AbstractBean>, template: String? = null): Result = build(beans.asSequence(), { template })
 
-    private fun build(beans: Sequence<AbstractBean>, readTemplate: () -> String?, script: GroupYamlScript? = null): Result {
+    private fun build(
+        beans: Sequence<AbstractBean>, readTemplate: () -> String?, script: GroupYamlScript? = null,
+        sidebandOverrides: Map<String, Any?> = emptyMap(),
+    ): Result {
         var omitted = 0
         val proxies = beans.mapNotNull { bean -> convert(bean).also { if (it == null) omitted++ } }.toList()
-        return finish(proxies, omitted, readTemplate, script)
+        return finish(proxies, omitted, readTemplate, script, sidebandOverrides)
     }
 
     internal fun convert(original: AbstractBean): MutableMap<String, Any>? {
@@ -78,12 +84,13 @@ internal object GroupYamlExport {
 
     private fun finish(
         proxies: List<Map<String, Any?>>, omitted: Int, readTemplate: () -> String?, script: GroupYamlScript?,
+        sidebandOverrides: Map<String, Any?>,
     ): Result {
         val nodes = script?.nodes(proxies) ?: proxies
         val lost = omitted + (proxies.size - nodes.size).coerceAtLeast(0)
         if (nodes.isEmpty()) return Result(null, lost)
         val notice = if (lost == 0) "" else "# Omitted $lost node(s) that could not be converted faithfully.\n"
-        return Result(notice + GroupYamlDocument.render(readTemplate(), nodes), lost)
+        return Result(notice + GroupYamlDocument.render(readTemplate(), nodes, sidebandOverrides = sidebandOverrides), lost)
     }
 
     private fun proxy(bean: AbstractBean): MutableMap<String, Any>? {

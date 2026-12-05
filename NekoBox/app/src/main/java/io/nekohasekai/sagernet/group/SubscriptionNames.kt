@@ -12,6 +12,7 @@ internal object SubscriptionNames {
     private val bodyTitle = Regex("""^[\t ]*#[\t ]*profile-title[\t ]*:[\t ]*(.*)$""", RegexOption.IGNORE_CASE)
     private val percentEscape = Regex("%[0-9a-fA-F]{2}")
     private val fileSuffix = Regex("""\.(?:yaml|yml|json|txt|conf)$""", RegexOption.IGNORE_CASE)
+    private val localCompoundSuffix = Regex("""\.(?:yaml|yml|json|txt|conf|ini|toml|csv|wg|base64)\.zip$""", RegexOption.IGNORE_CASE)
     private val dispositionParameter = Regex(""";[\t ]*([^=;\s]+)[\t ]*=[\t ]*(?:"((?:\\.|[^"\\])*)"|([^";]*))(?=[\t ]*(?:;|$))""")
     private val quotedPair = Regex("""\\(["\\])""")
 
@@ -25,6 +26,17 @@ internal object SubscriptionNames {
 
     fun afterRefresh(current: String?, suggested: String?): String? =
         if (needsTitle(current)) suggested ?: current else current
+
+    fun fromLocalFile(displayName: String?): String? {
+        val leaf = displayName?.substringAfterLast('/')?.substringAfterLast('\\')?.trim() ?: return null
+        val compound = localCompoundSuffix.find(leaf)
+        val stem = if (compound != null) leaf.substring(0, compound.range.first) else {
+            val dot = leaf.lastIndexOf('.')
+            if (dot < 0 || !leaf.substring(dot + 1).any(Char::isLetter)) leaf
+            else leaf.substring(0, dot)
+        }
+        return validTitle(stem)
+    }
 
     fun fromLinkHints(name: String?, fragment: String?): String? = validTitle(name) ?: validTitle(fragment)
 

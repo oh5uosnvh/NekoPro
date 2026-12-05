@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.GroupOrder
+import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.backup.BackupRepository
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
@@ -18,6 +19,28 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class NodeCardOrderInstrumentedTest {
+    @Test fun originalOrderUsesStoredRanksAndNotDelayInMyGroup() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, SagerDatabase::class.java).build()
+        try {
+            val group = ProxyGroup(id = 1, name = "My group", type = GroupType.BASIC, order = GroupOrder.BY_DELAY)
+            db.groupDao().createGroup(group)
+            val dao = db.proxyDao()
+            dao.insert(listOf(30L, 10L, 20L).mapIndexed { index, id ->
+                ProxyEntity(id = id, groupId = group.id, userOrder = index + 1L,
+                    status = 1, ping = 30 - index * 10).apply {
+                    putBean(SOCKSBean().applyDefaultValues())
+                }
+            })
+            assertEquals(listOf(20L, 10L, 30L), dao.getIdsByGroupByDelay(group.id))
+            db.groupDao().updateOrder(group.id, GroupOrder.ORIGIN)
+            assertEquals(GroupOrder.ORIGIN, db.groupDao().getOrder(group.id))
+            assertEquals(listOf(30L, 10L, 20L), dao.getIdsByGroup(group.id))
+        } finally {
+            db.close()
+        }
+    }
+
     @Test fun syntheticBackupOrdersSurviveRequeryAndLeaveLiveFieldsIntact() {
         // Same version-1 groups/profiles parcel envelope as the supplied backup. This fixture
         // constructs every field and only writes to an in-memory Room database.

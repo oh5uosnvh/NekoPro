@@ -38,7 +38,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_candidates_title"));
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_manager_hosts_candidates"));
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
-        assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group)"));
+        assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group, incoming)"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
         assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
         assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));

@@ -7,7 +7,9 @@ import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupHosts
 import io.nekohasekai.sagernet.group.GroupHostMapping
 import moe.matsuri.nb4a.SingBoxOptionsUtil
 
@@ -22,6 +24,7 @@ interface ConfigBuildEnvironment {
         }
     fun groupNodeDns(group: ProxyGroup): List<String> = group.effectiveNodeDnsList()
     fun groupDohSource(group: ProxyGroup): String? = null
+    fun importedGroupDohSource(group: ProxyGroup): String? = group.importedDnsYaml
     fun profiles(ids: List<Long>): List<ProxyEntity> = SagerDatabase.proxyDao.getEntities(ids)
     fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
     fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)
@@ -50,24 +53,33 @@ interface ConfigBuildEnvironment {
 }
 
 internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy = group.effectiveDohPolicy {
-    if (group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
+    if (group.manualNodeDns() != null || group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
         group.subscription?.autoAdoptNodeDns != true)) return@effectiveDohPolicy GroupDnsPolicy.Empty
-    val source = groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty
+    val stored = importedGroupDohSource(group)
+    val source = if (stored == null) groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty else null
     val nodes = groupProfiles(group.id).flatMap { GroupHostMapping.entryAddresses(it.requireBean()) }
-    ClashDnsCandidates.parse(source, nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
-        .privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+    val profile = if (stored != null) {
+        io.nekohasekai.sagernet.group.GroupYamlSidebands.stored(stored, null).dnsProjection(nodes)
+    } else {
+        ClashDnsCandidates.parse(checkNotNull(source), nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
+    }
+    profile?.privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
 }
 
 internal fun ConfigBuildEnvironment.unscopedNodeDns(group: ProxyGroup, policy: GroupDnsPolicy): List<String> =
-    // A legacy adopted list is a projection of the policy, not a default resolver.
-    if (!policy.isEmpty && group.dohOverride == null && group.manualNodeDns() == null) emptyList()
+    // An imported policy/adopted list is never a default resolver for another hostname.
+    if ((!policy.isEmpty || importedGroupDohSource(group) != null) && group.dohOverride == null && group.manualNodeDns() == null) emptyList()
     else groupNodeDns(group)
 
 internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
-    override fun groupHosts(group: ProxyGroup): Map<String, List<String>> =
-        if (group.type == io.nekohasekai.sagernet.GroupType.SUBSCRIPTION || group.hostsOverride != null)
-            super.groupHosts(group) // preserve subscription Hosts used by application lookups, too
-        else io.nekohasekai.sagernet.group.GroupDnsManagement.inheritedHosts(group)
+    override fun groupHosts(group: ProxyGroup): Map<String, List<String>> {
+        val hosts = GroupDnsManagement.effectiveHosts(group, io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id))
+        // Imported basic-group Hosts are node-local; preserve subscription application Hosts
+        // and explicitly edited Hosts with their existing scope.
+        return if (group.type == GroupType.BASIC && group.hostsOverride == null && hosts.isNotEmpty()) {
+            GroupHosts.nodeRelevantHosts(hosts, GroupDnsManagement.nodeAddresses(group.id))
+        } else hosts
+    }
 
     override fun groupDohSource(group: ProxyGroup): String? =
         io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText

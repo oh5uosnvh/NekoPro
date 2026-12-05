@@ -28,6 +28,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.template.BuiltInTemplates.Kind
 import io.nekohasekai.sagernet.template.TemplateText
@@ -168,6 +169,9 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                     val text = input.text.toString()
                     val app = context.applicationContext
                     edit(R.string.built_in_templates_save_failed, { BuiltInTemplates.save(app, kind, text) }) {
+                        if (kind == Kind.FILTER && NodeNameSearch.keywords(text).isEmpty()) {
+                            DataStore.customNodeFilterEnabled = false
+                        }
                         if (kind != Kind.CONFIG) (activity as? MainActivity)?.refreshTemplateOrdering()
                         dismissAllowingStateLoss()
                     }
@@ -276,13 +280,6 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         const val EDITOR_TAG = "built_in_template_editor"
         const val EDITOR_KIND = "kind"
         val templateOrder = listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.FILTER, Kind.SCRIPT)
-
-        fun showFilter(manager: androidx.fragment.app.FragmentManager) {
-            if (manager.isStateSaved || manager.findFragmentByTag(EDITOR_TAG) != null) return
-            EditorDialog().apply {
-                arguments = Bundle().apply { putString(EDITOR_KIND, Kind.FILTER.name) }
-            }.showNow(manager, EDITOR_TAG)
-        }
     }
 }
 

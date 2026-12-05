@@ -154,6 +154,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var routeMode by configurationStore.int("routeMode") { 0 } // 0 = 智能分流 (Rule), 1 = 全局代理 (Global)
     var profileLayoutMode by configurationStore.int("profileLayoutMode") { 0 } // 0 = 单列, 1 = 双列
     var hideFailedNodeCards by configurationStore.boolean("hideFailedNodeCards")
+    var customNodeFilterEnabled by configurationStore.boolean("customNodeFilterEnabled")
 
     // Preserve pre26 integer/float settings while writing decimal values consistently.
     var dragScrollSpeed: Float

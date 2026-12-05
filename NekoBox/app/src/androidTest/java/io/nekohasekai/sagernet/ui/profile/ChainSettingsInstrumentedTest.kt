@@ -117,8 +117,11 @@ class ChainSettingsInstrumentedTest {
                             assertTrue(remove.performClick())
                         }
                         await(scenario) {
-                            it.findViewById<RecyclerView>(R.id.configuration_list).findViewHolderForAdapterPosition(1)
-                                ?.itemView?.findViewById<View>(R.id.chain_hop_empty)?.isShown == true
+                            val list = it.findViewById<RecyclerView>(R.id.configuration_list)
+                            val row = list.findViewHolderForAdapterPosition(1)?.itemView
+                            list.adapter?.itemCount == 2 && row != null &&
+                                row.findViewById<TextView>(R.id.chain_hop_name)?.text == "Exit" &&
+                                row.findViewById<View>(R.id.chain_hop_empty)?.isShown == false
                         }
                         val elapsed = runBlocking { host.testDraftExitLatency("http://127.0.0.1:18765/draft-probe", 5000) }
                         assertTrue(elapsed >= 0)

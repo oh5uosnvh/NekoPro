@@ -6,7 +6,7 @@ internal class ChainDraft private constructor(val slots: List<Long?>) {
     val exitIndex: Int get() = slots.lastIndex
     val hasEmptySlot: Boolean get() = null in slots
 
-    // New chains have three slots. Existing longer chains retain every saved hop.
+    // New chains only have endpoints. Existing longer chains retain every saved hop.
     fun add(profileId: Long): ChainDraft {
         val free = slots.indexOfFirst { it == null }
         return if (free >= 0) replace(free, profileId)
@@ -17,7 +17,7 @@ internal class ChainDraft private constructor(val slots: List<Long?>) {
         ChainDraft(slots.toMutableList().apply { this[index] = profileId })
 
     fun remove(index: Int): ChainDraft = ChainDraft(slots.toMutableList().apply {
-        if (index == 0 || index == 1 || index == exitIndex) this[index] = null
+        if (index == 0 || index == exitIndex) this[index] = null
         else removeAt(index)
     })
 
@@ -30,13 +30,19 @@ internal class ChainDraft private constructor(val slots: List<Long?>) {
 
     companion object {
         fun fromSaved(profileIds: List<Long>) = ChainDraft(when (profileIds.size) {
-            0 -> listOf(null, null, null)
-            1 -> listOf(profileIds[0], null, null)
-            2 -> listOf(profileIds[0], null, profileIds[1])
+            0 -> listOf(null, null)
+            1 -> listOf(profileIds[0], null)
             else -> profileIds.toList()
         })
 
         // Bundle only: persisted ChainBean lists are never padded with a sentinel.
-        fun restore(snapshot: LongArray) = ChainDraft(snapshot.map { it.takeUnless { id -> id == 0L } })
+        fun restore(snapshot: LongArray): ChainDraft {
+            if (snapshot.size < 2) return fromSaved(snapshot.filter { it > 0 })
+            return ChainDraft(buildList {
+                snapshot.forEachIndexed { index, id ->
+                    if (id != 0L || index == 0 || index == snapshot.lastIndex) add(id.takeUnless { it == 0L })
+                }
+            })
+        }
     }
 }

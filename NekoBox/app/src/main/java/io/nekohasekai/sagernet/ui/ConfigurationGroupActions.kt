@@ -9,6 +9,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.group.GroupClipboardExport
+import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupYamlExport
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ktx.*
@@ -111,15 +112,16 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     private suspend fun buildYaml(id: Long, matches: LongArray?): GroupYamlExport.Result {
         val ctx = host.requireContext().applicationContext
         return withContext(Dispatchers.IO) {
-            check(SagerDatabase.groupDao.getById(id) != null)
-            val stored = if (matches == null) SubscriptionConfigStore.read(id) else null
+            val group = checkNotNull(SagerDatabase.groupDao.getById(id))
+            val stored = SubscriptionConfigStore.read(id)
             check(matches != null || stored != null || !SubscriptionConfigStore.hasSourceFiles(id))
             GroupYamlExport.fromSource(
-                stored?.content,
+                stored?.content.takeIf { matches == null },
                 readLocalNodes = { profiles(id, matches).map { it.requireBean() } },
                 readTemplate = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG) },
                 readConversion = { BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.SCRIPT) },
                 parseLink = { parseConfigNodeLinks(it).singleOrNull() },
+                sidebandOverrides = GroupDnsManagement.yamlOverrides(group, stored),
             )
         }
     }

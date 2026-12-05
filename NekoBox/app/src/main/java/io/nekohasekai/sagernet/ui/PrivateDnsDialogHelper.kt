@@ -34,6 +34,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsManagement
 import io.nekohasekai.sagernet.group.GroupHosts
+import io.nekohasekai.sagernet.group.GroupYamlSidebands
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
@@ -219,18 +220,20 @@ object PrivateDnsDialogHelper {
         val dnsNodes = if (group.type == GroupType.BASIC && !source?.inlineNodes.isNullOrEmpty()) {
             checkNotNull(source).inlineNodes
         } else addresses
-        val local = GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)
-        val privatePolicy = local.doh?.privateCandidates()?.privatePolicy
-        // Old adopted URLs are a projection of the source, not a manual private DNS override.
-        val doh = group.dohOverride ?: group.manualNodeDns().orEmpty()
-        val hosts = group.hostsOverride ?: hostsText(if (draftSource == null) {
-            GroupDnsManagement.inheritedHosts(group)
-        } else {
-            source?.hosts(addresses).orEmpty()
-        })
-        val detected = if (group.dohOverride == null && group.manualNodeDns() == null) {
-            privatePolicy?.toEditorText().orEmpty()
-        } else ""
+        val inspected = GroupDnsSourceCandidates.inspect(text, subscription, dnsNodes, addresses, source)
+        val incoming = GroupYamlSidebands.read(draftSource)
+        val imported = GroupDnsManagement.importedDoh(group, dnsNodes, incoming)
+        val inheritedHosts = GroupDnsManagement.inheritedHosts(group, incoming).ifEmpty { inspected.hosts }
+        val local = GroupDnsSourceCandidates(imported ?: inspected.doh,
+            GroupHosts.nodeRelevantHosts(inheritedHosts, addresses))
+        val storedPolicy = GroupDnsManagement.importedDoh(group, dnsNodes)
+            ?.privateCandidates()?.privatePolicy?.toEditorText().orEmpty()
+        val detectedPolicy = local.doh?.privateCandidates()?.privatePolicy?.toEditorText().orEmpty()
+        // A blank saved override is intentional and must never fall back to the imported policy.
+        val override = group.dohOverride ?: group.manualNodeDns()
+        val detected = if (override == null) detectedPolicy else ""
+        val doh = override ?: storedPolicy
+        val hosts = group.hostsOverride ?: hostsText(inheritedHosts)
         val hasDns = GroupDnsTargetPolicy.hasSubscriptionCandidates(local.doh, addresses.isNotEmpty())
         val hasMatchingHosts = runCatching {
             GroupHosts.nodeRelevantHosts(GroupHosts.parseHosts(hosts), addresses).isNotEmpty()

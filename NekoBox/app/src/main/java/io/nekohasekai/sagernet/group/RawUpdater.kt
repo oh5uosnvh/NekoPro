@@ -287,7 +287,9 @@ object RawUpdater : GroupUpdater() {
                 check(current.type == GroupType.SUBSCRIPTION)
                 checkSnapshotRevision(current.id, SubscriptionConfigStore.read(current.id), expectedSnapshotAtMs)
                 val subscription = checkNotNull(current.subscription)
-                val adopted = if (subscription.autoAdoptNodeDns == true) {
+                val adopted = if (subscription.autoAdoptNodeDns == true && current.dohOverride == null &&
+                    current.manualNodeDns() == null
+                ) {
                     extractClashProxyServerNameservers(editorYaml ?: editedText, parsedProxies)
                 } else emptyList()
                 current to commitSubscriptionSnapshot(
@@ -339,19 +341,16 @@ object RawUpdater : GroupUpdater() {
                     checkSnapshotRevision(groupId, stored, expectedSnapshotAtMs)
                     checkNotNull(stored).ownedProfileIds
                 }
+                val sidebands = GroupYamlSidebands.read(editorYaml ?: source)
+                GroupDnsManagement.rememberSidebands(group, sidebands, stored, editor = true)
+                SagerDatabase.groupDao.updateGroup(group)
                 if (ownedIds.isEmpty()) {
                     // Legacy saved sources carry no ownership. Do not infer ownership from card contents.
                     SubscriptionConfigStore.save(groupId, source, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT, editorYaml = editorYaml)
                     storedSource = true
                     return@withTransaction 0
                 }
-                val hosts = if (group.rewriteHosts) {
-                    val inherited = if (group.hostsOverride == null) {
-                        val importedHosts = SubscriptionConfigStore.readImportedHosts(groupId).orEmpty()
-                        runCatching { GroupHosts.fromSubscription(importedHosts) }.getOrDefault(emptyMap())
-                    } else emptyMap()
-                    inherited + GroupHostMapping.effective(group) { editorYaml ?: source }
-                } else emptyMap()
+                val hosts = if (group.rewriteHosts) GroupDnsManagement.effectiveHosts(group, stored, sidebands) else emptyMap()
                 val byId = profiles.associateBy { it.id }
                 val existing = ownedIds.distinct().mapNotNull(byId::get)
                 fun identity(bean: AbstractBean) = ImportedConfigProfiles.Identity(
@@ -416,9 +415,10 @@ object RawUpdater : GroupUpdater() {
             }
         }
         val link = subscription.link.orEmpty().trim()
-        // Once a scoped resolver is in use, an automatic refresh must not replace its snapshot
-        // with a response that omits the policy. A new/legacy group can still accept nodes and Hosts.
-        val requireAdoptedDns = !byUser && proxyGroup.requiresNodeDnsAdoption()
+        // Missing DNS does not invalidate a usable feed. Commit backfills the old snapshot
+        // before replacing it, independently of the group’s runtime/auto-adopt switches.
+        val adoptDns = subscription.autoAdoptNodeDns == true && proxyGroup.dohOverride == null &&
+            proxyGroup.manualNodeDns() == null
         var adoptedNodeDnsCandidate: List<String> = emptyList()
         var proxies: List<AbstractBean>
         var downloadedRawText: String? = null
@@ -441,10 +441,7 @@ object RawUpdater : GroupUpdater() {
                 error(app.getString(R.string.group_dns_candidates_refresh_failed))
             }
             if (proxies.isEmpty()) error(app.getString(R.string.no_proxies_found_in_subscription))
-            if (subscription.autoAdoptNodeDns == true) {
-                adoptedNodeDnsCandidate = extractClashProxyServerNameservers(contentText, proxies)
-            }
-            if (requireAdoptedDns && adoptedNodeDnsCandidate.isEmpty()) error(app.getString(R.string.group_dns_candidates_auto_missing))
+            if (adoptDns) adoptedNodeDnsCandidate = extractClashProxyServerNameservers(contentText, proxies)
             downloadedRawText = contentText
             winningUserAgent = "content-uri"
         } else {
@@ -454,37 +451,31 @@ object RawUpdater : GroupUpdater() {
             val candidateUserAgents = buildList {
                 subscription.customUserAgent?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
                 addAll(DNS_CANDIDATE_USER_AGENTS)
-                if (!requireAdoptedDns) {
-                    add(USER_AGENT)
-                    add("v2rayN/7.8.2")
-                    add("sing-box/1.14.0")
-                }
+                add(USER_AGENT)
+                add("v2rayN/7.8.2")
+                add("sing-box/1.14.0")
             }.distinct()
 
             val failedStages = mutableSetOf<SubscriptionRefreshSelector.Stage>()
-            val selected = try {
-                SubscriptionRefreshSelector.select(
-                    candidateUserAgents, subscription.autoAdoptNodeDns == true, requireAdoptedDns,
-                    fetch = { ua ->
-                        withSubscriptionResponse(link, ua, forceProxy) { response ->
-                            SubscriptionRefreshSelector.Response(
-                                readBoundedResponseText(response),
-                                Util.getStringBox(response.getHeader("Subscription-Userinfo")),
-                                Util.getStringBox(response.getHeader("profile-title")),
-                                Util.getStringBox(response.getHeader("content-disposition")),
-                            )
-                        }
-                    },
-                    parse = { parseSubscription(it).orEmpty() },
-                    addresses = GroupHostMapping::entryAddresses,
-                    onFailure = { stage ->
-                        failedStages.add(stage)
-                        Logs.d("Subscription refresh failed at ${stage.name.lowercase()} (proxy required: $forceProxy)")
-                    },
-                )
-            } catch (_: SubscriptionRefreshSelector.MissingRequiredDns) {
-                error(app.getString(R.string.group_dns_candidates_auto_missing))
-            } ?: error(app.getString(when {
+            val selected = SubscriptionRefreshSelector.select(
+                candidateUserAgents, adoptDns, requireAdoptedDns = false,
+                fetch = { ua ->
+                    withSubscriptionResponse(link, ua, forceProxy) { response ->
+                        SubscriptionRefreshSelector.Response(
+                            readBoundedResponseText(response),
+                            Util.getStringBox(response.getHeader("Subscription-Userinfo")),
+                            Util.getStringBox(response.getHeader("profile-title")),
+                            Util.getStringBox(response.getHeader("content-disposition")),
+                        )
+                    }
+                },
+                parse = { parseSubscription(it).orEmpty() },
+                addresses = GroupHostMapping::entryAddresses,
+                onFailure = { stage ->
+                    failedStages.add(stage)
+                    Logs.d("Subscription refresh failed at ${stage.name.lowercase()} (proxy required: $forceProxy)")
+                },
+            ) ?: error(app.getString(when {
                 SubscriptionRefreshSelector.Stage.PARSE in failedStages -> R.string.subscription_refresh_parse_failed
                 SubscriptionRefreshSelector.Stage.EMPTY in failedStages -> R.string.no_proxies_found_in_subscription
                 forceProxy -> R.string.subscription_refresh_proxy_download_failed
@@ -529,6 +520,12 @@ object RawUpdater : GroupUpdater() {
         editorYaml: String? = null,
     ): Int {
         val savedManualDns = proxyGroup.manualNodeDns()
+        val previousSource = SubscriptionConfigStore.read(proxyGroup.id)
+        val parsedSidebands = GroupYamlSidebands.read(editorYaml ?: rawSource?.first)
+        val sidebands = if (rawSource?.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
+            parsedSidebands.withoutOverrides(proxyGroup.dohOverride ?: savedManualDns, proxyGroup.hostsOverride)
+        else parsedSidebands
+        val effectiveHosts = GroupDnsManagement.effectiveHosts(proxyGroup, previousSource, sidebands)
         val templateRules = BuiltInTemplates.rules(app)
         val proxiesMap = LinkedHashMap<String, AbstractBean>()
         for (proxy in initialProxies) {
@@ -549,9 +546,15 @@ object RawUpdater : GroupUpdater() {
         if (subscription.forceResolve == true && !proxyGroup.rewriteHosts && savedManualDns == null &&
             adoptedNodeDnsCandidate.isEmpty() && proxyGroup.effectiveNodeDnsList().isEmpty()
         ) {
-            val hosts = GroupHostMapping.effective(proxyGroup) { editorYaml ?: rawSource?.first.orEmpty() }
-            val unconfigured = if (hosts.isEmpty()) proxies else proxies.filter { bean ->
-                GroupHosts.nodeRelevantHosts(hosts, GroupHostMapping.entryAddresses(bean)).isEmpty()
+            val addresses = proxies.flatMap(GroupHostMapping::entryAddresses)
+            val importedPolicy = if (proxyGroup.dohEnabled && proxyGroup.dohOverride == null && subscription.autoAdoptNodeDns == true) {
+                GroupDnsManagement.importedDoh(proxyGroup, addresses, sidebands)?.privateCandidates()?.privatePolicy
+            } else null
+            val manualPolicy = proxyGroup.effectiveDohPolicy()
+            val unconfigured = proxies.filter { bean ->
+                val entries = GroupHostMapping.entryAddresses(bean)
+                entries.none { manualPolicy.matchesNode(it) || importedPolicy?.matchesNode(it) == true } &&
+                    GroupHosts.nodeRelevantHosts(effectiveHosts, entries).isEmpty()
             }
             if (unconfigured.isNotEmpty()) forceResolve(unconfigured, proxyGroup.id)
         }
@@ -589,10 +592,7 @@ object RawUpdater : GroupUpdater() {
         Logs.d("New profiles: ${proxies.size}")
         val nameMap = proxies.associateBy { bean -> bean.displayName() }
         if (proxyGroup.rewriteHosts) {
-            val hosts = GroupHostMapping.effective(proxyGroup) {
-                editorYaml ?: rawSource?.first ?: SubscriptionConfigStore.read(proxyGroup.id)?.configurationText.orEmpty()
-            }
-            nameMap.values.forEach { GroupHostMapping.rewrite(it, hosts, true) }
+            nameMap.values.forEach { GroupHostMapping.rewrite(it, effectiveHosts, true) }
         }
         Logs.d("Unique profiles: ${nameMap.size}")
 
@@ -669,7 +669,6 @@ object RawUpdater : GroupUpdater() {
             }
         }
 
-        val previousSource = if (rawSource != null) SubscriptionConfigStore.read(proxyGroup.id) else null
         var storedSource = false
         try {
             SagerDatabase.instance.withTransaction {
@@ -701,7 +700,10 @@ object RawUpdater : GroupUpdater() {
                     }
                 }
 
-                subscription.adoptedNodeDns = adoptedNodeDnsCandidate.joinToString("\n")
+                if (rawSource != null) GroupDnsManagement.rememberSidebands(currentGroup, parsedSidebands, previousSource,
+                    editor = rawSource.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
+                subscription.adoptedNodeDns = adoptedNodeDnsCandidate.takeIf { it.isNotEmpty() }?.joinToString("\n")
+                    ?: currentGroup.subscription?.adoptedNodeDns
                 subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
                 proxyGroup.name = SubscriptionNames.afterRefresh(currentGroup.name, suggestedTitle)
                 proxyGroup.order = currentGroup.order

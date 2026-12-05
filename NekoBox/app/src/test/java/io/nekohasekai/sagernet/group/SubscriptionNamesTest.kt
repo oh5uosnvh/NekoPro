@@ -10,6 +10,16 @@ import org.junit.Test
 class SubscriptionNamesTest {
     private val legacyPlaceholder = "Subscription #1700000000000"
 
+    @Test fun localFileTitleRemovesFormatSuffixButKeepsDotsAndExtensionlessNames() {
+        assertEquals("宇宙速度", SubscriptionNames.fromLocalFile("宇宙速度.YAML"))
+        assertEquals("机场.备用", SubscriptionNames.fromLocalFile("folder/机场.备用.yMl"))
+        assertEquals("Provider.v2", SubscriptionNames.fromLocalFile("C:\\Download\\Provider.v2.yaml.ZIP"))
+        assertEquals("Provider", SubscriptionNames.fromLocalFile("Provider.custom"))
+        assertEquals("Provider", SubscriptionNames.fromLocalFile("Provider"))
+        assertNull(SubscriptionNames.fromLocalFile(".json"))
+        assertNull(SubscriptionNames.fromLocalFile(null))
+    }
+
     @Test
     fun unnamedSubscriptionsDisplayFallbackWithoutStoringIt() {
         for (unnamed in listOf(null, "", "  ", legacyPlaceholder)) {

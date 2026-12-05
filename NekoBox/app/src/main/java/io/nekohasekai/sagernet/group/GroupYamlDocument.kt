@@ -81,6 +81,7 @@ internal object GroupYamlDocument {
     fun render(
         template: String?, generated: List<Map<String, Any?>>, editor: Boolean = false,
         retainedFields: Map<*, *> = emptyMap<Any?, Any?>(),
+        sidebandOverrides: Map<String, Any?> = emptyMap(),
     ): String {
         val config = readTemplate(template)
         val nodes = config.objects("proxies")
@@ -111,8 +112,30 @@ internal object GroupYamlDocument {
                 group["include-all-proxies"] = true
             }
         }
-        val options = DumperOptions().apply { defaultFlowStyle = DumperOptions.FlowStyle.BLOCK }
-        return Yaml(options).dump(config)
+        applySidebands(config, sidebandOverrides)
+        return GroupHosts.dump(config)
+    }
+
+    fun overlaySidebands(source: String, sidebands: Map<String, Any?>): String {
+        if (sidebands.isEmpty()) return source
+        val root = GroupHosts.loadDocument(source.removePrefix("\uFEFF"))
+        if (sidebands.all { (key, value) -> if (value == null) key !in root else orderedEquals(root[key], value) }) return source
+        return GroupHosts.dump(root.toMutableMap().also { applySidebands(it, sidebands) })
+    }
+
+    private fun orderedEquals(old: Any?, new: Any?): Boolean = when {
+        old is Map<*, *> && new is Map<*, *> -> old.size == new.size &&
+            old.entries.zip(new.entries).all { (a, b) -> a.key == b.key && orderedEquals(a.value, b.value) }
+        old is List<*> && new is List<*> -> old.size == new.size && old.indices.all { orderedEquals(old[it], new[it]) }
+        else -> old == new
+    }
+
+    private fun <K> applySidebands(config: MutableMap<K, Any?>, sidebands: Map<String, Any?>) {
+        for ((key, value) in sidebands) {
+            @Suppress("UNCHECKED_CAST") // YAML root keys can be heterogeneous, sideband keys are always strings.
+            val field = key as K
+            if (value == null) config.remove(field) else config[field] = value
+        }
     }
 
     private fun Map<Any?, Any?>.isEmptyList(key: String) = when (val value = this[key]) {

@@ -23,7 +23,10 @@ class BackupRestoreInstrumentedTest {
 
     private fun seed() {
         BackupRepository.restore(BackupRepository.RestorePlan(emptyList(), listOf(ProxyGroup(id = 42, name = "before",
-            hostsOverride = "private.example: 192.0.2.42", applyHosts = false, outboundDns = "https://dns.example?token=fixture")),
+            hostsOverride = "private.example: 192.0.2.42", applyHosts = false,
+            outboundDns = "https://dns.example?token=fixture", dohOverride = "",
+            importedDnsYaml = "nameserver: [https://resolver.example/dns-query]",
+            importedHostsYaml = "source.example: 192.0.2.43")),
             listOf(RuleEntity(id = 41, name = "before", domains = "example.test")), listOf(setting("before"))))
     }
 
@@ -35,6 +38,9 @@ class BackupRestoreInstrumentedTest {
         assertEquals("private.example: 192.0.2.42", plan.groups!!.single().hostsOverride)
         assertFalse(plan.groups.single().applyHosts)
         assertEquals("https://dns.example?token=fixture", plan.groups.single().outboundDns)
+        assertEquals("", plan.groups.single().dohOverride)
+        assertEquals("nameserver: [https://resolver.example/dns-query]", plan.groups.single().importedDnsYaml)
+        assertEquals("source.example: 192.0.2.43", plan.groups.single().importedHostsYaml)
         assertEquals("fixture-only", plan.settings!!.first { it.key == "webdavPassword" }.string)
         BackupRepository.restore(plan)
         assertEquals(exported, BackupRepository.export(all))

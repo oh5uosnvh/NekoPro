@@ -88,7 +88,7 @@ internal object ClashDnsCandidates {
     )
     private val publicDohAddresses = setOf(
         "1.0.0.1", "1.1.1.1", "8.8.4.4", "8.8.8.8", "9.9.9.9", "149.112.112.112",
-        "208.67.222.222", "208.67.220.220", "223.5.5.5", "223.6.6.6", "119.29.29.29",
+        "208.67.222.222", "208.67.220.220", "223.5.5.5", "223.6.6.6", "119.29.29.29", "114.114.114.114",
         "2606:4700:4700::1111", "2606:4700:4700::1001", "2001:4860:4860::8844",
         "2001:4860:4860::8888", "2620:fe::fe", "2620:fe::9",
     ).mapTo(hashSetOf(), InetAddresses::forString)
@@ -187,9 +187,15 @@ internal object ClashDnsCandidates {
 
     fun snapshotPolicy(text: String, addresses: Collection<String>): SnapshotPolicy {
         val profile = parse(text, addresses)
-        return SnapshotPolicy(profile.auto, profile.recommended.isNotEmpty() ||
-            GroupHosts.fromImportedFile(text, addresses).isNotEmpty())
+        val sidebands = GroupYamlSidebands.read(text)
+        return SnapshotPolicy(profile.auto, profile.recommended.isNotEmpty() || profile.matchesPrivateNode ||
+            sidebands.dns?.let { dns -> clashCategories.any { it.key in dns } } == true ||
+            !sidebands.hosts.isNullOrEmpty())
     }
+
+    /** Recompute relevance for the group's current nodes from persisted source YAML. */
+    fun parseImportedYamlDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile =
+        parseClashDns(dns, nodeAddresses, fullProfile = true)
 
     private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>, fullProfile: Boolean): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }

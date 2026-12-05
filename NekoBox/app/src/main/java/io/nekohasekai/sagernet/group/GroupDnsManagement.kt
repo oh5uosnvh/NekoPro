@@ -5,9 +5,11 @@ import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
+import io.nekohasekai.sagernet.database.ProfileBulkImport
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.fmt.AbstractBean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.SingBoxDnsServerParser
@@ -26,46 +28,92 @@ object GroupDnsManagement {
     ): Map<String, List<String>> = current.filterKeys { it !in candidates || it in selected } +
         candidates.filterKeys { it in selected && it !in current }
 
-    /** Records the original body of the latest successful single-document import into a basic group. */
-    suspend fun rememberImportedConfig(
-        groupId: Long,
-        content: String,
-        importedHosts: Map<String, List<String>> = emptyMap(),
-        ownedProfileIds: List<Long> = emptyList(),
+    /** Backfill from older source/ZIP snapshots before an update can replace them. */
+    private fun imported(group: ProxyGroup, stored: StoredSubscriptionConfig?): GroupYamlSidebands {
+        val legacy = if (group.importedDnsYaml == null || group.importedHostsYaml == null) {
+            GroupYamlSidebands.read(SubscriptionConfigStore.readImportedHosts(group.id), allowFragment = true)
+                .merged(GroupYamlSidebands.read(stored?.configurationText, allowFragment = group.type == GroupType.SUBSCRIPTION))
+        } else GroupYamlSidebands.Empty
+        return GroupYamlSidebands.stored(group.importedDnsYaml, group.importedHostsYaml).withFallback(legacy)
+    }
+
+    /** Stage settings on the same Room row as the successful node update. */
+    internal fun rememberSidebands(
+        group: ProxyGroup, incoming: GroupYamlSidebands, previous: StoredSubscriptionConfig?, editor: Boolean = false,
     ) {
-        require(content.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) {
-            "Configuration exceeds 8 MiB"
-        }
+        // The YAML editor displays effective overrides. Saving that view must not turn a
+        // manager override into imported provider data or discard the masked original.
+        val original = if (editor) incoming.withoutOverrides(group.dohOverride ?: group.manualNodeDns(), group.hostsOverride)
+            else incoming
+        val merged = imported(group, previous).merged(original)
+        GroupYamlSidebands.serialize(merged.dns)?.let { group.importedDnsYaml = it }
+        GroupYamlSidebands.serialize(merged.hosts)?.let { group.importedHostsYaml = it }
+    }
+
+    internal fun importedDoh(
+        group: ProxyGroup, nodes: Collection<String>, incoming: GroupYamlSidebands = GroupYamlSidebands.Empty,
+    ): ClashDnsCandidates.Profile? = imported(group, SubscriptionConfigStore.read(group.id)).merged(incoming).dnsProjection(nodes)
+
+    internal fun inheritedHosts(group: ProxyGroup, incoming: GroupYamlSidebands = GroupYamlSidebands.Empty): Map<String, List<String>> =
+        imported(group, SubscriptionConfigStore.read(group.id)).merged(incoming).hostsProjection()
+
+    internal fun effectiveHosts(
+        group: ProxyGroup, stored: StoredSubscriptionConfig?, incoming: GroupYamlSidebands = GroupYamlSidebands.Empty,
+    ): Map<String, List<String>> = group.hostsOverride?.let(GroupHosts::parseHosts)
+        ?: imported(group, stored).merged(incoming).hostsProjection(forRuntime = true)
+
+    /** A null override inherits; a blank one also masks fields embedded in the original YAML. */
+    internal fun yamlOverrides(group: ProxyGroup, stored: StoredSubscriptionConfig?): Map<String, Any?> =
+        imported(group, stored).yamlOverrides(group.dohOverride ?: group.manualNodeDns(), group.hostsOverride)
+
+    internal suspend fun rememberImportedConfig(groupId: Long, content: String, ownedProfileIds: List<Long>) {
+        require(content.encodeToByteArray().size <= SubscriptionConfigFileStore.MAX_CONFIG_BYTES)
         update(groupId, notify = false) { group ->
             check(group.type == GroupType.BASIC)
-            rememberHosts(group, importedHosts)
+            rememberSidebands(group, GroupYamlSidebands.read(content), SubscriptionConfigStore.read(groupId))
             SubscriptionConfigStore.save(groupId, content, SubscriptionConfigStore.IMPORT_USER_AGENT, ownedProfileIds)
         }
     }
 
-    suspend fun rememberImportedHosts(groupId: Long, mappings: Map<String, List<String>>) {
-        if (mappings.isEmpty()) return
-        update(groupId) { group ->
-            check(group.type == GroupType.BASIC)
-            rememberHosts(group, mappings)
+    internal suspend fun importProfiles(
+        groupId: Long,
+        nodes: List<AbstractBean>,
+        sidebands: GroupYamlSidebands,
+        source: String?,
+        fileName: String? = null,
+    ): List<Long> {
+        check(GroupUpdater.updating.add(groupId)) { "Group update in progress" }
+        var previous: StoredSubscriptionConfig? = null
+        var storedSource = false
+        val ids = try {
+            ProfileBulkImport.insert(SagerDatabase.instance, groupId, nodes, beforeInsert = { group ->
+                check(group.type == GroupType.BASIC)
+                previous = SubscriptionConfigStore.read(groupId)
+                val title = SubscriptionNames.fromLocalFile(fileName)
+                // The first successful file import names a new group, never the built-in group
+                // or an existing collection receiving additional nodes.
+                if (title != null && !group.ungrouped && previous == null && SagerDatabase.proxyDao.countByGroup(groupId) == 0L) {
+                    group.name = title
+                }
+                rememberSidebands(group, sidebands, previous)
+                val hosts = if (group.rewriteHosts) effectiveHosts(group, previous, GroupYamlSidebands.Empty) else emptyMap()
+                if (hosts.isNotEmpty()) nodes.forEach { GroupHostMapping.rewrite(it, hosts, true) }
+                SagerDatabase.groupDao.updateGroup(group)
+            }, afterInsert = { inserted ->
+                if (source != null) {
+                    SubscriptionConfigStore.save(groupId, source, SubscriptionConfigStore.IMPORT_USER_AGENT, inserted)
+                    storedSource = true
+                }
+            })
+        } catch (e: Throwable) {
+            if (storedSource) runCatching { SubscriptionConfigStore.restore(groupId, previous) }
+            throw e
+        } finally {
+            GroupUpdater.updating.remove(groupId)
         }
-    }
-
-    private fun rememberHosts(group: ProxyGroup, mappings: Map<String, List<String>>) {
-        val merged = inheritedHosts(group).toMutableMap().apply { putAll(mappings) }
-        if (merged.isEmpty()) return
-        val snapshot = GroupHosts.dump(mapOf("hosts" to GroupHosts.parseHosts(GroupHosts.dump(merged))))
-        SubscriptionConfigStore.saveImportedHosts(group.id, snapshot)
-    }
-
-    fun inheritedHosts(group: ProxyGroup): Map<String, List<String>> {
-        fun hosts(text: String?) = text?.let {
-            runCatching { GroupHosts.fromSubscription(it) }.getOrDefault(emptyMap())
-        }.orEmpty()
-        val candidates = hosts(SubscriptionConfigStore.readImportedHosts(group.id)) +
-            hosts(SubscriptionConfigStore.read(group.id)?.configurationText)
-        if (candidates.isEmpty()) return emptyMap()
-        return GroupHosts.nodeRelevantHosts(candidates, nodeAddresses(group.id))
+        GroupManager.postReload(groupId)
+        GroupManager.postUpdate(groupId)
+        return ids
     }
 
     internal fun nodeAddresses(groupId: Long): List<String> = SagerDatabase.proxyDao.getByGroup(groupId).flatMap {
@@ -88,7 +136,10 @@ object GroupDnsManagement {
             }
         }
         update(groupId) { group ->
-            if (doh != null) group.dohOverride = doh.trim()
+            if (doh != null) {
+                group.dohOverride = doh.trim()
+                if (doh.isBlank()) group.saveManualNodeDns("")
+            }
             if (dohEnabled != null) group.dohEnabled = dohEnabled
             if (hosts != null && group.hostsOverride != hosts.trim()) {
                 group.hostsOverride = hosts.trim()
@@ -158,7 +209,7 @@ object GroupDnsManagement {
                 SagerDatabase.instance.withTransaction {
                     val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
                     val result = change(group)
-                    if (notify) SagerDatabase.groupDao.updateGroup(group)
+                    SagerDatabase.groupDao.updateGroup(group)
                     group to result
                 }
             } finally {

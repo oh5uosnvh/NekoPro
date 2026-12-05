@@ -85,7 +85,7 @@
                         android:contentDescription="@string/chain_remove_hop"
                         android:padding="12dp"
                         android:scaleType="centerInside"
-                        app:srcCompat="@drawable/ic_chain_remove" />
+                        app:srcCompat="@drawable/ic_action_delete" />
                 </LinearLayout>
             </FrameLayout>
         </com.google.android.material.card.MaterialCardView>

@@ -86,9 +86,14 @@ class NativeConfigurationBehaviorTest {
         ), children("action_misc"))
         assertEquals(listOf("action_order_custom", "action_node_filter"), children("action_node_custom"))
         val order = items.getValue("action_order").getElementsByTagName("item")
-        assertEquals(listOf("action_order_by_name", "action_order_by_delay", "action_layout_single",
+        assertEquals(listOf("action_order_origin", "action_order_by_name", "action_order_by_delay", "action_layout_single",
             "action_layout_double", "action_hide_failed_nodes"),
             (0 until order.length).map { id(order.item(it) as Element) })
+        val original = items.getValue("action_order_origin")
+        assertEquals("@string/group_order_origin", original.getAttribute("android:title"))
+        assertEquals("true", original.getAttribute("android:checked"))
+        assertEquals("single", (original.parentNode as Element).getAttribute("android:checkableBehavior"))
+        assertEquals("true", items.getValue("action_node_filter").getAttribute("android:checkable"))
         assertEquals("true", items.getValue("action_always_show_address").getAttribute("android:checkable"))
         assertFalse(items.containsKey("action_route_mode"))
         assertFalse(items.containsKey("action_edit_subscription_config"))
@@ -100,6 +105,29 @@ class NativeConfigurationBehaviorTest {
             assertFalse("Removed action $key", items.containsKey(key))
         }
         assertTrue(children("action_manual_input").contains("action_add_xhttp"))
+    }
+    @Test fun configurationMenuPersistsOriginalOrderAndRejectsAnInvalidFilter() {
+        val retained = source.substringAfter("keepOpen = setOf(").substringBefore("))")
+        assertTrue(retained.contains("R.id.action_order_origin"))
+        assertTrue(retained.contains("R.id.action_node_filter"))
+        val original = source.substringAfter("origin?.setOnMenuItemClickListener").substringBefore("byName?.setOnMenuItemClickListener")
+        assertTrue(original.contains("setGroupOrder(menu, GroupOrder.ORIGIN)"))
+        val persist = source.substringAfter("private fun setGroupOrder(").substringBefore("fun checkOrderMenu(")
+        assertTrue(persist.contains("GroupManager.updateGroup(group)"))
+        assertFalse(source.contains("action_order_origin)?.isVisible"))
+        val toggle = source.substringAfter("R.id.action_node_filter ->").substringBefore("R.id.action_hide_failed_nodes ->")
+        assertTrue(toggle.contains("NodeFilterPolicy.toggledState(DataStore.customNodeFilterEnabled)"))
+        assertTrue(toggle.contains(".setMessage(R.string.node_custom_filter_required)"))
+        assertTrue(toggle.contains("DataStore.customNodeFilterEnabled = enabled"))
+        assertTrue(toggle.contains("item.isChecked = enabled"))
+        assertFalse(toggle.contains("BuiltInTemplatesFragment"))
+        assertTrue(source.contains("findItem(R.id.action_node_filter)?.isChecked = DataStore.customNodeFilterEnabled"))
+        assertEquals(2, Regex("NodeFilterPolicy\\.activeKeywords\\(").findAll(source).count())
+        val resources = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File(app, "src/main/res/values-zh-rCN/strings.xml")).getElementsByTagName("string")
+        val warning = (0 until resources.length).map { resources.item(it) as Element }
+            .single { it.getAttribute("name") == "node_custom_filter_required" }
+        assertEquals("请在自定义过滤选项输入过滤信息！", warning.textContent)
     }
     @Test fun bothMethodsUseOneFrozenRequestAndGuardedBatch() {
         val reserved = source.substringAfter("private fun startReservedLatencyTest(").substringBefore("private fun emptyLatencyMessage(")

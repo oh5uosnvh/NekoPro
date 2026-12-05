@@ -33,19 +33,25 @@ data class ProxyGroup(
     @ColumnInfo(defaultValue = "1") var dohEnabled: Boolean = true,
     @ColumnInfo(defaultValue = "0") var rewriteHosts: Boolean = false,
     var connectionTestOverride: String? = null,
+    // Original YAML fields, independently persisted even when a manual override masks them.
+    var importedDnsYaml: String? = null,
+    var importedHostsYaml: String? = null,
 ) : Serializable() {
 
     @Transient
     var export = false
 
     /** 返回组级手填 DNS；未编辑的旧订阅仍可使用原来的手填值。 */
-    fun manualNodeDns(): String? = outboundDns?.trim()?.takeIf { it.isNotEmpty() }
-        ?: subscription?.nodeDns?.trim()?.takeIf { type == GroupType.SUBSCRIPTION && it.isNotEmpty() }
+    fun manualNodeDns(): String? = if (dohOverride?.isBlank() == true) null else
+        outboundDns?.trim()?.takeIf { it.isNotEmpty() }
+            ?: subscription?.nodeDns?.trim()?.takeIf { type == GroupType.SUBSCRIPTION && it.isNotEmpty() }
 
     /** 保存组级 DNS，清掉旧字段，避免用户清空输入后又意外恢复旧值。 */
     fun saveManualNodeDns(value: String) {
         outboundDns = value.trim().takeIf { it.isNotEmpty() }
         subscription?.nodeDns = ""
+        // A newly entered manual resolver is an explicit choice after a manager clear.
+        if (outboundDns != null && dohOverride?.isBlank() == true) dohOverride = null
     }
 
     /** 返回拨号时使用的解析器列表（每行一个端点）；手填优先，自动采纳仅对订阅组有效。 */
@@ -91,8 +97,12 @@ data class ProxyGroup(
             output.writeInt(type)
             subscriptionDescriptor.serializeForShare(output)
         } else {
-            // Keep emitting the old version for groups without a test override.
-            output.writeInt(if (connectionTestOverride == null) 4 else 5)
+            val version = when {
+                importedDnsYaml != null || importedHostsYaml != null -> 6
+                connectionTestOverride != null -> 5
+                else -> 4
+            }
+            output.writeInt(version)
             output.writeLong(id)
             output.writeLong(userOrder)
             output.writeBoolean(ungrouped)
@@ -115,7 +125,11 @@ data class ProxyGroup(
             output.writeString(dohOverride)
             output.writeBoolean(dohEnabled)
             output.writeBoolean(rewriteHosts)
-            connectionTestOverride?.let(output::writeString)
+            if (version >= 5) output.writeString(connectionTestOverride)
+            if (version >= 6) {
+                output.writeString(importedDnsYaml)
+                output.writeString(importedHostsYaml)
+            }
         }
     }
 
@@ -128,6 +142,8 @@ data class ProxyGroup(
         dohEnabled = true
         rewriteHosts = false
         connectionTestOverride = null
+        importedDnsYaml = null
+        importedHostsYaml = null
         if (export) {
             val version = input.readInt()
             require(version == 0) { "Unsupported exported ProxyGroup version: $version" }
@@ -140,7 +156,7 @@ data class ProxyGroup(
             subscription.deserializeFromShare(input)
         } else {
             val version = input.readInt()
-            require(version in 0..5) { "Unsupported ProxyGroup serialization version: $version" }
+            require(version in 0..6) { "Unsupported ProxyGroup serialization version: $version" }
 
             id = input.readLong()
             userOrder = input.readLong()
@@ -178,6 +194,10 @@ data class ProxyGroup(
                 rewriteHosts = input.readBoolean()
             }
             if (version >= 5) connectionTestOverride = input.readString()
+            if (version >= 6) {
+                importedDnsYaml = input.readString()
+                importedHostsYaml = input.readString()
+            }
         }
     }
 

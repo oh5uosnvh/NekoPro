@@ -24,6 +24,8 @@ internal object ProfileBulkImport {
         groupId: Long,
         beans: List<AbstractBean>,
         context: Context = app,
+        beforeInsert: (ProxyGroup) -> Unit = {},
+        afterInsert: (List<Long>) -> Unit = {},
     ): List<Long> = withContext(Dispatchers.IO) {
         if (beans.isEmpty()) return@withContext emptyList()
         BuiltInTemplates.formatImported(context, beans)
@@ -31,7 +33,7 @@ internal object ProfileBulkImport {
         val inserted = ArrayList<Long>(beans.size)
         val proxies = db.proxyDao()
         db.runInTransaction {
-            check(db.groupDao().getById(groupId) != null)
+            beforeInsert(checkNotNull(db.groupDao().getById(groupId)))
             var order = proxies.nextOrder(groupId) ?: 1L
             for (start in beans.indices step BATCH_SIZE) {
                 job.ensureActive()
@@ -43,6 +45,7 @@ internal object ProfileBulkImport {
                 }
                 inserted.addAll(proxies.insertAndGetIds(entities))
             }
+            afterInsert(inserted)
         }
         inserted.toList()
     }

@@ -146,24 +146,35 @@ internal object SubscriptionEditorFormat {
 
     internal class UnsupportedConversion(val count: Int) : IllegalArgumentException("No lossless standard link for node(s)")
 
-    suspend fun convert(draft: Draft, readTemplate: () -> String): Draft = when (draft.format) {
+    suspend fun convert(
+        draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(), readTemplate: () -> String,
+    ): Draft = when (draft.format) {
         Format.YAML -> {
             val source = readYaml(draft.text)
-            Draft(writeLinks(source.nodes), Format.LINKS, draft.text)
+            Draft(writeLinks(source.nodes), Format.LINKS,
+                bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides.filterValues { it == null })))
         }
         Format.LINKS -> {
             val nodes = readLinks(draft.text)
-            Draft(writeYaml(nodes, draft.yamlContext, readTemplate), Format.YAML)
+            Draft(writeYaml(nodes, draft.yamlContext, readTemplate, sidebandOverrides), Format.YAML)
         }
     }
 
     /** Strictly validate the edited face; for links rebuild retained YAML against the current nodes. */
-    suspend fun prepare(draft: Draft): Draft = when (draft.format) {
-        Format.YAML -> draft.also { readYaml(it.text) }
+    suspend fun prepare(draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap()): Draft = when (draft.format) {
+        Format.YAML -> draft.copy(text = bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides)))
+            .also { readYaml(it.text) }
         Format.LINKS -> {
             val nodes = readLinks(draft.text)
-            draft.copy(yamlContext = draft.yamlContext?.let { writeYaml(nodes, it) })
+            draft.copy(yamlContext = draft.yamlContext?.let { writeYaml(nodes, it, sidebandOverrides = sidebandOverrides) })
         }
+    }
+
+    /** Refresh the view without regenerating nodes or flattening ordered YAML policies. */
+    fun overlay(draft: Draft, sidebands: Map<String, Any?>): Draft = when (draft.format) {
+        Format.YAML -> draft.copy(text = bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebands)))
+        Format.LINKS -> draft.copy(yamlContext = (draft.yamlContext?.let { GroupYamlDocument.overlaySidebands(it, sidebands) }
+            ?: GroupHosts.dump(sidebands.filterValues { it != null })).takeUnless { it.trim() == "{}" }?.let(::bounded))
     }
 
     private suspend fun readLinks(text: String): List<AbstractBean> {
@@ -244,7 +255,10 @@ internal object SubscriptionEditorFormat {
         if (unsupported != 0) throw UnsupportedConversion(unsupported)
     }
 
-    private suspend fun writeYaml(nodes: List<AbstractBean>, retained: String?, readTemplate: (() -> String)? = null): String {
+    private suspend fun writeYaml(
+        nodes: List<AbstractBean>, retained: String?, readTemplate: (() -> String)? = null,
+        sidebandOverrides: Map<String, Any?> = emptyMap(),
+    ): String {
         val retainedRoot = retained?.let {
             bounded(it)
             yaml().load<Any?>(it.removePrefix("\uFEFF")) as? Map<*, *> ?: error("Expected retained YAML mapping")
@@ -253,7 +267,7 @@ internal object SubscriptionEditorFormat {
         val previous = if (retained != null && fragment == null) readYaml(retained) else null
         if (retained != null && previous != null && previous.nodes.size == nodes.size &&
             previous.nodes.indices.all { sameNode(previous.nodes[it], nodes[it]) }
-        ) return retained
+        ) return bounded(GroupYamlDocument.overlaySidebands(retained, sidebandOverrides))
 
         // Keep provider-specific YAML options on unchanged nodes, even after reordering the links.
         val oldRows = mutableMapOf<Pair<String?, AbstractBean>, ArrayDeque<Any?>>()
@@ -268,10 +282,12 @@ internal object SubscriptionEditorFormat {
                 ?: yamlRow(node)
         }
         val result = bounded(if (previous == null && readTemplate != null) {
-            GroupYamlDocument.render(readTemplate(), proxies, editor = true, retainedFields = fragment.orEmpty())
+            GroupYamlDocument.render(readTemplate(), proxies, editor = true, retainedFields = fragment.orEmpty(),
+                sidebandOverrides = sidebandOverrides)
         } else {
             val root = linkedMapOf<Any?, Any?>("proxies" to proxies)
             retainedRoot?.forEach { (key, value) -> if (key != "proxies") root[key] = value }
+            sidebandOverrides.forEach { (key, value) -> if (value == null) root.remove(key) else root[key] = value }
             yaml().dump(root)
         })
         val roundTrip = readYaml(result).nodes
