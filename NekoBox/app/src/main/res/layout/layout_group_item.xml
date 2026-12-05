@@ -125,17 +125,68 @@
             android:gravity="center_vertical"
             android:baselineAligned="false">
 
-            <TextView
-                android:id="@+id/group_status"
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8.5dp"
-                android:layout_weight="1"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:textAppearance="?android:attr/textAppearanceSmall"
-                android:textColor="?android:textColorSecondary"
-                tools:text="34 个配置 | 更新·10-31" />
+                android:minHeight="48dp"
+                android:gravity="center_vertical"
+                android:baselineAligned="false">
+
+                <TextView
+                    android:id="@+id/group_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:textAppearance="?android:attr/textAppearanceSmall"
+                    android:textColor="?android:textColorSecondary"
+                    tools:text="33 个配置 |" />
+
+                <FrameLayout
+                    android:id="@+id/group_subscription_action"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:minWidth="48dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:visibility="gone"
+                    tools:visibility="visible">
+
+                    <TextView
+                        android:id="@+id/group_subscription_update"
+                        style="@style/Widget.NekoPro.GroupSubscriptionActionLabel"
+                        android:text="@string/group_update" />
+
+                    <TextView
+                        android:id="@+id/group_subscription_cancel"
+                        style="@style/Widget.NekoPro.GroupSubscriptionActionLabel"
+                        android:text="@android:string/cancel"
+                        android:visibility="invisible" />
+                </FrameLayout>
+
+                <TextView
+                    android:id="@+id/group_subscription_date"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:textAppearance="?android:attr/textAppearanceSmall"
+                    android:textColor="?android:textColorSecondary"
+                    android:visibility="gone"
+                    tools:text="·12-05"
+                    tools:visibility="visible" />
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <!-- The profile move picker reuses this card and supplies its own action. -->
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/group_update"

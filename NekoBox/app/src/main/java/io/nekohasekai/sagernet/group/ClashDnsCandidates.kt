@@ -183,14 +183,16 @@ internal object ClashDnsCandidates {
 
     /** Only the accepted nodes of this exact response decide whether it is preferable to
      * a nodes-only fallback. Never mix one UA's metadata with another UA's nodes. */
-    class SnapshotPolicy(val auto: List<String>, val preferred: Boolean)
+    class SnapshotPolicy(val auto: List<String>, val preferred: Boolean, val hasSourceSidebands: Boolean)
 
     fun snapshotPolicy(text: String, addresses: Collection<String>): SnapshotPolicy {
         val profile = parse(text, addresses)
         val sidebands = GroupYamlSidebands.read(text)
-        return SnapshotPolicy(profile.auto, profile.recommended.isNotEmpty() || profile.matchesPrivateNode ||
-            sidebands.dns?.let { dns -> clashCategories.any { it.key in dns } } == true ||
-            !sidebands.hosts.isNullOrEmpty())
+        return SnapshotPolicy(
+            profile.auto, profile.recommended.isNotEmpty() || profile.matchesPrivateNode ||
+                GroupHosts.fromImportedFile(text, addresses).isNotEmpty(),
+            sidebands.dns != null || sidebands.hosts != null,
+        )
     }
 
     /** Recompute relevance for the group's current nodes from persisted source YAML. */

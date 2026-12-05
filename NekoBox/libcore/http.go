@@ -175,6 +175,7 @@ type HTTPRequest interface {
 	SetUserAgent(userAgent string)
 	AllowInsecure()
 	Execute() (HTTPResponse, error)
+	Cancel()
 }
 
 type HTTPResponse interface {
@@ -348,11 +349,10 @@ func (c *httpClient) KeepAlive() {
 }
 
 func (c *httpClient) NewRequest() HTTPRequest {
-	req := &httpRequest{httpClient: c}
-	req.request = http.Request{
-		Method: "GET",
-		Header: http.Header{},
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := &httpRequest{httpClient: c, cancel: cancel}
+	request := http.Request{Method: "GET", Header: http.Header{}}
+	req.request = *request.WithContext(ctx)
 	return req
 }
 
@@ -364,6 +364,15 @@ type httpRequest struct {
 	*httpClient
 	request       http.Request
 	allowInsecure bool
+	cancel        context.CancelFunc
+}
+
+// Cancel interrupts dial, headers and body reads, including attempts racing in doH3Direct.
+// It may be called concurrently with Execute or before the request starts.
+func (r *httpRequest) Cancel() {
+	if r.cancel != nil {
+		r.cancel()
+	}
 }
 
 func (r *httpRequest) AllowInsecure() {
@@ -538,6 +547,9 @@ func (r *httpRequest) Execute() (resp HTTPResponse, err error) {
 		resp = nil
 		err = panicErr
 	})
+	if err := r.request.Context().Err(); err != nil {
+		return nil, err
+	}
 	if r.request.URL == nil {
 		return nil, errors.New("request URL is not set")
 	}
@@ -566,6 +578,9 @@ func (r *httpRequest) Execute() (resp HTTPResponse, err error) {
 		},
 	)
 	if err != nil {
+		if cancelErr := r.request.Context().Err(); cancelErr != nil {
+			return nil, cancelErr
+		}
 		// trySocks5 && tryH3Direct (never bypass when forceSocks5 is set)
 		if !forceSocks5 && tryH3Direct && errors.Is(err, errFailConnectSocks5) {
 			return r.doH3Direct()
@@ -676,6 +691,9 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 }
 
 func (r *httpRequest) raceDirectRequests(funcs []requestFunc) (HTTPResponse, error) {
+	if err := r.request.Context().Err(); err != nil {
+		return nil, err
+	}
 	if len(funcs) == 0 {
 		return nil, errors.New("all HTTP transports failed")
 	}

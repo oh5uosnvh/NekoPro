@@ -7,10 +7,11 @@ import com.google.gson.JsonParser
 
 /** Recognize typed sing-box JSON before loose legacy format heuristics such as `method`. */
 object RawOutboundJson {
-    fun parse(text: String, forSubscription: Boolean): List<AbstractBean>? {
-        val root = JsonParser.parseString(text)
+    fun parse(text: String, forSubscription: Boolean, checkpoint: () -> Unit = {}): List<AbstractBean>? {
+        val root = io.nekohasekai.sagernet.ktx.checkingReader(text, checkpoint).use(JsonParser::parseReader)
+        checkpoint()
         if (root.isJsonArray) {
-            val parsed = root.asJsonArray.map { parse(it.toString(), forSubscription) }
+            val parsed = root.asJsonArray.map { parse(it.toString(), forSubscription, checkpoint) }
             if (parsed.all { it != null }) return parsed.flatMap { it!! }
             return null // legacy mixed arrays still use RawUpdater's strict per-entry parser
         }
@@ -34,6 +35,7 @@ object RawOutboundJson {
             }
             val builtins = setOf("dns", "block", "direct", "selector", "urltest")
             return outbounds.mapNotNull { entry ->
+                checkpoint()
                 require(entry.isJsonObject) { "Malformed sing-box outbound entry" }
                 val obj = entry.asJsonObject
                 val type = obj.get("type")?.takeIf { it.isJsonPrimitive }?.asString

@@ -21,7 +21,9 @@ import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.view.*
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -34,10 +36,12 @@ import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.GroupUpdater
+import io.nekohasekai.sagernet.group.GroupUpdater.UpdateState
 import io.nekohasekai.sagernet.ipinfo.NodeShareExport
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import io.nekohasekai.sagernet.widget.FlMenu
+import io.nekohasekai.sagernet.widget.FlMenuPopup
 import io.nekohasekai.sagernet.widget.QRCodeDialog
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
 import io.nekohasekai.sagernet.widget.canAnimateContent
@@ -46,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -175,6 +180,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         groupAdapter = GroupAdapter()
         GroupManager.addListener(groupAdapter)
         groupListView.adapter = groupAdapter
+        val adapter = groupAdapter
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                GroupUpdater.updateStates.collect { adapter.refreshAttachedProgress() }
+            }
+        }
         jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
             { isResumed && !isHidden && view.translationX == 0f }, ::highlightGroup, ::clearJumpHighlight)
         if (preparedGroupId > 0L) {
@@ -183,7 +194,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
         setupSearch()
         if (preparedGroups == null) {
-            val adapter = groupAdapter
             viewLifecycleOwner.lifecycleScope.launch { adapter.reload() }
         }
         preparedGroups = null
@@ -774,7 +784,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             super.onBindViewHolder(holder, position, payloads)
         }
 
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            (holder as? GroupHolder)?.bindProgress(animate = false)
+            super.onViewAttachedToWindow(holder)
+        }
+
+        override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+            (holder as? GroupHolder)?.detach()
+            super.onViewDetachedFromWindow(holder)
+        }
+
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+            (holder as? GroupHolder)?.recycle()
             if (holder.itemView === highlightCard) clearJumpHighlight()
             groupAnimator.releaseFromTouch(holder)
             groupAnimator.resetIfUnowned(holder)
@@ -849,6 +870,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         override suspend fun groupMembershipChanged(groupId: Long) = reload()
 
+        fun refreshAttachedProgress() {
+            if (!isAttached()) return
+            for (child in groupListView.children) {
+                (groupListView.getChildViewHolder(child) as? GroupHolder)?.bindProgress()
+            }
+        }
+
         private fun updateProgress(groupId: Long) {
             val index = rows.indexOfFirst { it.id == groupId }
             if (index >= 0) notifyItemChanged(index, ProgressPayload)
@@ -866,8 +894,54 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val groupJump = binding.groupJump
         val editButton = binding.edit
         val optionsButton = binding.options
-        val updateButton = binding.groupUpdate
+        private val subscriptionAction = GroupSubscriptionAction(
+            binding.groupSubscriptionAction, binding.groupSubscriptionUpdate, binding.groupSubscriptionCancel,
+        )
+        private val subscriptionDate = binding.groupSubscriptionDate
         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
+        private var optionsPopup: FlMenuPopup? = null
+        private var liveUpdateState: UpdateState? = null
+        private var menuRevision = 0L
+
+        init {
+            binding.groupUpdate.isGone = true // Only the shared profile-move picker uses this button.
+            binding.groupSubscriptionAction.setOnClickListener {
+                val group = boundGroup() ?: return@setOnClickListener
+                if (group.type != GroupType.SUBSCRIPTION) return@setOnClickListener
+                val state = GroupUpdater.updateStates.value[group.id]
+                when (subscriptionAction.takeClick()) {
+                    GroupSubscriptionAction.Mode.UPDATE ->
+                        if (state == null) GroupUpdater.startUpdate(group, true)
+                    GroupSubscriptionAction.Mode.CANCEL ->
+                        if (state == UpdateState.RUNNING) GroupUpdater.cancelUpdate(group.id)
+                    else -> Unit
+                }
+                // Reserve/cancel changes the live updater state synchronously; don't wait for a list rebind.
+                bindProgress()
+            }
+        }
+
+        private fun boundGroup(): ProxyGroup? {
+            val current = groupAdapter.groupAt(bindingAdapterPosition) ?: return null
+            return current.takeIf { it.id == proxyGroup.id && itemId == it.id }
+        }
+
+        private fun dismissOptions() {
+            menuRevision++
+            optionsPopup?.cancelImmediately()
+            optionsPopup = null
+        }
+
+        fun detach() {
+            dismissOptions()
+            subscriptionAction.finishMotion()
+        }
+
+        fun recycle() {
+            detach()
+            subscriptionAction.reset()
+            liveUpdateState = null
+        }
 
         private fun onGroupMenuItemClick(item: MenuItem, menuGroup: ProxyGroup): Boolean {
 
@@ -923,7 +997,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
 
         fun bind(group: ProxyGroup, count: Long?) {
-            val sameGroup = ::proxyGroup.isInitialized && proxyGroup.id == group.id
+            val sameGroup = ::proxyGroup.isInitialized && proxyGroup.id == group.id && proxyGroup.type == group.type
+            if (!sameGroup) recycle()
             proxyGroup = group
 
             itemView.setOnClickListener { }
@@ -937,29 +1012,33 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
 
             editButton.setOnClickListener {
-                if (group.id in GroupUpdater.updating) return@setOnClickListener
+                val current = boundGroup() ?: return@setOnClickListener
+                if (current.id in GroupUpdater.updating) return@setOnClickListener
                 startActivity(Intent(it.context, GroupSettingsActivity::class.java).apply {
-                    putExtra(GroupSettingsActivity.EXTRA_GROUP_ID, group.id)
+                    putExtra(GroupSettingsActivity.EXTRA_GROUP_ID, current.id)
                 })
             }
 
-            updateButton.setOnClickListener {
-                GroupUpdater.startUpdate(proxyGroup, true)
-            }
-
             optionsButton.setOnClickListener {
+                val current = boundGroup() ?: return@setOnClickListener
+                val stateAtOpen = GroupUpdater.updateStates.value[current.id]
+                dismissOptions()
+                val revision = menuRevision
                 val popup = PopupMenu(requireContext(), it)
                 popup.menuInflater.inflate(R.menu.group_action_menu, popup.menu)
-
-                if (!isSubscription) {
+                if (current.type != GroupType.SUBSCRIPTION) {
                     popup.menu.removeItem(R.id.action_share_subscription)
                 }
-                FlMenu.show(it, popup.menu) { item ->
-                    view != null && isAdded && onGroupMenuItemClick(item, group)
-                }
+                optionsPopup = FlMenu.show(it, popup.menu) { item ->
+                    val latest = boundGroup()
+                    view != null && isAdded && revision == menuRevision &&
+                        latest != null && latest.id == current.id && latest.type == current.type &&
+                        GroupUpdater.updateStates.value[latest.id] == stateAtOpen &&
+                        onGroupMenuItemClick(item, latest)
+                } as FlMenuPopup
             }
 
-            bindProgress()
+            bindProgress(animate = sameGroup)
 
             val subscription = proxyGroup.subscription
             val details = subscription?.takeIf { isSubscription }?.let {
@@ -982,35 +1061,60 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
             groupUser.text = subscription?.username ?: ""
 
+            // Progress/state notifications never touch this persisted snapshot. Keep the same
+            // count and date throughout a run, including for a freshly created empty subscription.
             val status = when {
                 count == null -> if (sameGroup) groupStatus.text else ""
-                isSubscription && count == 0L -> getString(R.string.group_status_empty_subscription)
-                isSubscription -> getString(R.string.group_status_proxies_subscription, count,
-                    SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong()))
+                isSubscription -> {
+                    val summary = if (count == 0L && (subscription?.lastUpdated ?: 0) <= 0) {
+                        getString(R.string.group_status_empty_subscription)
+                    } else {
+                        getString(R.string.group_status_proxies, count)
+                    }
+                    getString(R.string.subscription_card_action_prefix, summary)
+                }
                 count == 0L -> getString(R.string.group_status_empty)
                 else -> getString(R.string.group_status_proxies, count)
             }
             if (!TextUtils.equals(groupStatus.text, status)) groupStatus.text = status
+            if (isSubscription) {
+                val updated = SubscriptionCardDetails.updated(subscription?.lastUpdated?.toLong())
+                val date = if (updated == "-") "" else getString(R.string.subscription_card_action_date, updated)
+                if (!TextUtils.equals(subscriptionDate.text, date)) subscriptionDate.text = date
+                subscriptionDate.isVisible = date.isNotEmpty()
+            } else {
+                subscriptionDate.isGone = true
+                subscriptionDate.text = ""
+            }
         }
 
-        fun bindProgress() {
-            val isSubscription = proxyGroup.type == GroupType.SUBSCRIPTION
-            val updating = proxyGroup.id in GroupUpdater.updating
-            updateButton.isInvisible = !isSubscription || updating
-            subscriptionUpdateProgress.isVisible = updating
-            if (updating) {
-                if (!GroupUpdater.progress.containsKey(proxyGroup.id)) {
-                    subscriptionUpdateProgress.isIndeterminate = true
-                } else {
-                    subscriptionUpdateProgress.isIndeterminate = false
-                    GroupUpdater.progress[proxyGroup.id]?.let {
-                        subscriptionUpdateProgress.max = it.max
-                        subscriptionUpdateProgress.progress = it.progress
-                    }
+        fun bindProgress(animate: Boolean = true) {
+            if (!::proxyGroup.isInitialized) return
+            val id = proxyGroup.id
+            val state = GroupUpdater.updateStates.value[id].takeIf { proxyGroup.type == GroupType.SUBSCRIPTION }
+            val locked = state != null || id in GroupUpdater.updating
+            if (state != liveUpdateState) {
+                liveUpdateState = state
+                dismissOptions()
+            }
+            val mode = if (proxyGroup.type != GroupType.SUBSCRIPTION) null else when (state) {
+                UpdateState.RUNNING -> GroupSubscriptionAction.Mode.CANCEL
+                UpdateState.CANCELLING -> GroupSubscriptionAction.Mode.CANCEL_DISABLED
+                UpdateState.FINISHING -> GroupSubscriptionAction.Mode.UPDATE_DISABLED
+                null -> if (locked) GroupSubscriptionAction.Mode.UPDATE_DISABLED else GroupSubscriptionAction.Mode.UPDATE
+            }
+            subscriptionAction.bind(mode, animate)
+            val progress = GroupUpdater.progress[id].takeIf { state != null }
+            subscriptionUpdateProgress.isVisible = state != null
+            if (state != null) {
+                subscriptionUpdateProgress.isIndeterminate = progress == null
+                if (progress != null) {
+                    subscriptionUpdateProgress.max = progress.max
+                    subscriptionUpdateProgress.progress = progress.progress
                 }
             }
-            editButton.isEnabled = !updating
-            editButton.alpha = if (editButton.isEnabled) 1f else 0.5f
+            editButton.isEnabled = !locked
+            editButton.alpha = if (locked) 0.5f else 1f
         }
     }
 }

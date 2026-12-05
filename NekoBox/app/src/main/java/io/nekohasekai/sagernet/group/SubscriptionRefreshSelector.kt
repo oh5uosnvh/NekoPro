@@ -17,6 +17,7 @@ internal object SubscriptionRefreshSelector {
         addresses: (N) -> Iterable<String>, onFailure: (Stage) -> Unit,
     ): Snapshot<N>? {
         var fallback: Snapshot<N>? = null
+        var fallbackHasSidebands = false
         var validNodesWithoutDns = false
         for (ua in userAgents) {
             currentCoroutineContext().ensureActive()
@@ -39,7 +40,10 @@ internal object SubscriptionRefreshSelector {
                 }
                 val snapshot = Snapshot(ua, response, nodes, dns)
                 if (policy.preferred) return snapshot
-                if (fallback == null) fallback = snapshot
+                if (fallback == null || !fallbackHasSidebands && policy.hasSourceSidebands) {
+                    fallback = snapshot
+                    fallbackHasSidebands = policy.hasSourceSidebands
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

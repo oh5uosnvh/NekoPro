@@ -95,6 +95,15 @@ class SubscriptionRefreshHttpTest {
         }
     }
 
+    @Test fun publicDnsStaysInTheFallbackDocumentWithoutBecomingANodeResolver() = runBlocking {
+        val rich = nodes("yaml.example") + "dns: {nameserver: [https://dns.google/dns-query]}\n"
+        val bodies = uas.associateWith { nodes("generic.example") } + (uas[1] to rich)
+        server(bodies).use { http ->
+            winner(select(http), uas[1], rich, "yaml.example", emptyList())
+            requests(http, uas)
+        }
+    }
+
     @Test fun protectedRefreshRejectsAllNodesOnly() = runBlocking {
         server(uas.associateWith { nodes("fallback.example") }).use { http ->
             try { select(http, strict = true); fail("strict refresh accepted nodes only") }

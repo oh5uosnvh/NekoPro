@@ -1,5 +1,7 @@
 package io.nekohasekai.sagernet.ktx
 
+import kotlinx.coroutines.ensureActive
+
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.Serializable
@@ -147,8 +149,13 @@ internal suspend fun parseConfigNodeLinks(text: String): List<AbstractBean> = bu
 private suspend fun parseProxies(
     text: String, forSubscription: Boolean, forConfigEditor: Boolean,
 ): List<AbstractBean> {
-    val links = text.lineSequence().flatMap { it.trim().splitToSequence(' ') }.filter { it.isNotEmpty() }.toList()
-    val linksByLine = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    val parseContext = kotlinx.coroutines.currentCoroutineContext()
+    val lines = text.lineSequence().map { line ->
+        parseContext.ensureActive()
+        line.trim()
+    }.filter { it.isNotEmpty() }
+    val links = lines.flatMap { it.splitToSequence(' ') }.filter { it.isNotEmpty() }
+    val linksByLine = lines
 
     val entities = ArrayList<AbstractBean>()
     val entitiesByLine = ArrayList<AbstractBean>()
@@ -335,9 +342,11 @@ private suspend fun parseProxies(
         }
     }
     for (link in links) {
+        parseContext.ensureActive()
         link.parseLink(entities, allowHttpSubscription = false)
     }
     for (link in linksByLine) {
+        parseContext.ensureActive()
         link.parseLink(entitiesByLine, allowHttpSubscription = true)
     }
     if (entities.onEach { it.initializeDefaultValues() }.size == entitiesByLine.onEach { it.initializeDefaultValues() }.size) run test@{

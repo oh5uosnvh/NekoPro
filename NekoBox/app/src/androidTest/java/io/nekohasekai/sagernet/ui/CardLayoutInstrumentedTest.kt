@@ -62,7 +62,7 @@ class CardLayoutInstrumentedTest {
                 update.visibility = View.INVISIBLE
                 row.layoutAtWidth(320)
                 val localHeight = row.height
-                val localFooterTop = (status.parent as View).top
+                val localFooterTop = ((status.parent as View).parent as View).top
 
                 name.text = "Subscription"
                 status.text = "30 profiles | Updated 12-03"
@@ -73,7 +73,7 @@ class CardLayoutInstrumentedTest {
                 row.layoutAtWidth(320)
                 assertEquals(localHeight, row.height)
                 assertEquals(1, traffic.lineCount)
-                assertEquals(localFooterTop, (status.parent as View).top)
+                assertEquals(localFooterTop, ((status.parent as View).parent as View).top)
                 assertEquals(traffic.bottom, localFooterTop)
 
                 traffic.text = ""
@@ -84,7 +84,7 @@ class CardLayoutInstrumentedTest {
                 progress.visibility = View.VISIBLE
                 row.layoutAtWidth(320)
                 assertEquals(localHeight, row.height)
-                assertEquals(localFooterTop, (status.parent as View).top)
+                assertEquals(localFooterTop, ((status.parent as View).parent as View).top)
             }
         }
     }
@@ -137,6 +137,45 @@ class CardLayoutInstrumentedTest {
         }
     }
 
+    @Test fun subscriptionLabelSwapKeepsBoundsAndExposesOnlyTheCurrentAction() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val card = activity.layoutInflater.inflate(R.layout.layout_group_item, null)
+                val status = card.findViewById<TextView>(R.id.group_status)
+                val date = card.findViewById<TextView>(R.id.group_subscription_date)
+                val target = card.findViewById<android.view.ViewGroup>(R.id.group_subscription_action)
+                val update = card.findViewById<TextView>(R.id.group_subscription_update)
+                val cancel = card.findViewById<TextView>(R.id.group_subscription_cancel)
+                val action = GroupSubscriptionAction(target, update, cancel)
+                card.findViewById<View>(R.id.group_update).visibility = View.GONE
+                status.text = "33 |"
+                date.text = "\u00b712-05"
+                date.visibility = View.VISIBLE
+                fun bounds() = listOf(status.left, status.width, target.left, target.width, date.left, date.width)
+
+                action.bind(GroupSubscriptionAction.Mode.UPDATE, animate = false)
+                card.layoutAtWidth(320)
+                val baseline = bounds()
+                assertEquals(View.VISIBLE, update.visibility)
+                assertEquals(GroupSubscriptionAction.Mode.UPDATE, action.takeClick(now = 1000))
+
+                action.bind(GroupSubscriptionAction.Mode.CANCEL, animate = false)
+                card.layoutAtWidth(320)
+                assertEquals(View.INVISIBLE, update.visibility)
+                assertEquals(View.VISIBLE, cancel.visibility)
+                assertEquals(cancel.text, target.contentDescription)
+                assertEquals(android.widget.Button::class.java.name, target.createAccessibilityNodeInfo().className)
+                assertEquals(baseline, bounds())
+                assertEquals(null, action.takeClick(now = 1100))
+                assertEquals(GroupSubscriptionAction.Mode.CANCEL, action.takeClick(now = 1350))
+
+                action.bind(GroupSubscriptionAction.Mode.CANCEL_DISABLED, animate = false)
+                assertEquals(false, target.isEnabled)
+                action.bind(GroupSubscriptionAction.Mode.UPDATE, animate = false)
+                assertEquals(update.text, target.contentDescription)
+            }
+        }
+    }
     private fun View.layoutAtWidth(dp: Int) {
         val px = (dp * resources.displayMetrics.density).roundToInt()
         measure(MeasureSpec.makeMeasureSpec(px, MeasureSpec.EXACTLY), MeasureSpec.UNSPECIFIED)
