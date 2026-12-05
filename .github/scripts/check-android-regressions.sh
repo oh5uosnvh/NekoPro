@@ -28,7 +28,23 @@ extra+=,io.nekohasekai.sagernet.ui.ConfigEditorHandleInstrumentedTest
 extra+=,io.nekohasekai.sagernet.utils.CrashShareInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.LargeUiStateInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.RecoveredGroupConfigInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.SubscriptionLinkWarningInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.DuplicateGroupNavigationInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
+if (( instrumentation_status != 0 )); then
+  evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
+  mkdir -p "$evidence"
+  debug_pkg=moe.nb4a.oh5uosnvh.mg.debug
+  report_dir=no_backup/crash-reports
+  # The foreground handler may restart the process before AndroidRuntime logs it.
+  # This disposable emulator uses fixtures only; app-generated traces omit messages.
+  adb -s "$ANDROID_SERIAL" shell run-as "$debug_pkg" ls -1 "$report_dir" |
+    while IFS= read -r name; do
+      name=${name%$'\r'}
+      [[ $name =~ ^crash-[0-9]+-[0-9]+-java\.log$ ]] || continue
+      adb -s "$ANDROID_SERIAL" exec-out run-as "$debug_pkg" cat "$report_dir/$name" </dev/null > "$evidence/$name" || :
+    done || :
+fi
 
 # The next Gradle invocation replaces connected test reports, including on failure.
 results=NekoBox/app/build/outputs/androidTest-results/connected

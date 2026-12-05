@@ -251,7 +251,7 @@ position=$(wait_for_view text 'DoH and Hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Choose a group' >/dev/null
-wait_for_view text 'No local groups have usable DoH or Hosts settings.' >/dev/null
+wait_for_view text 'No groups have a local Clash or Mihomo YAML configuration.' >/dev/null
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 nodes = list(ET.parse(sys.stdin).iter("node"))

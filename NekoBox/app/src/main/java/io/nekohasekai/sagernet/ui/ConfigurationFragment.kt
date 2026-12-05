@@ -158,6 +158,9 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var lastHideNodeAddress: Boolean? = null
 
     private val topBar = TopBarController(this)
+    private var duplicateBrowse: DuplicateGroupSession.Browse? = null
+    private var duplicateToolbar: DuplicateGroupToolbar? = null
+    internal val duplicatePopupList get() = duplicateToolbar?.popupList
     private val searchScope = SearchScopeController()
     private var coldPageId: Long? = null
     private var groupPillMotion: GroupPillMotion? = null
@@ -204,7 +207,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         syncLatencyQueue()
         coldPageId = null
         adapter.selectedGroupIndex = position
-        if (!select && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
+        if (!select && duplicateBrowse == null && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
             DataStore.selectedGroup = id
         }
         if (searchQueryText.isNotBlank()) onSearchQueryChanged(searchQueryText, reusePrepared = true)
@@ -232,18 +235,15 @@ class ConfigurationFragment @JvmOverloads constructor(
         super.onSaveInstanceState(outState)
         groupActions.saveState(outState)
         pendingNodeLink?.let { outState.putString("node.link.export", it) }
-        groupSelection.pendingId?.let { outState.putLong(STATE_PENDING_GROUP, it) }
+        if (duplicateBrowse == null) groupSelection.pendingId?.let { outState.putLong(STATE_PENDING_GROUP, it) }
     }
 
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-
-        if (!select) {
-            toolbar.menu.clear()
-            toolbar.inflateMenu(R.menu.add_profile_menu)
-            toolbar.setOnMenuItemClickListener(this)
-            updateDisplayMenuItems()
-            topBar.attach(toolbar, object : TopBarController.Callbacks {
+    private fun attachNormalTopBar() {
+        toolbar.menu.clear()
+        toolbar.inflateMenu(R.menu.add_profile_menu)
+        toolbar.setOnMenuItemClickListener(this)
+        updateDisplayMenuItems()
+        topBar.attach(toolbar, object : TopBarController.Callbacks {
                 override fun onOpenDrawer() {
                     (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
                 }
@@ -264,8 +264,43 @@ class ConfigurationFragment @JvmOverloads constructor(
                             R.id.action_hide_failed_nodes,
                         ))
                 }
-            })
-        } else topBar.attachSelection(toolbar, titleRes)
+        })
+    }
+
+    internal fun renderDuplicateBrowse(browse: DuplicateGroupSession.Browse?) {
+        val wasBrowsing = duplicateBrowse != null
+        duplicateBrowse = browse
+        if (view == null || !::groupPager.isInitialized || select) return
+        if (browse == null) {
+            if (!wasBrowsing) return
+            duplicateToolbar?.close()
+            duplicateToolbar = null
+            attachNormalTopBar()
+        } else {
+            if (!wasBrowsing || duplicateToolbar == null) {
+                topBar.collapseSearch()
+                topBar.detach()
+                toolbar.menu.clear()
+                duplicateToolbar = DuplicateGroupToolbar(toolbar)
+            }
+            val host = activity as? MainActivity ?: return
+            duplicateToolbar?.render(browse, { host.returnToDuplicateResults() }, host::openDuplicateGroup)
+        }
+        groupPager.isUserInputEnabled = browse == null
+        tabLayout.isGone = browse != null || adapter.groupList.isEmpty()
+        if (browse != null) {
+            groupHeaderHeight = 0
+            groupCapsuleBottom = 0
+            childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.applyGroupHeader(0, 0) }
+        }
+        childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
+            it.adapter?.notifyDataSetChanged()
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        if (!select) attachNormalTopBar() else topBar.attachSelection(toolbar, titleRes)
 
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
@@ -314,6 +349,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
+        // Restore the in-memory visit before dispatching any pager selection callbacks.
+        if (!select) (activity as? MainActivity)?.duplicateGroupSession?.state?.value?.browse?.let {
+            renderDuplicateBrowse(it)
+            groupSelection.request(it.groupId)
+        }
         // Main.immediate can resume inline. Publish and wire the adapter first.
         adapter.reload()
     }
@@ -423,12 +463,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    internal fun selectGroupWhenReady(id: Long) {
+    internal fun selectGroupWhenReady(id: Long, persist: Boolean = duplicateBrowse == null) {
         if (id <= 0L) return
         groupPillMotion?.finish()
         // Record the request before writing the preference or letting a pager callback run.
         groupSelection.request(id)
-        if (!select) DataStore.selectedGroup = id
+        if (!select && persist) DataStore.selectedGroup = id
         if (view != null) {
             resetPageTransition()
             if (!adapter.containsItem(id)) adapter.reload()
@@ -451,8 +491,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             groupSelectionPreDraw = null
             val current = groupSelection.pendingPosition(adapter.groupList.map { it.id })
             if (current < 0) return@doOnPreDraw
-            if (groupPager.currentItem != current || groupPager.isLayoutRequested || tabLayout.isLayoutRequested ||
-                groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE
+            if (groupPager.currentItem != current || groupPager.isLayoutRequested ||
+                (duplicateBrowse == null && tabLayout.isLayoutRequested) || groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE
             ) {
                 applyPendingGroupSelection()
                 return@doOnPreDraw
@@ -504,7 +544,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             // editingGroup
             if (store === DataStore.profileCacheStore && key == Key.PROFILE_GROUP) {
-                if (view == null || groupSelection.pendingId != null) return@runOnMainDispatcher
+                if (view == null || duplicateBrowse != null || groupSelection.pendingId != null) return@runOnMainDispatcher
                 val targetId = DataStore.editingGroup
                 if (targetId > 0 && targetId != DataStore.selectedGroup) {
                     groupPillMotion?.finish()
@@ -533,6 +573,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         attachedLatencyCards.clear()
         latencyOverlay?.release()
         latencyOverlay = null
+        duplicateToolbar?.close()
+        duplicateToolbar = null
+        duplicateBrowse = null
         topBar.detach()
         searchScope.detach()
         searchBackCallback.isEnabled = false
@@ -822,6 +865,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             applyPendingGroupSelection()
             resumeActiveLatencyTest()
         }
+    }
+
+    override fun onStop() {
+        duplicateToolbar?.closePopup()
+        super.onStop()
     }
 
     override fun onKeyDown(ketCode: Int, event: KeyEvent): Boolean {
@@ -1892,7 +1940,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 groupPillMotion?.finish()
                 // Resolve against the arriving list using the latest selection, not a stale DB snapshot.
-                val preferred = selectedItem?.groupId ?: DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
+                val preferred = duplicateBrowse?.groupId ?: selectedItem?.groupId
+                    ?: DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
                 groupSelection.restore(ids, preferred)
                 restoringPager = true
                 try {
@@ -1912,7 +1961,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             groupFragments.keys.retainAll(ids)
             val tabs = syncGroupTabs()
             notifyDataSetChanged()
-            tabLayout.isGone = groups.isEmpty()
+            tabLayout.isGone = duplicateBrowse != null || groups.isEmpty()
             toolbar.elevation = 0F
             return tabs
         }
@@ -2018,7 +2067,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         override suspend fun onAdd(profile: ProxyEntity) {
             onMainDispatcher {
                 if (view == null || adapter !== this@GroupPagerAdapter || containsItem(profile.groupId)) return@onMainDispatcher
-                if (!select && groupSelection.pendingId == null) DataStore.selectedGroup = profile.groupId
+                if (!select && duplicateBrowse == null && groupSelection.pendingId == null) DataStore.selectedGroup = profile.groupId
                 reload()
             }
         }
@@ -2058,6 +2107,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         var adapter: ConfigurationAdapter? = null
+
+        private val isDuplicateBrowse: Boolean
+            get() = (parentFragment as? ConfigurationFragment)?.duplicateBrowse != null
 
         private val isEnabled: Boolean
             get() {
@@ -2713,7 +2765,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            fun canReorder(): Boolean = !coldStart &&
+            fun canReorder(): Boolean = !coldStart && !isDuplicateBrowse &&
                 (parentFragment as? ConfigurationFragment)?.pendingNodeDeletion?.hasHiddenIds() != true &&
                 !configurationListView.hasPendingAdapterUpdates() && hasCurrentSearchResult() &&
                 searchGeneration.currentQuery?.text?.isBlank() == true && NodeCardOrder.canDrag(optimisticOrder ?: proxyGroup.order)
@@ -2956,7 +3008,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 view.visibility = View.VISIBLE
                 view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 
-                if (select) {
+                if (isDuplicateBrowse) {
+                    view.setOnClickListener(null)
+                    view.isClickable = false
+                } else if (select) {
                     view.setOnClickListener {
                         (activity as? SelectCallback)?.returnProfile(proxyEntity.id)
                     }
@@ -3003,7 +3058,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     titleContainer.paddingStart, 0,
                     resources.getDimensionPixelSize(
                         when {
-                            select -> R.dimen.profile_card_no_actions_width
+                            select || isDuplicateBrowse -> R.dimen.profile_card_no_actions_width
                             isDualColumn -> R.dimen.profile_card_action_width
                             else -> R.dimen.profile_card_actions_width
                         }
@@ -3117,7 +3172,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     val text = getText(label)
                     if (!android.text.TextUtils.equals(profileStatus.text, text)) profileStatus.text = text
-                    if (rawError.isNotBlank()) {
+                    if (rawError.isNotBlank() && !isDuplicateBrowse) {
                         profileStatus.setOnClickListener {
                             val ctx = context ?: return@setOnClickListener
                             val sanitizedErr = Protocols.sanitizeErrorMessage(rawError)
@@ -3146,6 +3201,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             private fun bindActions(proxyEntity: ProxyEntity, isDualColumn: Boolean) {
                 editButton.setOnClickListener {
+                    if (isDuplicateBrowse) return@setOnClickListener
                     it.context.startActivity(
                         proxyEntity.settingIntent(
                             it.context, proxyGroup.type == GroupType.SUBSCRIPTION
@@ -3153,12 +3209,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                     )
                 }
 
-                removeButton.setOnClickListener { removeProfile(proxyEntity) }
-                val canShare = !select && proxyEntity.haveLink() && proxyEntity.haveStandardLink()
+                removeButton.setOnClickListener { if (!isDuplicateBrowse) removeProfile(proxyEntity) }
+                val showActions = !select && !isDuplicateBrowse
+                val canShare = showActions && proxyEntity.haveLink() && proxyEntity.haveStandardLink()
                 shareLayout.isVisible = canShare && !isDualColumn
-                editButton.isVisible = !select && !isDualColumn
-                removeButton.isVisible = !select && !isDualColumn
-                dualColumnMenu.isVisible = !select && isDualColumn
+                editButton.isVisible = showActions && !isDualColumn
+                removeButton.isVisible = showActions && !isDualColumn
+                dualColumnMenu.isVisible = showActions && isDualColumn
                 shareLayout.setOnClickListener(if (canShare && !isDualColumn) View.OnClickListener { anchor ->
                     val popup = PopupMenu(anchor.context, anchor)
                     popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
@@ -3173,7 +3230,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val started = selected && DataStore.serviceState.started && DataStore.currentProfile == proxyEntity.id
                 editButton.isEnabled = !started
                 removeButton.isEnabled = !started
-                dualColumnMenu.setOnClickListener(if (!select && isDualColumn) View.OnClickListener { anchor ->
+                dualColumnMenu.setOnClickListener(if (showActions && isDualColumn) View.OnClickListener { anchor ->
                     showDualColumnMenu(anchor, proxyEntity, canShare, started)
                 } else null)
                 applySelected(selected)

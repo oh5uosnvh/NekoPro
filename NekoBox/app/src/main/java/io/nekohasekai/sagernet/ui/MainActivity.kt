@@ -87,6 +87,8 @@ class MainActivity : ThemedActivity(),
     private var renderedServiceState = BaseService.State.Idle
     private var controlLatencyTest: Job? = null
     private var vpnStartPending = false
+    internal val duplicateGroupSession by lazy { androidx.lifecycle.ViewModelProvider(this)[DuplicateGroupSession::class.java] }
+    private var duplicateGroupLookup: Job? = null
     private val createGroup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             openConfigurationAt(result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID, 0L) ?: 0L)
@@ -133,6 +135,8 @@ class MainActivity : ThemedActivity(),
                 navigationPopup?.dismiss()
             } else if (activeToolbarFragment()?.onBackPressed() == true) {
                 // Let nested pages consume Back before returning to configuration.
+            } else if (returnToDuplicateResults() || duplicateGroupSession.pendingResultReturn) {
+                // The scanner owns this temporary Configuration visit, not task navigation.
             } else if (activeToolbarFragment() is ConfigurationFragment) {
                 navigationGeneration++
                 pageSlideTransition.cancel()
@@ -250,6 +254,9 @@ class MainActivity : ThemedActivity(),
         super.onPostResume()
         pageNavigationResumed = true
         activeToolbarFragment()?.let(::updateBottomBarVisibility)
+        if (activeToolbarFragment() is GroupFragment && !pageSlideTransition.isRunning) {
+            duplicateGroupSession.resumeResults()
+        }
         openPendingConfigurationGroup()
     }
 
@@ -351,6 +358,7 @@ class MainActivity : ThemedActivity(),
             isFinishing || isDestroyed) return
         pendingConfigurationGroupId = 0L
         pendingGroupJump?.cancel()
+        abandonDuplicateBrowse()
         val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
         // Register the stable ID before showing the pager. Unlike an existing-row jump,
         // a successful creation must not depend on a cancellable slide completion callback.
@@ -532,6 +540,69 @@ class MainActivity : ThemedActivity(),
         finally { navigatingBack = false }
     }
 
+    internal fun openDuplicateGroup(match: io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match, id: Long) {
+        val session = duplicateGroupSession
+        val source = activeToolbarFragment()
+        if ((source !is GroupFragment && source !is ConfigurationFragment) || !session.canBrowse(match, id) || !pageNavigationResumed ||
+            supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return
+        duplicateGroupLookup?.cancel()
+        duplicateGroupLookup = lifecycleScope.launch {
+            val available = try {
+                withContext(Dispatchers.IO) {
+                    SagerDatabase.groupDao.getById(id)?.let { !it.ungrouped || SagerDatabase.proxyDao.countByGroup(id) > 0 } == true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!pageNavigationResumed || supportFragmentManager.isStateSaved || isFinishing || isDestroyed ||
+                activeToolbarFragment() !== source || !session.canBrowse(match, id)) return@launch
+            if (!available) {
+                android.widget.Toast.makeText(this@MainActivity, R.string.duplicate_group_unavailable,
+                    android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (!session.beginBrowse(match, id, DataStore.selectedGroup)) return@launch
+            pendingGroupJump?.cancel()
+            val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
+            configuration.renderDuplicateBrowse(session.state.value.browse)
+            configuration.selectGroupWhenReady(id)
+            if (source is GroupFragment) {
+                navigatingBack = true
+                try { displayFragment(configuration, keepGroupForDuplicateBrowse = true) }
+                finally { navigatingBack = false }
+            }
+        }
+    }
+
+    internal fun returnToDuplicateResults(): Boolean {
+        if (activeToolbarFragment() !is ConfigurationFragment || duplicateGroupSession.state.value.browse == null ||
+            supportFragmentManager.isStateSaved) return false
+        duplicateGroupLookup?.cancel()
+        val browse = duplicateGroupSession.finishBrowse(returnToResults = true) ?: return false
+        val configuration = retainedConfigurationFragment()
+        val groups = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? GroupFragment ?: GroupFragment()
+        navigatingBack = true
+        try {
+            displayFragment(groups) {
+                if (activeToolbarFragment() === groups) duplicateGroupSession.resumeResults()
+            }
+        } finally { navigatingBack = false }
+        configuration?.renderDuplicateBrowse(null)
+        configuration?.selectGroupWhenReady(browse.previousGroupId, persist = false)
+        return true
+    }
+
+    private fun abandonDuplicateBrowse() {
+        duplicateGroupLookup?.cancel()
+        val browse = duplicateGroupSession.finishBrowse(returnToResults = false) ?: return
+        retainedConfigurationFragment()?.let {
+            it.renderDuplicateBrowse(null)
+            it.selectGroupWhenReady(browse.previousGroupId, persist = false)
+        }
+    }
+
     private fun activeToolbarFragment(): ToolbarFragment? {
         val secondary = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? ToolbarFragment
         if (secondary != null && !secondary.isHidden) return secondary
@@ -546,7 +617,11 @@ class MainActivity : ThemedActivity(),
     }
 
     @SuppressLint("CommitTransaction")
-    fun displayFragment(fragment: ToolbarFragment, afterSlide: (() -> Unit)? = null) {
+    fun displayFragment(
+        fragment: ToolbarFragment,
+        keepGroupForDuplicateBrowse: Boolean = false,
+        afterSlide: (() -> Unit)? = null,
+    ) {
         val fm = supportFragmentManager
         if (fm.isStateSaved || isFinishing || isDestroyed) return
         currentNavigationId = when (fragment) {
@@ -596,7 +671,8 @@ class MainActivity : ThemedActivity(),
 
         if (fragment is ConfigurationFragment) {
             if (existingSecondary != null) {
-                tx.remove(existingSecondary)
+                if (keepGroupForDuplicateBrowse && existingSecondary is GroupFragment) tx.hide(existingSecondary)
+                else tx.remove(existingSecondary)
             }
             val targetConfig = existingConfig ?: fragment
             if (afterSlide == null || !hasSlide) updateBottomBarVisibility(targetConfig)
@@ -611,10 +687,12 @@ class MainActivity : ThemedActivity(),
             if (existingConfig != null && !existingConfig.isHidden) {
                 tx.hide(existingConfig)
             }
-            if (existingSecondary != null) {
-                tx.remove(existingSecondary)
+            if (existingSecondary === fragment) {
+                tx.show(fragment)
+            } else {
+                if (existingSecondary != null) tx.remove(existingSecondary)
+                tx.add(R.id.fragment_holder, fragment, TAG_SECONDARY_FRAGMENT)
             }
-            tx.add(R.id.fragment_holder, fragment, TAG_SECONDARY_FRAGMENT)
             tx.commitAllowingStateLoss()
         }
         cancelNavigationPopup()
@@ -622,6 +700,7 @@ class MainActivity : ThemedActivity(),
 
     fun displayFragmentWithId(@IdRes id: Int): Boolean {
         pendingGroupJump?.cancel()
+        abandonDuplicateBrowse()
         when (id) {
             R.id.nav_configuration -> {
                 displayFragment(retainedConfigurationFragment() ?: ConfigurationFragment())

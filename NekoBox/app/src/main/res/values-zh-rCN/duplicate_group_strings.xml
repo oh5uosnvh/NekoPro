@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duplicate_group_scan">扫描重复分组</string>
+    <string name="duplicate_group_title">重复分组</string>
+    <string name="duplicate_group_scanning">正在检查分组配置…</string>
+    <string name="duplicate_group_empty">未发现重复分组。</string>
+    <string name="duplicate_group_scan_failed">无法完成扫描，请重试。</string>
+    <string name="duplicate_group_rescan">重新扫描</string>
+    <string name="duplicate_group_back">返回重复分组结果</string>
+    <string name="duplicate_group_unavailable">此分组已不可用。</string>
+    <string name="duplicate_group_member_label">%1$s，%2$d 条配置</string>
+    <string name="duplicate_group_hide">隐藏重复分组</string>
+    <string name="duplicate_group_restore">显示已隐藏分组</string>
+    <string name="duplicate_group_confirm_hide">仅从本次会话的分组列表和分组搜索中隐藏重复项，保留每组主分组。可以随时恢复显示，不删除任何数据，不影响配置页或当前连接。</string>
+    <plurals name="duplicate_group_copies">
+        <item quantity="other">⇆ %d 个重复配置组</item>
+    </plurals>
+</resources>

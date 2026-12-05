@@ -31,7 +31,9 @@ class GroupSearchInstrumentedTest {
                 assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_search_groups, 0))
                 val root = page.requireView()
                 assertEquals(View.GONE, page.toolbar.visibility)
-                root.findViewById<SearchView>(R.id.group_search_input).setQuery("alpha|beta", false)
+                val search = root.findViewById<SearchView>(R.id.group_search_input)
+                search.setQuery("alpha|beta", false)
+                assertTrue("Recreate with a focused query", search.hasFocus())
             }
             scenario.recreate()
             scenario.onActivity { host ->
@@ -39,12 +41,15 @@ class GroupSearchInstrumentedTest {
                 assertEquals(View.VISIBLE, root.findViewById<View>(R.id.group_search_row).visibility)
                 val search = root.findViewById<SearchView>(R.id.group_search_input)
                 assertEquals("alpha|beta", search.query.toString())
+                assertFalse("State restoration must not refocus the query", search.hasFocus())
+                assertTrue("The restored field must accept explicit focus", search.requestFocus())
                 search.setQuery("[.*]", false)
             }
             scenario.recreate()
             scenario.onActivity { host ->
-                val root = page(host).requireView()
-                assertEquals("[.*]", root.findViewById<SearchView>(R.id.group_search_input).query.toString())
+                val search = search(page(host))
+                assertEquals("[.*]", search.query.toString())
+                assertFalse("A second recreation must also leave the query unfocused", search.hasFocus())
                 host.onBackPressedDispatcher.onBackPressed()
             }
             awaitClosed(scenario)

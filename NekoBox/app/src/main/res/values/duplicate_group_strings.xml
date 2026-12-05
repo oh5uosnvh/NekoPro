@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="duplicate_group_scan">Find duplicate groups</string>
+    <string name="duplicate_group_title">Duplicate groups</string>
+    <string name="duplicate_group_scanning">Checking group configurations…</string>
+    <string name="duplicate_group_empty">No duplicate groups found.</string>
+    <string name="duplicate_group_scan_failed">Could not check groups. Try again.</string>
+    <string name="duplicate_group_rescan">Scan again</string>
+    <string name="duplicate_group_back">Back to duplicate groups</string>
+    <string name="duplicate_group_unavailable">This group is no longer available.</string>
+    <string name="duplicate_group_member_label">%1$s, %2$d configurations</string>
+    <string name="duplicate_group_hide">Hide duplicate groups</string>
+    <string name="duplicate_group_restore">Show hidden groups</string>
+    <string name="duplicate_group_confirm_hide">Hide the duplicate copies from this Groups list and its search until you choose “Show hidden groups” or close this screen’s session? Primary groups remain visible. Nothing is deleted, and the Configuration page and active connection are unchanged.</string>
+    <plurals name="duplicate_group_copies">
+        <item quantity="one">⇆ %d duplicate group</item>
+        <item quantity="other">⇆ %d duplicate groups</item>
+    </plurals>
+    <item name="duplicate_group_result_list" type="id" />
+    <item name="duplicate_group_popup_list" type="id" />
+    <item name="duplicate_group_primary" type="id" />
+    <item name="duplicate_group_copies_button" type="id" />
+    <item name="duplicate_group_browse_bar" type="id" />
+</resources>

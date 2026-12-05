@@ -79,6 +79,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private lateinit var groupAnimator: GroupSearchAnimator
     private var normalListAnchor: ListAnchor? = null
     private var touchHelper: ItemTouchHelper? = null
+    internal var duplicateResults: DuplicateGroupResults? = null
+        private set
+    private var hiddenDuplicates = emptySet<Long>()
 
     private data class GroupSnapshot(val all: List<ProxyGroup>, val counts: Map<Long, Long>, val jumpTarget: Long = 0L) {
         fun normallyVisible(group: ProxyGroup): Boolean =
@@ -136,10 +139,28 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     override fun onResume() {
         super.onResume()
+        // Window hierarchy focus restoration is complete; the user can focus the field again.
+        (searchRow as? ViewGroup)?.let { row ->
+            if (row.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
+                row.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+            }
+        }
         jump?.onReady()
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (hidden) duplicateResults?.close()
+    }
+
+    override fun onStop() {
+        duplicateResults?.close()
+        super.onStop()
+    }
+
     override fun onDestroyView() {
+        duplicateResults?.close()
+        duplicateResults = null
         if (::groupAdapter.isInitialized) groupAdapter.commitMove()
         touchHelper?.attachToRecyclerView(null)
         touchHelper = null
@@ -171,6 +192,14 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         toolbar.setTitle(R.string.menu_group)
         toolbar.inflateMenu(R.menu.add_group_menu)
         toolbar.setOnMenuItemClickListener(this)
+        toolbar.menu.findItem(R.id.action_duplicate_group_scan)?.let { item ->
+            item.icon = item.icon?.mutate()?.also {
+                androidx.core.graphics.drawable.DrawableCompat.setTint(it, duplicateGroupInk(requireContext()))
+            }
+        }
+        val duplicateSession = activity.duplicateGroupSession
+        hiddenDuplicates = duplicateSession.state.value.hidden
+        duplicateResults = DuplicateGroupResults(requireContext(), duplicateSession, activity::openDuplicateGroup)
 
         groupListView = view.findViewById(R.id.group_list)
         layoutManager = FixedLinearLayoutManager(groupListView)
@@ -184,6 +213,17 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 GroupUpdater.updateStates.collect { adapter.refreshAttachedProgress() }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                duplicateSession.state.collect { state ->
+                    if (hiddenDuplicates != state.hidden) {
+                        hiddenDuplicates = state.hidden
+                        adapter.updateDisplayedGroups()
+                    }
+                    if (!isHidden) duplicateResults?.render(state)
+                }
             }
         }
         jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
@@ -264,6 +304,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_search_groups -> expandSearch()
+            R.id.action_duplicate_group_scan -> {
+                searchInput?.clearFocus()
+                ViewCompat.getWindowInsetsController(toolbar)?.hide(WindowInsetsCompat.Type.ime())
+                activity.duplicateGroupSession.open()
+            }
 
             // Saving here refreshes this list; only the Configuration entry needs a result.
             R.id.action_new_group -> startActivity(Intent(requireContext(), GroupSettingsActivity::class.java))
@@ -297,7 +342,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     private fun setupSearch() {
         val appBar = toolbar.parent as ViewGroup
-        val row = layoutInflater.inflate(R.layout.layout_group_search, appBar, false)
+        val row = layoutInflater.inflate(R.layout.layout_group_search, appBar, false) as ViewGroup
         val input = row.findViewById<SearchView>(R.id.group_search_input)
         val ink = ContextCompat.getColor(requireContext(), R.color.surge_text_primary)
         input.maxWidth = Int.MAX_VALUE
@@ -353,10 +398,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 return true
             }
         })
-        // Restoration is not a user gesture: show the saved mode without reopening the IME.
+        // PhoneWindow restores focus by ID independently of saveEnabled. Don't reconnect
+        // the new SearchAutoComplete to the outgoing window's IME during recreation.
         if (searchState.isOpen) {
+            row.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             toolbar.isVisible = false
             row.isVisible = true
+            groupListView.requestFocus()
         }
         updateSearchAffordances()
     }
@@ -636,7 +684,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         fun clearSearchHeadings() = headingIds.clear()
         val groupList: List<ProxyGroup> get() = rows.mapNotNull { (it as? GroupRow.Card)?.group }
         fun groupAt(position: Int): ProxyGroup? = (rows.getOrNull(position) as? GroupRow.Card)?.group
-        fun classificationCandidates(): List<ProxyGroup> = allGroups.filter { snapshot?.normallyVisible(it) == true }
+        fun classificationCandidates(): List<ProxyGroup> = allGroups.filter {
+            it.id !in hiddenDuplicates && snapshot?.normallyVisible(it) == true
+        }
         var savingOrder = false
             private set
         private var moving = false
@@ -679,7 +729,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         private fun displayedRows(): List<GroupRow> {
             val current = snapshot ?: return emptyList()
-            val visible = if (searchState.isOpen) current.all else current.all.filter(current::normallyVisible)
+            val visible = current.all.filter {
+                (it.id !in hiddenDuplicates || it.id == current.jumpTarget) &&
+                    (searchState.isOpen || current.normallyVisible(it))
+            }
             return visible.map { GroupRow.Card(it, current.counts[it.id]) }
         }
 
@@ -696,10 +749,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
             needsReveal = needsReveal || revealMatches
             val reveal = needsReveal
+            val hidden = hiddenDuplicates
             searchJob = viewLifecycleOwner.lifecycleScope.launch {
                 val sections = withContext(Dispatchers.Default) {
                     val context = currentCoroutineContext()
-                    GroupNameOrder.searchClusters(current.all, query, ProxyGroup::displayName, context::ensureActive)
+                    val candidates = if (hidden.isEmpty()) current.all else current.all.filterNot { it.id in hidden }
+                    GroupNameOrder.searchClusters(candidates, query, ProxyGroup::displayName, context::ensureActive)
                 }
                 if (!isAttached() || snapshot !== current || searchState.query != query) return@launch
                 val next = buildList<GroupRow> {
