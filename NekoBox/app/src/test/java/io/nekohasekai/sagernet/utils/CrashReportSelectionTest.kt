@@ -15,13 +15,6 @@ class CrashReportSelectionTest {
         }
     }
 
-    @Test fun aVpnCrashNeverMasksThePendingUiReport() {
-        val ordered = listOf("vpn-newest", "ui-latest", "ui-older")
-        assertEquals("ui-latest", CrashReportSelection.pending(ordered, { it.startsWith("ui") }, { false }))
-        assertNull(CrashReportSelection.pending(ordered, { it.startsWith("ui") }, { it == "ui-latest" }))
-        assertNull(CrashReportSelection.pending(listOf("vpn"), { it.startsWith("ui") }, { false }))
-    }
-
     @Test fun pruningKeepsTheNewestUiReportEvenAfterMultipleVpnCrashes() {
         val ordered = listOf("vpn-newest", "vpn-2", "vpn-3", "ui-latest", "ui-older")
         assertEquals(listOf("vpn-3", "ui-older"), CrashReportSelection.excess(ordered, 3, "ui-latest"))

@@ -1,6 +1,6 @@
 package io.nekohasekai.sagernet.utils
 
-/** Only the newest UI crash is offered automatically; acknowledging it never deletes the log. */
+/** File naming and retention for the private crash archive. */
 internal object CrashReportSelection {
     private val reportName = Regex("crash-([0-9]+)-([0-9]+)-(java|java-system|native|anr)\\.log")
 
@@ -10,9 +10,6 @@ internal object CrashReportSelection {
         val (_, timestamp, pid, kind) = reportName.matchEntire(name)?.groupValues ?: return null
         return Id(name, timestamp.toLongOrNull() ?: return null, pid.toIntOrNull() ?: return null, kind)
     }
-
-    fun <T> pending(ordered: List<T>, isUi: (T) -> Boolean, wasShown: (T) -> Boolean): T? =
-        ordered.firstOrNull(isUi)?.takeUnless(wasShown)
 
     // A busy VPN process must not evict the report waiting for the user in the UI process.
     fun <T> excess(ordered: List<T>, limit: Int, newestUi: T?): List<T> =

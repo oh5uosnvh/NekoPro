@@ -66,12 +66,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Start">
         <activity
-            android:name="io.nekohasekai.sagernet.ui.CrashReportActivity"
+            android:name="io.nekohasekai.sagernet.ui.BlankActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:process=":crash_report"
             android:taskAffinity="${applicationId}.crash_report"
-            android:theme="@style/Theme.Start" />
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
             android:name="io.nekohasekai.sagernet.ui.MainActivity"
@@ -367,6 +367,18 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/cache_paths" />
+        </provider>
+
+        <!-- Serve the one shared report without bringing the main app process back. -->
+        <provider
+            android:name="io.nekohasekai.sagernet.utils.CrashReportFileProvider"
+            android:authorities="${applicationId}.crash-files"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            android:process=":crash_report">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/crash_share_paths" />
         </provider>
 
         <!-- Keep InitializationProvider so EmojiCompat/ProcessLifecycle/ProfileInstaller initialize;

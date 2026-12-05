@@ -2,13 +2,17 @@ package io.nekohasekai.sagernet.utils
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import com.jakewharton.processphoenix.ProcessPhoenix
 import io.nekohasekai.sagernet.BuildConfig
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.preference.PublicDatabase
 import io.nekohasekai.sagernet.ktx.Logs
+import io.nekohasekai.sagernet.ui.BlankActivity
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -21,13 +25,19 @@ object CrashHandler {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         val writing = java.util.concurrent.atomic.AtomicBoolean()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            // A second crashing thread must not kill the process during the first atomic write.
+            // A second crashing thread must not interrupt the first report handoff.
             if (!writing.compareAndSet(false, true)) return@setDefaultUncaughtExceptionHandler
             try {
                 val reportName = CrashReports.recordJavaCrash(context, process, thread, error)
-                if (process == context.packageName) CrashHandoff.offerFromCrash(context, reportName)
+                if (process == context.packageName) {
+                    ProcessPhoenix.triggerRebirth(context, Intent(context, BlankActivity::class.java)
+                        .putExtra(BlankActivity.EXTRA_CRASH_REPORT, reportName))
+                    // Phoenix kills this PID before opening the share-only activity. If Android
+                    // blocks the activity launch, fall through to the system handler instead.
+                    SystemClock.sleep(3_000)
+                }
             } catch (_: Throwable) {
-                Log.e("NekoCrash", "Could not save Java crash report")
+                Log.e("NekoCrash", "Could not hand off Java crash report")
             } finally {
                 try {
                     previous?.uncaughtException(thread, error)

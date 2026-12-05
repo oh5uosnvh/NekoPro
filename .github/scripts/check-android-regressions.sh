@@ -7,6 +7,11 @@ if [[ ${ANDROID_SERIAL:-} != emulator-5554 ]] ||
   exit 1
 fi
 
+# The crash probe needs a fresh debug install and runs before any other UI tests.
+crash_status=0
+bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroidTest --no-daemon &&
+    bash .github/scripts/check-crash-share.sh --disposable-emulator || crash_status=$?
+
 instrumentation_status=0
 extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupDnsManagerSheetInstrumentedTest
@@ -42,5 +47,5 @@ case "$GITHUB_REF" in
     ;;
 esac
 
-printf 'Android regression exit codes: instrumentation=%s backup=%s upgrade=%s\n' "$instrumentation_status" "$backup_status" "$upgrade_status"
-(( instrumentation_status == 0 && backup_status == 0 && upgrade_status == 0 ))
+printf 'Android regression exit codes: crash=%s instrumentation=%s backup=%s upgrade=%s\n' "$crash_status" "$instrumentation_status" "$backup_status" "$upgrade_status"
+(( crash_status == 0 && instrumentation_status == 0 && backup_status == 0 && upgrade_status == 0 ))

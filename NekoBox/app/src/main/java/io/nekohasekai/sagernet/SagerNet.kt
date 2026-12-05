@@ -43,19 +43,19 @@ class SagerNet : Application(),
         super.attachBaseContext(base)
 
         application = this
-        if (!isCrashReportProcess) CrashHandler.install(this, process)
-        if (isMainProcess) CrashHandoff.trackUi(this)
+        if (!isCrashHelperProcess) CrashHandler.install(this, process)
     }
 
     val externalAssets: File by lazy { getExternalFilesDir(null) ?: filesDir }
     val process: String = JavaUtil.getProcessName()
-    private val isCrashReportProcess = process == BuildConfig.APPLICATION_ID + CrashHandoff.PROCESS_SUFFIX
+    private val isCrashHelperProcess = process == "${BuildConfig.APPLICATION_ID}:crash_report" ||
+        process == "${BuildConfig.APPLICATION_ID}:phoenix"
     private val isMainProcess = process == BuildConfig.APPLICATION_ID
     val isBgProcess = process.endsWith(":bg")
 
     override fun onCreate() {
         super.onCreate()
-        if (isCrashReportProcess) return
+        if (isCrashHelperProcess) return
 
         if (isMainProcess || isBgProcess) {
             val nativeInterface = NativeInterface()
@@ -110,7 +110,7 @@ class SagerNet : Application(),
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!isCrashReportProcess) updateNotificationChannels()
+        if (!isCrashHelperProcess) updateNotificationChannels()
     }
 
     override val workManagerConfiguration: WorkConfiguration
@@ -120,7 +120,7 @@ class SagerNet : Application(),
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (!isCrashReportProcess) Libcore.forceGc()
+        if (!isCrashHelperProcess) Libcore.forceGc()
     }
 
     @SuppressLint("InlinedApi")

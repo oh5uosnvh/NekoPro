@@ -1,8 +1,13 @@
 package io.nekohasekai.sagernet.ui
 
 import android.content.res.Configuration
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
 import android.view.View
 import android.view.View.MeasureSpec
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.widget.NestedScrollView
@@ -14,6 +19,8 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,6 +210,66 @@ class CardLayoutInstrumentedTest {
             }
         }
     }
+
+    @Test fun subscriptionActionHasNoPressOverlayButRemainsAccessibleInDayAndNight() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val base = instrumentation.targetContext
+            for (nightMode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+                val config = Configuration(base.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMode
+                }
+                val context = ContextThemeWrapper(base.createConfigurationContext(config), R.style.Theme_SagerNet)
+                val card = LayoutInflater.from(context).inflate(R.layout.layout_group_item, null)
+                val target = requireNotNull(card.findViewById<FrameLayout>(R.id.group_subscription_action))
+                val update = requireNotNull(card.findViewById<TextView>(R.id.group_subscription_update))
+                val cancel = requireNotNull(card.findViewById<TextView>(R.id.group_subscription_cancel))
+                val action = GroupSubscriptionAction(target, update, cancel)
+                requireNotNull(card.findViewById<View>(R.id.group_update)).visibility = View.GONE
+                val minTargetSize = (48 * context.resources.displayMetrics.density).roundToInt()
+                val clicks = mutableListOf<GroupSubscriptionAction.Mode?>()
+                var clickTime = 1000L
+                target.setOnClickListener {
+                    clicks += action.takeClick(clickTime)
+                    clickTime += GroupSubscriptionTapGate.TAP_GUARD_MS
+                }
+
+                for ((mode, shown, hidden) in listOf(
+                    Triple(GroupSubscriptionAction.Mode.UPDATE, update, cancel),
+                    Triple(GroupSubscriptionAction.Mode.CANCEL, cancel, update),
+                )) {
+                    action.bind(mode, animate = false)
+                    card.layoutAtWidth(320)
+                    assertEquals(minTargetSize, target.height)
+                    assertTrue(target.width >= minTargetSize)
+                    assertEquals(View.VISIBLE, shown.visibility)
+                    assertEquals(View.INVISIBLE, hidden.visibility)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, shown.importantForAccessibility)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hidden.importantForAccessibility)
+                    for (pressed in listOf(false, true)) {
+                        target.isPressed = pressed
+                        assertNull("$nightMode/$mode pressed=$pressed background", target.background)
+                        assertNull("$nightMode/$mode pressed=$pressed foreground", target.foreground)
+                    }
+                    target.isPressed = false
+
+                    val node = target.createAccessibilityNodeInfo()
+                    assertEquals(Button::class.java.name, node.className)
+                    assertEquals(shown.text, node.contentDescription)
+                    assertTrue(node.isEnabled && node.isClickable && node.isFocusable)
+                    assertTrue(target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                }
+                assertEquals(listOf(GroupSubscriptionAction.Mode.UPDATE, GroupSubscriptionAction.Mode.CANCEL), clicks)
+
+                action.bind(GroupSubscriptionAction.Mode.CANCEL_DISABLED, animate = false)
+                val disabled = target.createAccessibilityNodeInfo()
+                assertFalse(disabled.isEnabled)
+                assertEquals(cancel.text, disabled.contentDescription)
+                assertNull(action.takeClick(clickTime))
+            }
+        }
+    }
+
     @Test fun groupLatencyDialogShowsBothPresetsAndCanReturnToInheritance() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->

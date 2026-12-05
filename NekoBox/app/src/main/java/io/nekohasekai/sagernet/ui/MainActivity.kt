@@ -62,7 +62,6 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.parseProxies
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
-import io.nekohasekai.sagernet.utils.CrashHandoff
 import moe.matsuri.nb4a.utils.Util
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -87,7 +86,6 @@ class MainActivity : ThemedActivity(),
     private var pageNavigationResumed = false
     private var renderedServiceState = BaseService.State.Idle
     private var controlLatencyTest: Job? = null
-    private var crashRecovery: Job? = null
     private var vpnStartPending = false
     private val createGroup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -253,11 +251,9 @@ class MainActivity : ThemedActivity(),
         pageNavigationResumed = true
         activeToolbarFragment()?.let(::updateBottomBarVisibility)
         openPendingConfigurationGroup()
-        crashRecovery = CrashHandoff.recoverOnLaunch(this)
     }
 
     override fun onPause() {
-        crashRecovery?.cancel()
         pageNavigationResumed = false
         super.onPause()
     }

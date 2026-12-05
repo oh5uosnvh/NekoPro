@@ -2,19 +2,27 @@ package io.nekohasekai.sagernet.utils
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.util.AtomicFile
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import io.nekohasekai.sagernet.BuildConfig
+import io.nekohasekai.sagernet.R
 import java.io.File
 import java.io.IOException
+
+class CrashReportFileProvider : FileProvider()
 
 internal object CrashReports {
     private const val HISTORY = 12
     private const val CRASH_DIR = "crash-reports"
+    private const val SHARE_DIR = "crash-share"
+    private const val SHARE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L
 
     fun recordJavaCrash(context: Context, process: String, thread: Thread, error: Throwable): String {
         val now = System.currentTimeMillis()
@@ -37,11 +45,26 @@ internal object CrashReports {
 
     fun latest(context: Context): File? = reports(context).firstOrNull()
 
-    fun pendingUi(context: Context): File? = CrashReportSelection.pending(reports(context),
-        { isUiReport(context, it) }, { shownMarker(it).isFile })
-
-    fun markShown(report: File): Boolean = report.isFile &&
-        shownMarker(report).let { it.createNewFile() || it.isFile }
+    @Synchronized
+    fun shareIntent(context: Context, name: String): Intent? {
+        if (CrashReportSelection.parse(name)?.kind != "java") return null
+        val report = reportNamed(context, name)?.takeIf { isUiReport(context, it) } ?: return null
+        return runCatching {
+            val shareDir = File(context.cacheDir, SHARE_DIR)
+            shareDir.mkdirs()
+            val cutoff = System.currentTimeMillis() - SHARE_MAX_AGE_MS
+            shareDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+            val shared = report.copyTo(File(shareDir, name), overwrite = true)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.crash-files", shared)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/x-log"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            Intent.createChooser(send, context.getString(R.string.abc_shareactionprovider_share_with))
+        }.getOrNull()
+    }
 
     fun exportTo(context: Context, name: String, destination: Uri): Boolean {
         return try {
@@ -60,10 +83,7 @@ internal object CrashReports {
         }
     }
 
-    fun uiReportNamed(context: Context, name: String): File? =
-        reportNamed(context, name)?.takeIf { isUiReport(context, it) }
-
-    fun reportNamed(context: Context, name: String): File? = CrashReportSelection.parse(name)?.let {
+    private fun reportNamed(context: Context, name: String): File? = CrashReportSelection.parse(name)?.let {
         File(directory(context), it.name).takeIf(File::isFile)
     }
 
@@ -88,7 +108,8 @@ internal object CrashReports {
         val existing = reports(context).mapNotNull { CrashReportSelection.parse(it.name) }
         for (exit in exits.sortedBy { it.timestamp }) {
             if (exit.timestamp <= seen) continue
-            if (exit.processName == "${context.packageName}${CrashHandoff.PROCESS_SUFFIX}") continue
+            if (exit.processName == "${context.packageName}:crash_report" ||
+                exit.processName == "${context.packageName}:phoenix") continue
             val kind = when (exit.reason) {
                 ApplicationExitInfo.REASON_CRASH -> "java-system"
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "native"
