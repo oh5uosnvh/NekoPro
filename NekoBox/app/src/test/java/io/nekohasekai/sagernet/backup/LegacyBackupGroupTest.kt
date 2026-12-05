@@ -37,6 +37,41 @@ class LegacyBackupGroupTest {
         assertTrue(parsed.value.isSelector)
     }
 
+    @Test fun compactMgV1GroupsRecoverExactNameAndSubscriptionLink() {
+        val name = "  合成 🧪 Group  "
+        val link = " https://sub.example.test/a?token=synthetic%2Babc&v=1#fragment "
+        fun fixture(type: Int, tail: ByteArray) = ByteBufferOutput(256, -1).apply {
+            writeInt(1); writeLong(42); writeLong(1); writeBoolean(false)
+            writeString(name); writeInt(type)
+            if (type == GroupType.SUBSCRIPTION) {
+                writeInt(3); writeInt(0); writeString(link)
+                repeat(3) { writeBoolean(false) }; writeString("")
+                writeBoolean(false); writeInt(1440); writeInt(0); writeString(null)
+                writeInt(0); writeString(""); writeString(null)
+            }
+            writeBytes(tail)
+        }.toBytes()
+        val compact = fixture(GroupType.SUBSCRIPTION, byteArrayOf(0, 0, 0, 0, 0x81.toByte()))
+        assertThrows(Exception::class.java) { LegacyBackupCodec.group(compact) }
+        val decoded = LegacyBackupCodec.group(compact, recover = true)
+        assertEquals(LegacyBackupCodec.Format.PRE26, decoded.format)
+        assertEquals(name, decoded.value.name)
+        assertEquals(link, decoded.value.subscription!!.link)
+        assertEquals(-1L, decoded.value.frontProxy)
+        assertEquals(-1L, decoded.value.landingProxy)
+        for (marker in 0x80..0x81) {
+            val basic = fixture(GroupType.BASIC, byteArrayOf(marker.toByte(), 0, 0, 0, 0x80.toByte()))
+            val basicGroup = LegacyBackupCodec.group(basic, recover = true)
+            assertEquals(name, basicGroup.value.name)
+            assertNull(basicGroup.value.subscription)
+            assertEquals(0, basicGroup.value.order)
+        }
+        for (invalid in listOf(compact + 0.toByte(), compact.dropLast(1).toByteArray(),
+            compact.copyOf().apply { this[lastIndex] = 0 })) {
+            assertThrows(Exception::class.java) { LegacyBackupCodec.group(invalid, recover = true) }
+        }
+    }
+
     @Test fun officialGroupV0WithSubscriptionV1() {
         val bytes = ByteBufferOutput(128, -1).apply {
             writeInt(0); writeLong(42); writeLong(3); writeBoolean(false)

@@ -64,28 +64,28 @@ class SubscriptionConfigStoreTest {
         val links = "socks5://entry.example:1080#fixture"
         val localEndpoint = "tcp://192.0.2.53"
         val remoteEndpoint = "https://dns.google/dns-query"
-        fun yaml(endpoint: String) = "dns: {proxy-server-nameserver: '$endpoint'}\nproxies: []\n"
-        val legacy = "proxy-server-nameserver: ['tcp://192.0.2.99']"
+        fun yaml(endpoint: String) = "dns: {nameserver-policy: {entry.example: '$endpoint'}}\nproxies: []\n"
+        val legacy = "nameserver-policy: {entry.example: ['tcp://192.0.2.99']}"
         store.save(1, links, SubscriptionConfigFileStore.LOCAL_EDIT_USER_AGENT, editorYaml = yaml(localEndpoint))
         val saved = requireNotNull(store.read(1))
         assertEquals(links, saved.content)
         assertEquals(yaml(localEndpoint), saved.editorYaml)
-        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, saved, legacy).servers)
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, saved, legacy).rules["entry.example"].orEmpty())
 
         store.save(1, yaml(remoteEndpoint), "synthetic-http-client")
         val refreshed = requireNotNull(store.read(1))
         assertFalse(store.isLocalEdit(1))
         assertNull(refreshed.editorYaml)
-        assertEquals(listOf(remoteEndpoint), LocalDnsHeader.active(null, refreshed, legacy).servers)
+        assertEquals(listOf(remoteEndpoint), LocalDnsHeader.active(null, refreshed, legacy).rules["entry.example"].orEmpty())
         assertTrue(LocalDnsHeader.active(GroupDnsPolicy.Empty, refreshed, legacy).isEmpty)
-        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(LocalDnsHeader.inspect(yaml(localEndpoint)), refreshed, legacy).servers)
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(LocalDnsHeader.inspect(yaml(localEndpoint)), refreshed, legacy).rules["entry.example"].orEmpty())
 
         store.save(1, links, "synthetic-http-client")
         assertTrue(LocalDnsHeader.active(null, store.read(1), legacy).isEmpty)
-        assertEquals(listOf("tcp://192.0.2.99"), LocalDnsHeader.active(null, null, legacy).servers)
+        assertEquals(listOf("tcp://192.0.2.99"), LocalDnsHeader.active(null, null, legacy).rules["entry.example"].orEmpty())
         store.restore(1, saved)
         assertTrue(store.isLocalEdit(1))
-        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, store.read(1), legacy).servers)
+        assertEquals(listOf(localEndpoint), LocalDnsHeader.active(null, store.read(1), legacy).rules["entry.example"].orEmpty())
     }
 
     @Test

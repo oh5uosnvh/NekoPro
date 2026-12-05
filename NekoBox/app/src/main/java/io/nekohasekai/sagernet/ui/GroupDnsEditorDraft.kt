@@ -42,6 +42,10 @@ internal class GroupDnsEditorDraft(
             return true
         }
 
+        fun acceptPreview() {
+            if (isPreview) explicitOverride = true
+        }
+
         fun edit(value: String) {
             text = value
             lastSelection = null

@@ -240,7 +240,7 @@ object PrivateDnsDialogHelper {
         }
         val initialHosts = if (includeHosts) readHosts() else null
         return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(),
-            policy.toEditorText().takeIf { override == null }.orEmpty(), profile != null,
+            profile?.privatePolicy?.toEditorText().takeIf { override == null }.orEmpty(), profile != null,
             initialHosts?.matches == true), profile, readHosts, initialHosts)
     }
 
@@ -566,7 +566,7 @@ object PrivateDnsDialogHelper {
 
         fun renderActions() {
             dialog.trash.isEnabled = !busy && (!hostsTab || hostsLoad == null)
-            save.isEnabled = !busy && draft.hasChanges
+            save.isEnabled = !busy && (draft.hasChanges || !hostsTab && draft.doh.isPreview)
             previewNotice.visibility = if (!hostsTab && draft.doh.isPreview) View.VISIBLE else View.GONE
             detect.visibility = if (canDetect(hostsTab)) View.VISIBLE else View.GONE
             detect.isEnabled = !busy && canDetect(hostsTab)
@@ -710,7 +710,9 @@ object PrivateDnsDialogHelper {
             })
         }
         save.setOnClickListener {
-            if (busy || !draft.hasChanges) return@setOnClickListener
+            if (busy) return@setOnClickListener
+            if (!hostsTab) draft.doh.acceptPreview()
+            if (!draft.hasChanges) return@setOnClickListener
             val overrideDoh = draft.doh.overrideChange
             val overrideHosts = draft.hosts.overrideChange
             val enabled = draft.enabledChange

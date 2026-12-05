@@ -57,14 +57,12 @@ internal class GroupDnsPolicy(
             )
         }
 
-        /** These two fields are explicit regardless of endpoint provider or current node names. */
+        /** Detect only explicit domain rules from the local YAML. */
         fun fromLocalHeader(dns: Map<*, *>): GroupDnsPolicy {
             if (dns["enable"] == false) return Empty
-            // A bad policy must not be imported partially: a dropped rule/endpoint can change
-            // the resolver used for a domain. The independent node resolver can still be used.
+            // Dropping a malformed rule or endpoint can change the resolver for a domain.
             val rules = runCatching { dns[POLICY]?.let(::readRules).orEmpty() }.getOrDefault(emptyMap())
-            val servers = runCatching { dns[SERVERS]?.let(::readEndpoints).orEmpty() }.getOrDefault(emptyList())
-            return GroupDnsPolicy(rules = rules, servers = servers)
+            return GroupDnsPolicy(rules = rules)
         }
 
         private fun readRules(value: Any): Map<String, List<String>> = linkedMapOf<String, List<String>>().apply {

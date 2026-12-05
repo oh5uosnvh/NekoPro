@@ -21,6 +21,8 @@ class BackupImportModeInstrumentedTest {
                 assertFalse(choices.backupSettings.isChecked)
                 assertTrue(choices.importOverwrite.isChecked)
                 assertFalse(choices.importAppend.isChecked)
+                assertFalse(choices.importRecovery.isChecked)
+                assertFalse(mode.recover)
                 assertNull(choices.importOverwrite.background)
                 assertNull(choices.importAppend.background)
                 choices.importOverwrite.performClick()
@@ -36,8 +38,19 @@ class BackupImportModeInstrumentedTest {
                     assertFalse(choices.backupSettings.isChecked)
                     assertFalse(choices.backupSettings.isEnabled)
                 }
+                repeat(2) {
+                    choices.importRecovery.performClick()
+                    assertTrue(mode.recover)
+                    assertTrue(mode.append)
+                    assertTrue(choices.importRecovery.isChecked)
+                    assertFalse(choices.importAppend.isChecked)
+                    assertFalse(choices.importOverwrite.isChecked)
+                    assertFalse(choices.backupSettings.isEnabled)
+                    assertFalse(choices.backupSettings.isChecked)
+                }
                 choices.importOverwrite.performClick()
                 assertFalse(mode.append)
+                assertFalse(mode.recover)
                 assertFalse(choices.importAppend.isChecked)
                 assertTrue(choices.importOverwrite.isChecked)
                 assertTrue(choices.backupSettings.isEnabled)

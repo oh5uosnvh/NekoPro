@@ -24,19 +24,20 @@ app() { shell run-as "$pkg" "$@"; }
 foreground() {
     local activities
     activities=$(shell dumpsys activity activities) || return
-    rg '^[[:space:]]*ResumedActivity:' <<< "$activities"
+    grep -E '^[[:space:]]*ResumedActivity:' <<< "$activities"
 }
 main_foreground() {
-    local resumed focus
+    local resumed windows focus
     resumed=$(foreground) || return
     [[ $resumed == *" u0 $main "* ]] || return 1
-    focus=$(shell dumpsys window | rg 'mCurrentFocus=') || return
+    windows=$(shell dumpsys window displays) || return
+    focus=$(grep -F 'mCurrentFocus=' <<< "$windows") || return
     [[ $focus == *" u0 $main}"* || $focus == *" u0 $main "* ]]
 }
 sharesheet_foreground() {
     local resumed
     resumed=$(foreground) || return
-    rg -q ' u0 (android|com\.android\.intentresolver|com\.google\.android\.intentresolver)/[^ }]*(ChooserActivity|ResolverActivity)([ }]|$)' <<< "$resumed"
+    grep -Eq ' u0 (android|com\.android\.intentresolver|com\.google\.android\.intentresolver)/[^ }]*(ChooserActivity|ResolverActivity)([ }]|$)' <<< "$resumed"
 }
 
 # Never clear/replace existing app data. Refuse an initialized target (reinstall on a fresh AVD).
@@ -54,7 +55,7 @@ if [[ ${#components[@]} != 1 ]]; then
 fi
 probe=${components[0]}
 entries=$(app ls -A .)
-if rg -qv '^(cache|code_cache|lib|no_backup)$' <<< "$entries" && [[ -n $entries ]]; then
+if [[ -n $entries ]] && grep -Eqv '^(cache|code_cache|lib|no_backup)$' <<< "$entries"; then
     fail 'Debug app data is not empty; use a freshly installed app on a disposable AVD.'
 fi
 if [[ $'\n'$entries$'\n' == *$'\nno_backup\n'* ]]; then
@@ -103,7 +104,7 @@ done
 sharesheet_foreground || fail 'No system chooser/resolver in foreground after crash.'
 [[ $(shell pidof "$pkg:crash_report") =~ ^[0-9]+$ ]] || fail 'Crash report process not running.'
 reports=$(app ls -1 "$report_dir")
-mapfile -t fresh < <(rg "^crash-[0-9]+-$pid-java\\.log$" <<< "$reports")
+mapfile -t fresh < <(grep -E "^crash-[0-9]+-$pid-java\\.log$" <<< "$reports")
 [[ ${#fresh[@]} == 1 ]] || fail 'Expected exactly one fresh Java report for the crashed UI PID.'
 report=$(app cat "$report_dir/${fresh[0]}")
 [[ $report == *'ForegroundCrashProbe'* && $report == *'java.lang.RuntimeException'* &&

@@ -10,7 +10,7 @@ import io.nekohasekai.sagernet.fmt.scopedDoh
 import io.nekohasekai.sagernet.fmt.unscopedNodeDns
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import io.nekohasekai.sagernet.ui.GroupDnsEditorDraft
-import io.nekohasekai.sagernet.ui.detectedDohDraft
+import io.nekohasekai.sagernet.ui.localDnsCandidates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -34,6 +34,7 @@ class GroupDnsSaveInstrumentedTest {
             """.trimIndent()
             val choice = LocalDnsHeader.inspect(yaml).toEditorText()
             assertTrue(choice.isNotEmpty())
+            assertFalse(choice.contains("proxy-server-nameserver"))
             assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(current(), yaml, expectedSnapshotAtMs = 0L,
                 localDnsOverride = choice))
             assertEquals(choice, current().dohOverride)
@@ -42,7 +43,7 @@ class GroupDnsSaveInstrumentedTest {
             SubscriptionConfigStore.save(id, yaml.replace("tcp://resolver.example:8080", "https://remote.example/dns-query"),
                 "test-remote")
             val policy = AndroidConfigBuildEnvironment.scopedDoh(current())
-            assertEquals(listOf("tcp://resolver.example:8080"), policy.servers)
+            assertTrue(policy.servers.isEmpty())
             assertEquals(listOf("https://first.example/dns-query", "https://second.example/dns-query"),
                 policy.rules["entry.example"])
 
@@ -86,28 +87,31 @@ class GroupDnsSaveInstrumentedTest {
             assertEquals(listOf("192.0.2.2"), AndroidConfigBuildEnvironment.groupHosts(current())["entry.example"])
 
             val draft = GroupDnsEditorDraft(null, "", true, null, "")
-            assertTrue(draft.doh.autofill(detectedDohDraft(ClashDnsCandidates.parse(scoped))))
+            val detected = requireNotNull(LocalDnsHeader.inspect(scoped.substringAfter("\n")).localDnsCandidates())
+            val preview = detected.privatePolicy.toEditorText()
+            assertTrue(draft.doh.autofill(preview))
             assertFalse(draft.hasChanges)
             draft.hosts.edit("entry.example: 192.0.2.1")
             save(draft)
             assertNull(current().dohOverride)
             assertEquals(listOf(resolver), runtimePolicy().rules["entry.example"])
 
-            draft.doh.select(resolver, setOf(resolver))
+            draft.doh.acceptPreview()
             save(draft)
-            assertEquals(resolver, current().dohOverride)
+            assertEquals(preview, current().dohOverride)
             reimport(defaultOnly)
             assertEquals(resolver, current().subscription?.adoptedNodeDns)
             assertNotNull(current().importedDnsYaml)
             assertNotNull(current().importedHostsYaml)
-            assertEquals(listOf(resolver), current().effectiveNodeDnsList())
+            assertEquals(listOf(resolver), runtimePolicy().rules["entry.example"])
+            assertTrue(current().effectiveNodeDnsList().isEmpty())
 
-            val edit = GroupDnsEditorDraft(resolver, resolver, true, current().hostsOverride, draft.hosts.text)
+            val edit = GroupDnsEditorDraft(preview, preview, true, current().hostsOverride, draft.hosts.text)
             edit.doh.edit("\nhttps://invalid.example:65536/private-fixture")
             edit.dohEnabled = false
             val error = runCatching { save(edit) }.exceptionOrNull() as GroupDnsManagement.InvalidDns
             assertEquals(2, error.lineNumber)
-            assertEquals(resolver, current().dohOverride)
+            assertEquals(preview, current().dohOverride)
             assertTrue(current().dohEnabled)
 
             edit.doh.edit(manual)

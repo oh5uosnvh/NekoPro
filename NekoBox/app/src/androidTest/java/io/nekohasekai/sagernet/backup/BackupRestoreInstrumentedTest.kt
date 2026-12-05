@@ -153,6 +153,67 @@ class BackupRestoreInstrumentedTest {
         assertEquals(before, BackupRepository.export(all))
     }
 
+    @Test fun recoveryPreviewsSkipsAndAppendsOnlyClosedReferences() {
+        seed()
+        val before = BackupRepository.export(all)
+        val name = "  合成 🧪 subscription  "
+        val link = " https://sub.example.test/?token=fixture%2Btest#fragment "
+        val group = ProxyGroup(id = 42, name = name, type = io.nekohasekai.sagernet.GroupType.SUBSCRIPTION,
+            frontProxy = 7, landingProxy = 8, subscription = SubscriptionBean().apply { this.link = link })
+        fun chain(id: Long, vararg members: Long) = ProxyEntity(id = id, groupId = 42)
+            .putBean(io.nekohasekai.sagernet.fmt.internal.ChainBean().apply { proxies = members.toMutableList() })
+        val json = envelope()
+            .put("groups", array(group, ProxyGroup(id = 43, name = "empty valid group"),
+                ProxyGroup(id = 44), ProxyGroup(id = 44)).put("!malformed"))
+            .put("profiles", array(node(7, 42, "valid"), node(8, 44, "ambiguous group"),
+                node(9, 42, "duplicate"), node(9, 42, "duplicate again"), chain(10, 8), chain(11, 10),
+                chain(12, 7), chain(13, 14), chain(14, 13)).put("!malformed"))
+            .put("rules", array(RuleEntity(id = 1, domains = "kept.example", outbound = 12),
+                RuleEntity(id = 2, domains = "skipped.example", outbound = 11)))
+            .put("settings", array(setting("unselected")))
+        val selection = BackupRepository.Selection(true, true, false)
+        assertThrows(LegacyBackupException::class.java) { BackupRepository.prepare(json, selection) }
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.prepareRecovery(json, all) }
+        val plan = BackupRepository.prepareRecovery(json, selection)
+        assertEquals(BackupRepository.RecoveryReport(BackupRepository.RecordCount(2, 3),
+            BackupRepository.RecordCount(2, 8), BackupRepository.RecordCount(1, 1), 1), plan.recovery)
+        assertNull(plan.settings)
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.restore(plan) }
+        assertEquals(before, BackupRepository.export(all))
+
+        val added = BackupRepository.append(plan)
+        val imported = added.first { it.name == name }
+        val stored = SagerDatabase.groupDao.getById(imported.id)!!
+        assertNotEquals(42L, stored.id)
+        assertEquals(name, stored.name)
+        assertEquals(link, stored.subscription!!.link)
+        assertEquals(-1L, stored.landingProxy)
+        assertEquals("before", SagerDatabase.groupDao.getById(42)!!.name)
+        val savedProfiles = SagerDatabase.proxyDao.getAll()
+        val direct = savedProfiles.single { it.type != ProxyEntity.TYPE_CHAIN }
+        val savedChain = savedProfiles.single { it.type == ProxyEntity.TYPE_CHAIN }
+        assertEquals(direct.id, stored.frontProxy)
+        assertEquals(listOf(direct.id), savedChain.chainBean!!.proxies)
+        assertTrue(savedProfiles.all { it.groupId == stored.id })
+        assertEquals(savedChain.id, SagerDatabase.rulesDao.allRules().single { it.id != 41L }.outbound)
+        assertEquals("before", PublicDatabase.kvPairDao.all().single().string)
+    }
+
+    @Test fun recoveryCannotAppendEmptyOrInvalidEnvelopes() {
+        seed()
+        val before = BackupRepository.export(all)
+        val selection = BackupRepository.Selection(true, false, false)
+        val empty = envelope().put("groups", JSONArray().put("!malformed")).put("profiles", JSONArray())
+        val plan = BackupRepository.prepareRecovery(empty, selection)
+        assertEquals(BackupRepository.RecordCount(0, 1), plan.recovery!!.groups)
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.append(plan) }
+        assertThrows(IllegalArgumentException::class.java) { BackupRepository.prepareRecovery(envelope(), selection) }
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupRepository.prepareRecovery(empty.put("version", 2), selection)
+        }
+        assertEquals(before, BackupRepository.export(all))
+    }
+
     private fun node(id: Long, groupId: Long, label: String): ProxyEntity = ProxyEntity(id = id, groupId = groupId)
         .putBean(io.nekohasekai.sagernet.fmt.socks.SOCKSBean().apply {
             initializeDefaultValues(); name = label; serverAddress = "proxy.example"

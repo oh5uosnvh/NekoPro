@@ -202,7 +202,7 @@ object RawUpdater : GroupUpdater() {
                 val adopted = if (subscription.autoAdoptNodeDns == true && current.dohOverride == null &&
                     current.manualNodeDns() == null && localDnsOverride == null
                 ) {
-                    extractClashProxyServerNameservers(editorYaml ?: editedText, parsedProxies)
+                    extractClashNameserverPolicyDoh(editorYaml ?: editedText, parsedProxies)
                 } else emptyList()
                 current to commitSubscriptionSnapshot(
                     proxyGroup = current,
@@ -358,7 +358,7 @@ object RawUpdater : GroupUpdater() {
                 error(app.getString(R.string.group_dns_candidates_refresh_failed))
             }
             if (proxies.isEmpty()) error(app.getString(R.string.no_proxies_found_in_subscription))
-            if (adoptDns) adoptedNodeDnsCandidate = extractClashProxyServerNameservers(contentText, proxies)
+            if (adoptDns) adoptedNodeDnsCandidate = extractClashNameserverPolicyDoh(contentText, proxies)
             downloadedRawText = contentText
             winningUserAgent = "content-uri"
         } else {
@@ -704,7 +704,7 @@ object RawUpdater : GroupUpdater() {
     }
 
     /** Only a portable DoH policy covering the accepted node domains is eligible. */
-    internal fun extractClashProxyServerNameservers(text: String, proxies: List<AbstractBean>? = null): List<String> =
+    internal fun extractClashNameserverPolicyDoh(text: String, proxies: List<AbstractBean>? = null): List<String> =
         ClashDnsCandidates.parse(text, proxies?.flatMap(GroupHostMapping::entryAddresses)).auto
 
     internal suspend fun parseSubscription(text: String): List<AbstractBean>? {

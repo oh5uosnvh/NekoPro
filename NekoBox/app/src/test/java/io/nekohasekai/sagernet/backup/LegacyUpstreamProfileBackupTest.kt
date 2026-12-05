@@ -146,6 +146,26 @@ class LegacyUpstreamProfileBackupTest {
         assertTrue(restored.dirty)
     }
 
+    @Test fun pre26TrojanV3AndHttpV0PreserveProtocolCredentials() {
+        val pre26 = groups.mapValues { (_, group) -> group.copy(format = LegacyBackupCodec.Format.PRE26) }
+        fun bean(wrapper: Int, vararg credentials: String) = bytes {
+            writeInt(wrapper); writeInt(10); address(); repeat(3) { writeString("") }
+            writeString("tcp"); writeString("none")
+            writeBoolean(false); writeString(""); writeInt(0)
+            writeBoolean(false); writeBoolean(false); writeInt(0); writeInt(0)
+            repeat(3) { writeInt(0) }; writeBoolean(false); writeInt(0); writeInt(0)
+            credentials.forEach { writeString(it) }
+            trailer()
+        }
+        val trojan = LegacyProfileBackup.decode(profile(6, bean(3, "fixture-password", "fixture-mpw")), pre26).trojanBean!!
+        assertEquals("fixture-password", trojan.password)
+        assertEquals("fixture-mpw", trojan.mpw)
+        val http = LegacyProfileBackup.decode(profile(1, bean(0, "fixture-user", "fixture-pass")), pre26).httpBean!!
+        assertEquals("fixture-user", http.username)
+        assertEquals("fixture-pass", http.password)
+        assertEquals("fixture.example", http.serverAddress)
+    }
+
     @Test fun olderGrpcV3SkipsFallthroughWhileStarV10KeepsXhttpAndVlessEncryption() {
         val v3 = requireNotNull(decode(4, v2ray(3, trojan = false, transport = "grpc")).vmessBean)
         assertEquals("grpc-service", v3.path)

@@ -141,7 +141,7 @@ class SubscriptionEditorFormatTest {
         val stored = checkNotNull(store.read(1))
         assertEquals(listOf(7L, 6L), stored.ownedProfileIds)
         assertEquals(edited, SubscriptionEditorFormat.open(stored.content, stored.editorYaml))
-        assertEquals(listOf(doh), RawUpdater.extractClashProxyServerNameservers(stored.configurationText,
+        assertEquals(listOf(doh), RawUpdater.extractClashNameserverPolicyDoh(stored.configurationText,
             parseConfigNodeLinks(stored.content)))
         assertEquals(listOf("192.0.2.10"), GroupHosts.fromSubscription(stored.configurationText)["node.example"])
         val convertedBack = convert(edited)
@@ -160,23 +160,26 @@ class SubscriptionEditorFormatTest {
 
     @Test fun dnsBaselineSurvivesLinkEditsAndNewOverlaysLandBeforeProxies() = runBlocking {
         val node = "proxies: [{name: first, type: socks5, server: node.example, port: 1080}]\n"
-        val dns = "dns: {proxy-server-nameserver: ['tcp://192.0.2.53']}\n"
+        val dns = "dns: {nameserver-policy: {node.example: 'tcp://192.0.2.53'}}\n"
         val opened = SubscriptionEditorFormat.open(dns + node)
         val baseline = SubscriptionEditorDns.text(opened)
-        assertEquals(listOf("tcp://192.0.2.53"), GroupDnsPolicy.parse(baseline).servers)
+        assertEquals(listOf("tcp://192.0.2.53"), GroupDnsPolicy.parse(baseline).rules["node.example"])
         val links = convert(opened)
         val updated = SubscriptionEditorFormat.prepare(links.copy(text = extra + links.text))
         assertNull(SubscriptionEditorDns.change(baseline, updated))
         assertTrue(requireNotNull(updated.yamlContext).indexOf("dns:") < updated.yamlContext.indexOf("proxies:"))
         assertEquals("", SubscriptionEditorDns.change(baseline, SubscriptionEditorFormat.open(node)))
         val changed = SubscriptionEditorDns.change(baseline, SubscriptionEditorFormat.open(dns.replace(".53", ".54") + node))
-        assertEquals(listOf("tcp://192.0.2.54"), GroupDnsPolicy.parse(requireNotNull(changed)).servers)
+        assertEquals(listOf("tcp://192.0.2.54"), GroupDnsPolicy.parse(requireNotNull(changed)).rules["node.example"])
 
-        val overlay = mapOf("dns" to mapOf("proxy-server-nameserver" to listOf("https://dns.google/dns-query")))
+        val changedOnlyIgnored = SubscriptionEditorFormat.open(dns.replace("dns: {", "dns: {proxy-server-nameserver: [system], ") + node)
+        assertNull(SubscriptionEditorDns.change(baseline, changedOnlyIgnored))
+
+        val overlay = mapOf("dns" to mapOf("nameserver-policy" to mapOf("node.example" to "https://dns.google/dns-query")))
         val fromMissing = SubscriptionEditorFormat.overlay(SubscriptionEditorFormat.open(node), overlay)
         val fromAfterProxies = SubscriptionEditorFormat.overlay(SubscriptionEditorFormat.open(node + dns), overlay)
         for (draft in listOf(fromMissing, fromAfterProxies)) {
-            assertEquals(listOf("https://dns.google/dns-query"), LocalDnsHeader.inspect(draft.text).servers)
+            assertEquals(listOf("https://dns.google/dns-query"), LocalDnsHeader.inspect(draft.text).rules["node.example"])
         }
     }
 

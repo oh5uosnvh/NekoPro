@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Keeps the pre26 Parcel/base64 envelope, using CURRENT entity codecs (hosts, DNS, native beans). */
 object BackupRepository {
@@ -19,7 +20,13 @@ object BackupRepository {
     data class RestorePlan(
         val profiles: List<ProxyEntity>?, val groups: List<ProxyGroup>?,
         val rules: List<RuleEntity>?, val settings: List<KeyValuePair>?,
+        val recovery: RecoveryReport? = null,
     )
+    data class RecoveryReport(
+        val groups: RecordCount, val profiles: RecordCount, val rules: RecordCount,
+        val clearedGroupReferences: Int,
+    )
+    data class RecordCount(val recovered: Int, val skipped: Int)
 
     fun encodeParcel(value: Parcelable): String {
         val parcel = Parcel.obtain()
@@ -48,7 +55,15 @@ object BackupRepository {
         return out.toString(2).also { require(it.toByteArray().size <= BackupArchive.MAX_BYTES) { "Backup exceeds size limit" } }
     }
 
-    fun parse(bytes: ByteArray): JSONObject = JSONObject(BackupArchive.decode(bytes)).also(::validateEnvelope)
+    fun parse(bytes: ByteArray): JSONObject {
+        val json = BackupArchive.decode(bytes)
+        val content = try {
+            JSONObject(json)
+        } catch (_: org.json.JSONException) {
+            throw IllegalArgumentException("Invalid backup JSON")
+        }
+        return content.also(::validateEnvelope)
+    }
 
     fun validateEnvelope(content: JSONObject) {
         val version = content.opt("version")
@@ -64,21 +79,24 @@ object BackupRepository {
 
     private val parcelBase64 = Regex("[A-Za-z0-9_+/=\\-\\r\\n]+")
 
+    private fun <T> decodeEntry(entry: Any?, creator: (Parcel) -> T): T {
+        require(entry is String && entry.isNotEmpty() && entry.length <= BackupArchive.MAX_BYTES)
+        require(entry.matches(parcelBase64))
+        val bytes = Util.b64Decode(entry)
+        require(bytes.isNotEmpty())
+        val parcel = Parcel.obtain()
+        return try {
+            parcel.unmarshall(bytes, 0, bytes.size)
+            parcel.setDataPosition(0)
+            creator(parcel).also { require(parcel.dataAvail() == 0) }
+        } finally { parcel.recycle() }
+    }
+
     private fun <T> decode(content: JSONObject, section: String, creator: (Parcel) -> T): List<T> {
         val array = content.getJSONArray(section)
         return (0 until array.length()).map { i ->
             try {
-                val entry = array.get(i)
-                require(entry is String && entry.isNotEmpty() && entry.length <= BackupArchive.MAX_BYTES)
-                require(entry.matches(parcelBase64))
-                val bytes = Util.b64Decode(entry)
-                require(bytes.isNotEmpty())
-                val parcel = Parcel.obtain()
-                try {
-                    parcel.unmarshall(bytes, 0, bytes.size)
-                    parcel.setDataPosition(0)
-                    creator(parcel).also { require(parcel.dataAvail() == 0) }
-                } finally { parcel.recycle() }
+                decodeEntry(array.get(i), creator)
             } catch (failure: Exception) {
                 // Generic parse exceptions can include node URLs or credentials.
                 val detail = (failure as? LegacyBackupException)?.message ?: "Unsupported or damaged entry"
@@ -120,6 +138,82 @@ object BackupRepository {
         return RestorePlan(profiles, groups, rules, settings?.filterNot { RetiredBandwidthSettings.contains(it.key) })
     }
 
+    /** Preview recoverable records without touching either database. Settings are never recovered. */
+    fun prepareRecovery(content: JSONObject, selection: Selection): RestorePlan {
+        validateEnvelope(content)
+        require(!selection.settings) { "Recovery does not import global settings" }
+        val groupEntries = content.optJSONArray("groups").takeIf { selection.profiles }
+        val profileEntries = content.optJSONArray("profiles").takeIf { selection.profiles }
+        val ruleEntries = content.optJSONArray("rules").takeIf { selection.rules }
+        require(groupEntries != null || ruleEntries != null) { "Select at least one available section" }
+
+        val groups = recoverEntries(groupEntries) { parcel, claimId ->
+            val bytes = recoveryPayload(parcel, claimId)
+            LegacyBackupCodec.group(bytes, recover = true)
+        }
+        val groupCodecs = groups.associateBy { it.value.id }
+        val profiles = recoverEntries(profileEntries) { parcel, claimId ->
+            val bytes = recoveryPayload(parcel, claimId)
+            LegacyProfileBackup.decode(bytes, groupCodecs)
+        }
+        val closedProfiles = BackupRecovery.closedProfiles(profiles)
+        val profileIds = closedProfiles.mapTo(hashSetOf(), ProxyEntity::id)
+        var cleared = 0
+        fun clearMissing(id: Long): Long {
+            if (id <= 0 || id in profileIds) return id
+            cleared++
+            return -1
+        }
+        val closedGroups = groups.map { (group) ->
+            group.copy(frontProxy = clearMissing(group.frontProxy), landingProxy = clearMissing(group.landingProxy))
+        }
+        val rules = recoverEntries(ruleEntries) { parcel, claimId ->
+            require(parcel.dataAvail() >= Long.SIZE_BYTES)
+            claimId(parcel.readLong())
+            parcel.setDataPosition(0)
+            LegacyBackupCodec.rule(parcel)
+        }.filter { it.outbound <= 0 || it.outbound in profileIds }
+        fun count(entries: JSONArray?, recovered: Int) = RecordCount(recovered, (entries?.length() ?: 0) - recovered)
+        return RestorePlan(closedProfiles.takeIf { profileEntries != null }, closedGroups.takeIf { groupEntries != null },
+            rules.takeIf { ruleEntries != null }, null,
+            RecoveryReport(count(groupEntries, closedGroups.size), count(profileEntries, closedProfiles.size),
+                count(ruleEntries, rules.size), cleared))
+    }
+
+    private fun recoveryPayload(parcel: Parcel, claimId: (Long) -> Unit): ByteArray {
+        val bytes = requireNotNull(parcel.createByteArray())
+        claimId(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(Int.SIZE_BYTES))
+        return bytes
+    }
+
+    private fun <T : Any> recoverEntries(array: JSONArray?, decode: (Parcel, (Long) -> Unit) -> T): List<T> {
+        if (array == null) return emptyList()
+        val seen = hashSetOf<Long>()
+        val duplicates = hashSetOf<Long>()
+        val decoded = mutableListOf<Pair<Long, T>>()
+        for (i in 0 until array.length()) {
+            try {
+                var id = 0L
+                val value = decodeEntry(array.get(i)) { parcel ->
+                    decode(parcel) { candidate ->
+                        require(candidate > 0)
+                        id = candidate
+                        // Reserve the identity before decoding so an unsupported record cannot
+                        // make a reference resolve to a different record with the same ID.
+                        if (!seen.add(id)) {
+                            duplicates += id
+                            throw IllegalArgumentException("Duplicate backup ID")
+                        }
+                    }
+                }
+                decoded += id to value
+            } catch (_: Exception) {
+                // Recovery reports counts only. Raw parser errors can contain credentials.
+            }
+        }
+        return decoded.mapNotNull { (id, value) -> value.takeUnless { id in duplicates } }
+    }
+
     @Suppress("DEPRECATION")
     private fun validateSetting(pair: KeyValuePair) {
         require(pair.key.isNotBlank()) { "Empty setting key" }
@@ -150,6 +244,7 @@ object BackupRepository {
         val profiles = plan.profiles.orEmpty()
         val rules = plan.rules.orEmpty()
         require(plan.groups != null || plan.rules != null) { "Select groups and profiles or routing rules" }
+        if (plan.recovery != null) require(groups.isNotEmpty() || rules.isNotEmpty()) { "No recoverable backup records" }
         val profileIds = profiles.map(ProxyEntity::id).toSet()
         fun validateReference(id: Long) {
             require(id <= 0 || id in profileIds) { "Append requires the referenced profiles in the same import" }
@@ -224,6 +319,7 @@ object BackupRepository {
      */
     @Synchronized
     fun restore(plan: RestorePlan) {
+        require(plan.recovery == null) { "Recovered backups can only be appended" }
         val room = SagerDatabase.instance
         val database = room.openHelper.writableDatabase
         val quarantine = if (plan.profiles != null) SnapshotQuarantine(

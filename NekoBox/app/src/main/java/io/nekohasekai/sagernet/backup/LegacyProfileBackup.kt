@@ -7,6 +7,7 @@ import com.google.gson.JsonParseException
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_ANYTLS
+import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_HTTP
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_JUICITY
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SNELL
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SSH
@@ -151,15 +152,26 @@ internal object LegacyProfileBackup {
                 if (version >= 4) repeat(3) { input.readInt() }
                 if (version >= 5) { input.readBoolean(); repeat(2) { input.readInt() } }
             }
-            type == TYPE_VMESS || type == TYPE_TROJAN -> {
-                val inner = if (type == TYPE_TROJAN) {
-                    require(version == 2) { "Unsupported upstream Trojan bean version" }
-                    out.writeInt(2)
-                    input.readInt()
-                } else version
+            type == TYPE_VMESS || type == TYPE_TROJAN || type == TYPE_HTTP -> {
+                val fastUpField = type == TYPE_TROJAN && pre26 && version == 3
+                val inner = when (type) {
+                    TYPE_TROJAN -> {
+                        require(version == 2 || fastUpField) { "Unsupported legacy Trojan bean version" }
+                        out.writeInt(version)
+                        input.readInt()
+                    }
+                    TYPE_HTTP -> {
+                        require(version == 0) { "Unsupported legacy HTTP bean version" }
+                        out.writeInt(version)
+                        input.readInt()
+                    }
+                    else -> version
+                }
                 require(inner in 3..10) { "Unsupported upstream V2Ray bean version" }
                 writeV2Ray(input, out, inner, type == TYPE_VMESS)
                 if (type == TYPE_TROJAN) string() // Trojan password
+                if (fastUpField) string()
+                if (type == TYPE_HTTP) repeat(2) { string() } // HTTP username and password
             }
             else -> return bytes
         }

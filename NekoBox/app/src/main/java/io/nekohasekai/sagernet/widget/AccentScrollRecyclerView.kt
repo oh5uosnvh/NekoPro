@@ -66,9 +66,16 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         var fraction = thumb.fraction
         var offset = thumb.offset
         var pendingTarget: Long? = null
+        var deferredTop: Float? = null
     }
 
     private var drag: Drag? = null
+    private val resumeThumbMove = Runnable {
+        val active = drag ?: return@Runnable
+        val top = active.deferredTop ?: return@Runnable
+        active.deferredTop = null
+        if (isEnabled && isShown && windowVisibility == VISIBLE) moveThumb(active, top) else releasePointer()
+    }
     private var drawnThumb: Thumb? = null
     private val exclusion = Rect()
     private var finishBottomSeek = false
@@ -80,6 +87,18 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         onRelease = ::releasePointer,
     )
     protected val isScrollThumbHeld get() = drag != null
+    internal val ownsScrollThumbDrag get() = isScrollThumbHeld && thumbGesture.isDragging
+
+    internal fun scrollThumbDebugState(): String {
+        val active = drag
+        val thumb = active?.thumb ?: drawnThumb
+        val fraction = active?.fraction ?: thumb?.fraction
+        return "thumbHeld=$ownsScrollThumbDrag alpha=${thumbFade.alpha} fraction=$fraction " +
+            "thumbTop=${fraction?.let { thumb?.top(it) }} size=${thumb?.size} " +
+            "deferredTop=${active?.deferredTop} pendingTarget=${active?.pendingTarget} " +
+            "finishBottomSeek=$finishBottomSeek layoutSuppressed=$isLayoutSuppressed"
+    }
+
     protected open fun onScrollThumbHeldChanged() = Unit
     private val viewport get() = height - paddingTop - paddingBottom
 
@@ -237,7 +256,17 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
             releasePointer()
             return
         }
-        if (hasPendingAdapterUpdates()) return
+        if (hasPendingAdapterUpdates()) {
+            // RecyclerView can consume an off-screen payload without calling onLayout.
+            // Coalesce moves into one callback and keep the seek behind the update gate.
+            if (active.deferredTop == null) postOnAnimation(resumeThumbMove)
+            active.deferredTop = top
+            return
+        }
+        if (active.deferredTop != null) {
+            active.deferredTop = null
+            removeCallbacks(resumeThumbMove)
+        }
         val fraction = ((top - thumb.trackTop).toDouble() / thumb.travel).coerceIn(0.0, 1.0)
         if (fraction == active.fraction) return
         active.fraction = fraction
@@ -299,7 +328,8 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     }
 
     private fun releasePointer() {
-        if (drag == null) return
+        val active = drag ?: return
+        if (active.deferredTop != null) removeCallbacks(resumeThumbMove)
         drag = null
         drawnThumb = null
         showThumb()

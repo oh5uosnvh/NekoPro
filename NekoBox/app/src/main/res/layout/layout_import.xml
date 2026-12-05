@@ -47,6 +47,14 @@
         android:text="@string/backup_import_append"
         android:textAppearance="?attr/textAppearanceSubtitle2" />
 
+    <CheckBox
+        android:id="@+id/import_recovery"
+        android:background="@null"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/backup_import_recovery"
+        android:textAppearance="?attr/textAppearanceSubtitle2" />
+
     <TextView
         android:id="@+id/import_summary"
         android:layout_width="wrap_content"

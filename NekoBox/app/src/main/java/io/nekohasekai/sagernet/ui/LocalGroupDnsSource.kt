@@ -16,17 +16,13 @@ import org.yaml.snakeyaml.representer.Representer
 
 /** DNS candidates come only from the active local YAML view, never from a union of sources. */
 internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
-    if (isEmpty) return null
-    val rows = buildList {
-        servers.forEach { add(ClashDnsCandidates.Row(ClashDnsCandidates.Category.NODE, null, it,
-            ClashDnsCandidates.Status.SELECTABLE)) }
-        rules.forEach { (pattern, chain) ->
-            chain.forEach { add(ClashDnsCandidates.Row(ClashDnsCandidates.Category.POLICY, pattern, it,
-                ClashDnsCandidates.Status.SELECTABLE)) }
-        }
+    if (rules.isEmpty()) return null
+    val rows = rules.flatMap { (pattern, chain) ->
+        chain.map { ClashDnsCandidates.Row(ClashDnsCandidates.Category.POLICY, pattern, it,
+            ClashDnsCandidates.Status.SELECTABLE) }
     }
     return ClashDnsCandidates.Profile(rows, emptyList(), hasDns = true, truncated = false,
-        smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = this)
+        smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = GroupDnsPolicy(rules = rules))
 }
 
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */

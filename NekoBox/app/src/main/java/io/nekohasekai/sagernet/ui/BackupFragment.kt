@@ -218,7 +218,13 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
                     choices.backupRules.isChecked, choices.backupSettings.isChecked)
                 val activity = requireActivity()
                 val appendMode = mode.append
+                val recover = mode.recover
                 operation {
+                    if (recover) {
+                        val plan = withContext(Dispatchers.IO) { BackupRepository.prepareRecovery(json, selected) }
+                        confirmRecovery(plan)
+                        return@operation
+                    }
                     val plan = withContext(Dispatchers.IO) { BackupRepository.prepare(json, selected) }
                     if (appendMode) {
                         val added = withContext(Dispatchers.IO) { BackupRepository.append(plan) }
@@ -250,32 +256,69 @@ class BackupFragment : NamedFragment(R.layout.backup_unified) {
             }.showWithDialogBackdrop()
     }
 
+    private fun confirmRecovery(plan: BackupRepository.RestorePlan) {
+        if (!isAdded || binding == null) return
+        val report = requireNotNull(plan.recovery)
+        val summary = getString(R.string.backup_import_recovery_counts,
+            report.groups.recovered, report.groups.skipped, report.profiles.recovered, report.profiles.skipped,
+            report.rules.recovered, report.rules.skipped, report.clearedGroupReferences)
+        val dialog = MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.backup_import_recovery)
+            .setMessage(summary)
+            .setNegativeButton(android.R.string.cancel, null)
+        if (report.groups.recovered + report.rules.recovered == 0) {
+            dialog.setTitle(R.string.backup_import_recovery_empty)
+        } else {
+            dialog.setPositiveButton(R.string.backup_import_append) { _, _ ->
+                operation {
+                    val added = try {
+                        withContext(Dispatchers.IO) { BackupRepository.append(plan) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        throw IllegalStateException(getString(R.string.backup_import_recovery_failed))
+                    }
+                    added.firstOrNull()?.let { group -> GroupManager.iterator { groupRestored(group) } }
+                    if (!plan.rules.isNullOrEmpty()) ProfileManager.ruleIterator { onRestored() }
+                    snackbar(getString(R.string.backup_import_append_success)).show()
+                }
+            }
+        }
+        dialog.showWithDialogBackdrop()
+    }
+
     fun finishImport(content: JSONObject, profile: Boolean, rule: Boolean, setting: Boolean) {
         BackupRepository.restore(BackupRepository.prepare(content, BackupRepository.Selection(profile, rule, setting)))
     }
 }
 
-/** Two square controls act as one mutually exclusive choice. */
+/** Square controls act as one mutually exclusive choice. */
 internal class BackupImportMode(private val choices: LayoutImportBinding) {
-    var append = false
-        private set
+    private enum class Mode { OVERWRITE, APPEND, RECOVERY }
+    private var mode = Mode.OVERWRITE
+    val append get() = mode != Mode.OVERWRITE
+    val recover get() = mode == Mode.RECOVERY
     private var overwriteSettings = false
 
     init {
-        choices.importOverwrite.setOnClickListener { choose(false) }
-        choices.importAppend.setOnClickListener { choose(true) }
-        choose(false)
+        choices.importOverwrite.setOnClickListener { choose(Mode.OVERWRITE) }
+        choices.importAppend.setOnClickListener { choose(Mode.APPEND) }
+        choices.importRecovery.setOnClickListener { choose(Mode.RECOVERY) }
+        choose(Mode.OVERWRITE)
     }
 
-    private fun choose(appendMode: Boolean) {
-        if (appendMode != append) {
-            if (appendMode) overwriteSettings = choices.backupSettings.isChecked
-            append = appendMode
-            choices.backupSettings.isChecked = !append && overwriteSettings
-        }
-        choices.importOverwrite.isChecked = !append
-        choices.importAppend.isChecked = append
+    private fun choose(next: Mode) {
+        if (mode == Mode.OVERWRITE && next != mode) overwriteSettings = choices.backupSettings.isChecked
+        if (next != mode) choices.backupSettings.isChecked = next == Mode.OVERWRITE && overwriteSettings
+        mode = next
+        choices.importOverwrite.isChecked = mode == Mode.OVERWRITE
+        choices.importAppend.isChecked = mode == Mode.APPEND
+        choices.importRecovery.isChecked = recover
         choices.backupSettings.isEnabled = !append
-        choices.importSummary.setText(if (append) R.string.backup_import_append_summary else R.string.backup_import_summary)
+        choices.importSummary.setText(when (mode) {
+            Mode.OVERWRITE -> R.string.backup_import_summary
+            Mode.APPEND -> R.string.backup_import_append_summary
+            Mode.RECOVERY -> R.string.backup_import_recovery_summary
+        })
     }
 }

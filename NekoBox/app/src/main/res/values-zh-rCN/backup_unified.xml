@@ -18,4 +18,9 @@
     <string name="backup_import_append">追加导入备份</string>
     <string name="backup_import_append_summary">分组、配置和规则将添加到现有条目之后。全局设置保持原样，无法追加。</string>
     <string name="backup_import_append_success">已追加导入备份</string>
+    <string name="backup_import_recovery">恢复兼容条目</string>
+    <string name="backup_import_recovery_summary">预览并追加兼容条目，跳过不支持的条目，保留现有数据和全局设置。</string>
+    <string name="backup_import_recovery_counts">分组：可恢复 %1$d，跳过 %2$d\n配置：可恢复 %3$d，跳过 %4$d\n规则：可恢复 %5$d，跳过 %6$d\n已清除缺失的分组代理引用：%7$d</string>
+    <string name="backup_import_recovery_empty">没有可恢复的条目</string>
+    <string name="backup_import_recovery_failed">无法追加恢复的条目，未修改任何数据。</string>
 </resources>

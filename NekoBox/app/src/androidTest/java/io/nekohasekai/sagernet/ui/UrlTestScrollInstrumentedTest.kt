@@ -89,7 +89,7 @@ class UrlTestScrollInstrumentedTest {
                     }
                     val lastId = ids.last()
                     val stored = instrumentation.targetContext.getString(R.string.available, OLD_PING)
-                    lateinit var thumb: BottomDrag
+                    var activeThumb: BottomDrag? = null
                     var motionStart = 0L
                     val visibleCards = LinkedHashMap<Long, TextView>()
                     var firstBind: String? = null
@@ -121,25 +121,42 @@ class UrlTestScrollInstrumentedTest {
                         maxChangedPerFrame = maxOf(maxChangedPerFrame, changedThisFrame)
                         true
                     }
-                    scenario.onActivity {
-                        list.viewTreeObserver.addOnPreDrawListener(sample)
-                        // Wake the accent thumb without leaving the top. Start through the real menu
-                        // branch, then send DOWN/MOVE in the same UI turn, before probe fan-out.
-                        list.scrollBy(0, 1)
-                        list.scrollBy(0, -1)
-                        val item = checkNotNull(config.toolbar.menu.findItem(R.id.action_url_test_all))
-                        assertTrue(config.onMenuItemClick(item))
-                        assertTrue("URL Test did not reserve its token", DataStore.runningTest)
-                        motionStart = SystemClock.uptimeMillis()
-                        thumb = BottomDrag(list)
-                        thumb.start()
-                    }
                     try {
-                        await(scenario, "running URL Test with a newly bound bottom card") { host ->
+                        scenario.onActivity {
+                            list.viewTreeObserver.addOnPreDrawListener(sample)
+                            // Wake the accent thumb without leaving the top. Start through the real menu
+                            // branch, then send DOWN/MOVE in the same UI turn, before probe fan-out.
+                            list.scrollBy(0, 1)
+                            list.scrollBy(0, -1)
+                            val item = checkNotNull(config.toolbar.menu.findItem(R.id.action_url_test_all))
+                            assertTrue(config.onMenuItemClick(item))
+                            assertTrue("URL Test did not reserve its token", DataStore.runningTest)
+                            motionStart = SystemClock.uptimeMillis()
+                            val thumb = BottomDrag(list)
+                            activeThumb = thumb
+                            thumb.grab()
+                            // Force the old lost-MOVE path with an off-screen payload. The last
+                            // holder must still bind naturally after this single MOVE.
+                            assertEquals(null, list.findViewHolderForItemId(lastId))
+                            checkNotNull(list.adapter).notifyItemChanged(COUNT - 1, "url-scroll-test")
+                            assertTrue("The MOVE must hit the adapter update gate", list.hasPendingAdapterUpdates())
+                            thumb.moveToBottom()
+                        }
+                        fun bottomState(host: MainActivity): String {
                             val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
-                            !list.canScrollVertically(1) && list.canScrollVertically(-1) && firstBind != null &&
-                                strip?.state == LatencyTestStrip.State.RUNNING && strip.displayedTotal == COUNT &&
-                                probe.requests.get() > 0
+                            return "${checkNotNull(activeThumb).debugState()} ${list.scrollThumbDebugState()} " +
+                                "canScrollUp=${list.canScrollVertically(-1)} canScrollDown=${list.canScrollVertically(1)} " +
+                                "firstBind=$firstBind lastHolder=${list.findViewHolderForItemId(lastId) != null} " +
+                                "pendingUpdates=${list.hasPendingAdapterUpdates()} items=${list.adapter?.itemCount} " +
+                                "token=${DataStore.runningTest} strip=${strip?.state} " +
+                                "stripTotal=${strip?.displayedTotal} stripDone=${strip?.displayedDone} " +
+                                "requests=${probe.requests.get()}"
+                        }
+                        await(scenario, "running URL Test with a newly bound bottom card", details = ::bottomState) { host ->
+                            val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
+                            list.ownsScrollThumbDrag && !list.canScrollVertically(1) && list.canScrollVertically(-1) &&
+                                firstBind != null && strip?.state == LatencyTestStrip.State.RUNNING &&
+                                strip.displayedTotal == COUNT && probe.requests.get() > 0
                         }
                         scenario.onActivity {
                             assertEquals("First visible bottom bind lost its saved latency", stored, firstBind)
@@ -156,7 +173,8 @@ class UrlTestScrollInstrumentedTest {
                             assertTrue("No real bottom holder sampled", lastId in visibleCards)
                         }
                         probe.release.countDown()
-                        await(scenario, "the real URL Test to persist while the thumb is still held", timeoutMs = 20_000L) {
+                        await(scenario, "the real URL Test to persist while the thumb is still held", timeoutMs = 20_000L,
+                            details = ::bottomState) {
                             !DataStore.runningTest && SystemClock.uptimeMillis() - motionStart >= 150L
                         }
                         val rows = dao.getByGroup(group).associateBy { it.id }
@@ -166,6 +184,7 @@ class UrlTestScrollInstrumentedTest {
                         })
                         assertEquals("The native URL test takes two RTT samples per node", COUNT * 2, probe.requests.get())
                         scenario.onActivity {
+                            assertTrue(list.scrollThumbDebugState(), list.ownsScrollThumbDrag)
                             assertFalse("Thumb hold must keep latency rendering paused past the quiet interval",
                                 list.canAnimateLatencyCards())
                             assertFalse("List moved away from the bottom during persistence", list.canScrollVertically(1))
@@ -173,9 +192,11 @@ class UrlTestScrollInstrumentedTest {
                             assertTrue("Results reached the database but must not render while the thumb is held",
                                 visibleCards.values.all { isSettled(it) && it.text.toString() == stored })
                             released = true
-                            thumb.release()
+                            checkNotNull(activeThumb).release()
                         }
-                        await(scenario, "all sampled bottom cards to show the persisted result", timeoutMs = 3_000L) {
+                        await(scenario, "all sampled bottom cards to show the persisted result", timeoutMs = 3_000L,
+                            details = { "changed=${changed.size}/${visibleCards.size} frameFailure=$frameFailure " +
+                                "maxChangedPerFrame=$maxChangedPerFrame ${list.scrollThumbDebugState()}" }) {
                             changed.size == visibleCards.size
                         }
                         scenario.onActivity { host ->
@@ -191,7 +212,7 @@ class UrlTestScrollInstrumentedTest {
                     } finally {
                         probe.release.countDown()
                         scenario.onActivity {
-                            thumb.cancel()
+                            activeThumb?.cancel()
                             list.viewTreeObserver.removeOnPreDrawListener(sample)
                         }
                     }
@@ -214,32 +235,55 @@ class UrlTestScrollInstrumentedTest {
         label.alpha == 1f && label.scaleX == 1f && label.scaleY == 1f
 
     private fun await(scenario: ActivityScenario<MainActivity>, stage: String, timeoutMs: Long = 8_000L,
-                      ready: (MainActivity) -> Boolean) {
+                      details: ((MainActivity) -> String)? = null, ready: (MainActivity) -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
-        do {
+        while (true) {
             var observed = false
-            scenario.onActivity { observed = ready(it) }
+            var failure: String? = null
+            scenario.onActivity { host ->
+                observed = ready(host)
+                if (!observed && SystemClock.uptimeMillis() >= deadline) {
+                    failure = "Timed out waiting for $stage" + (details?.invoke(host)?.let { ": $it" } ?: "")
+                }
+            }
             if (observed) return
+            failure?.let { throw AssertionError(it) }
             SystemClock.sleep(16)
-        } while (SystemClock.uptimeMillis() < deadline)
-        throw AssertionError("Timed out waiting for $stage")
+        }
     }
 
     private class BottomDrag(private val list: ConfigurationNodeList) {
         private val density = list.resources.displayMetrics.density
         private val x = list.width - 6f * density
+        private val start = list.paddingTop + 12f * density
         private val bottom = (list.height - list.paddingBottom - 1).toFloat()
         private val downTime = SystemClock.uptimeMillis()
         private var held = false
+        private var pendingAtMove: Boolean? = null
 
-        fun start() {
-            assertTrue(touch(MotionEvent.ACTION_DOWN, list.paddingTop + 12f * density))
+        fun debugState() = "down=($x,$start) moveY=$bottom pendingAtMove=$pendingAtMove " +
+            "elapsedMs=${SystemClock.uptimeMillis() - downTime} list=${list.width}x${list.height} " +
+            "paddingTop=${list.paddingTop} paddingBottom=${list.paddingBottom}"
+
+        fun grab() {
             held = true
-            assertTrue(touch(MotionEvent.ACTION_MOVE, bottom))
+            assertTrue("DOWN was not handled: ${debugState()}", touch(MotionEvent.ACTION_DOWN, start))
+            assertOwned("DOWN")
+        }
+        fun moveToBottom() {
+            pendingAtMove = list.hasPendingAdapterUpdates()
+            assertTrue("MOVE was not handled: ${debugState()}", touch(MotionEvent.ACTION_MOVE, bottom))
+            assertOwned("MOVE")
         }
         fun release() {
+            assertOwned("before UP")
             assertTrue(touch(MotionEvent.ACTION_UP, bottom))
             held = false
+            assertFalse(list.scrollThumbDebugState(), list.ownsScrollThumbDrag)
+        }
+        private fun assertOwned(action: String) {
+            assertTrue("Thumb did not own $action: ${debugState()} ${list.scrollThumbDebugState()}",
+                list.ownsScrollThumbDrag)
         }
         fun cancel() {
             if (held) touch(MotionEvent.ACTION_CANCEL, bottom)

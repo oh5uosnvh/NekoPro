@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.backup
 
 import android.os.Parcel
 import com.esotericsoftware.kryo.io.ByteBufferInput
+import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.*
 
@@ -12,7 +13,18 @@ internal object LegacyBackupCodec {
     enum class Format { UPSTREAM, PRE26, CURRENT }
     data class Group(val value: ProxyGroup, val format: Format, val dnsSnapshot: String? = null, val dnsSource: String? = null)
 
-    fun group(bytes: ByteArray): Group {
+    fun group(bytes: ByteArray, recover: Boolean = false): Group {
+        return try {
+            strictGroup(bytes)
+        } catch (failure: Exception) {
+            if (!recover || bytes.size < Int.SIZE_BYTES) throw failure
+            val input = ByteBufferInput(bytes)
+            if (input.readInt() != 1) throw failure
+            compactGroup(input)
+        }
+    }
+
+    private fun strictGroup(bytes: ByteArray): Group {
         require(bytes.isNotEmpty()) { "Empty group payload" }
         val version = ByteBufferInput(bytes).readInt()
         // Upstream group v0 embeds Starifly's subscription v3, whose DNS/filters
@@ -36,11 +48,9 @@ internal object LegacyBackupCodec {
             snapshot = dns
             source = origin
         }
-        val group = ProxyGroup(id = input.readLong(), userOrder = input.readLong(),
-            ungrouped = input.readBoolean(), name = input.readString(), type = input.readInt())
-        require(group.type in GroupType.BASIC..GroupType.SUBSCRIPTION) { "Unsupported group type" }
+        val group = groupHeader(input)
         val groupTailSize = if (version == 0) 4 else 21
-        if (group.type == GroupType.SUBSCRIPTION && bytes.size - input.position() != groupTailSize) {
+        if (group.type == GroupType.SUBSCRIPTION && input.limit() - input.position() != groupTailSize) {
             group.subscription = readSubscription(group)
         }
         group.order = input.readInt()
@@ -60,6 +70,34 @@ internal object LegacyBackupCodec {
         require(input.position() == bytes.size) { "Invalid legacy group payload" }
         group.initializeDefaultValues()
         return Group(group, if (version == 0) Format.UPSTREAM else Format.PRE26, snapshot, source)
+    }
+
+    private fun groupHeader(input: ByteBufferInput) = ProxyGroup(id = input.readLong(), userOrder = input.readLong(),
+        ungrouped = input.readBoolean(), name = input.readString(), type = input.readInt()).also {
+        require(it.type in GroupType.BASIC..GroupType.SUBSCRIPTION) { "Unsupported group type" }
+    }
+
+    // Earlier MG v1 records have a five-byte tail and no front or landing profile IDs.
+    // Restrict recovery to the observed subscription layout and null/empty tail markers.
+    private fun compactGroup(input: ByteBufferInput): Group {
+        val group = groupHeader(input)
+        if (group.type == GroupType.SUBSCRIPTION) {
+            val start = input.position()
+            require(input.readInt() == 3) { "Unsupported compact subscription version" }
+            input.setPosition(start)
+            group.subscription = subscription(input, group) { _, _ -> }
+        }
+        require(input.limit() - input.position() == 5) { "Invalid compact group tail" }
+        val order = input.readInt()
+        val marker = input.readByte().toInt() and 0xff
+        require(marker in 0x80..0x81) { "Unsupported compact group marker" }
+        group.order = when {
+            order in GroupOrder.ORIGIN..GroupOrder.CUSTOM_MANUAL -> order
+            group.type == GroupType.BASIC && order in 0x80..0x81 && marker == 0x80 -> GroupOrder.ORIGIN
+            else -> throw LegacyBackupException("Unsupported compact group order")
+        }
+        group.initializeDefaultValues()
+        return Group(group, Format.PRE26)
     }
 
     private fun subscription(input: ByteBufferInput, group: ProxyGroup, snapshot: (String?, String?) -> Unit): SubscriptionBean {

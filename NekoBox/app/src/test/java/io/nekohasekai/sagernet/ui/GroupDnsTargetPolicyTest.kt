@@ -36,7 +36,7 @@ class GroupDnsTargetPolicyTest {
         }
         assertFalse(eligible("  nameserver: [https://dns.google/dns-query]"))
         assertFalse(eligible("  proxy-server-nameserver-policy: {example.test: tcp://192.0.2.53}"))
-        assertTrue(eligible("  proxy-server-nameserver: [https://dns.google/dns-query]"))
+        assertFalse(eligible("  proxy-server-nameserver: [https://dns.google/dns-query]"))
         assertTrue(eligible("  nameserver-policy: {other.example: tcp://192.0.2.53}"))
         assertFalse(eligible("  nameserver-policy: {other.example: tcp://192.0.2.53}", enabled = false))
     }

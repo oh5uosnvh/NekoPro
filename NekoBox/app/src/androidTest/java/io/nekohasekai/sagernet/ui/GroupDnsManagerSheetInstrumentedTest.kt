@@ -182,7 +182,7 @@ class GroupDnsManagerSheetInstrumentedTest {
             """.trimIndent())
             assertTrue("Fixture must parse as a DNS profile", profile.hasDns)
             assertEquals(
-                listOf(ClashDnsCandidates.Status.LOCAL, ClashDnsCandidates.Status.SELECTABLE),
+                listOf(ClashDnsCandidates.Status.SELECTABLE),
                 profile.rows.map { it.status },
             )
             assertEquals(listOf(endpoint), profile.rows.mapNotNull { it.selectable })

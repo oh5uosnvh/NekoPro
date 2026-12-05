@@ -2265,13 +2265,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val cards = checkNotNull(adapter)
                 val animator = NodeCardAnimator()
                 list.itemAnimator = animator
-                val drag = NodeCardDragCallback(animator,
+                val drag = NodeCardDragCallback(list as ConfigurationNodeList, animator,
                     canStart = { holder -> isEnabled && (holder as? ConfigurationHolder)?.isWaiting == false &&
                         holder.bindingAdapter === cards && cards.canReorder() && parent?.searchQueryText.isNullOrBlank() },
                     start = cards::beginMove, move = cards::move, finish = cards::finishMove,
                     scroll = GroupDragScroll::pixels)
                 cardDrag = drag
-                (list as ConfigurationNodeList).onDragCancelled = drag::cancelGesture
                 cardTouchHelper = ItemTouchHelper(drag).also { it.attachToRecyclerView(list) }
             }
 
@@ -2295,7 +2294,6 @@ class ConfigurationFragment @JvmOverloads constructor(
             cardDrag = null
             if (::configurationListView.isInitialized) (configurationListView as ConfigurationNodeList).apply {
                 finishLayoutChange()
-                onDragCancelled = null
                 onLatencyIdleChanged = null
             }
             adapter?.cancelSearch()

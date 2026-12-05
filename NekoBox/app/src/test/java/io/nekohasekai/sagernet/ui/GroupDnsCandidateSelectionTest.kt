@@ -24,12 +24,12 @@ class GroupDnsCandidateSelectionTest {
         """.trimIndent())
         val current = "nameserver-policy: {local.example: 'tls://192.0.2.54', specific.example: '$tcp'}"
         val chosen = GroupDnsPolicy.parse(mergeDetectedPolicy(current, source, linkedSetOf(tcp, doh)))
-        assertEquals(listOf(doh, tcp), chosen.servers)
+        assertTrue(chosen.servers.isEmpty())
         assertEquals(listOf("+.example", "specific.example", "local.example"), chosen.rules.keys.toList())
         assertEquals(listOf(tcp, doh, tcp), chosen.rules["+.example"])
         assertEquals(listOf(doh, tcp), chosen.rules["specific.example"])
         val filtered = GroupDnsPolicy.parse(mergeDetectedPolicy(current, source, setOf(tcp)))
-        assertEquals(listOf(tcp), filtered.servers)
+        assertTrue(filtered.servers.isEmpty())
         assertEquals(listOf(tcp, tcp), filtered.rules["+.example"])
         assertEquals(listOf(tcp), filtered.rules["specific.example"])
     }
@@ -41,24 +41,47 @@ class GroupDnsCandidateSelectionTest {
         assertEquals("https://manual.example/path\n$policy\n$regular", mergeDetectedDoh(current, "$policy\n$regular", setOf(regular, policy)))
     }
     @Test
-    fun automaticDraftPrefersNodeDohAndLeavesUnrelatedUrlsForManualReview() {
-        val node = "https://node-resolver.example/dns-query"
-        val other = "https://general-resolver.example/dns-query"
+    fun automaticDraftOnlyUsesTheExplicitlyValidatedChain() {
+        val endpoint = "https://policy-resolver.example/dns-query"
         val scanned = Row(Category.SCANNED, null, "https://provider.example/download", Status.SELECTABLE)
-        val plain = Row(Category.NODE, null, "203.0.113.10", Status.SELECTABLE)
-        val default = Row(Category.DEFAULT, null, other, Status.SELECTABLE)
-        assertEquals(node, detectedDohDraft(Profile(listOf(default, plain), listOf(node), true, false)))
-        assertEquals("", detectedDohDraft(Profile(listOf(scanned, plain, default, default), emptyList(), true, false)))
-        assertEquals("", detectedDohDraft(Profile(listOf(scanned, plain), emptyList(), true, false)))
-        assertEquals("", detectedDohDraft(Profile(listOf(default), emptyList(), true, false, malformed = true)))
+        assertEquals(endpoint, detectedDohDraft(Profile(emptyList(), listOf(endpoint), true, false)))
+        assertEquals("", detectedDohDraft(Profile(listOf(scanned), emptyList(), true, false)))
+        assertEquals("", detectedDohDraft(Profile(listOf(scanned), emptyList(), true, false, malformed = true)))
     }
+
+    @Test fun localPolicyPrefillsAndChecksTheSameRulesAndSavesTheirScope() {
+        val source = LocalDnsHeader.inspect("""
+            dns:
+              proxy-server-nameserver: [$regular]
+              proxy-server-nameserver-policy: {first.example: $regular}
+              nameserver-policy:
+                first.example: [$longPolicy, $policy]
+                second.example: [$policy, $longPolicy]
+            proxies: []
+        """.trimIndent())
+        val profile = requireNotNull(source.localDnsCandidates())
+        val draft = GroupDnsEditorDraft(null, "", true, null, "")
+        assertTrue(draft.doh.autofill(profile.privatePolicy.toEditorText()))
+        val choices = GroupDnsCandidateSelection(profile, selectedPolicyEndpoints(draft.doh.text)).chosen
+        assertEquals(listOf(longPolicy, policy), choices.toList())
+        assertNull(draft.doh.overrideChange)
+        draft.doh.acceptPreview()
+        val saved = GroupDnsPolicy.parse(requireNotNull(draft.doh.overrideChange))
+        assertEquals(source.rules, saved.rules)
+        assertTrue(saved.servers.isEmpty())
+        assertTrue(saved.serverRules.isEmpty())
+        draft.doh.clear()
+        assertFalse(draft.doh.autofill(profile.privatePolicy.toEditorText()))
+        assertTrue(GroupDnsCandidateSelection(profile, selectedPolicyEndpoints(draft.doh.text), draft.doh.canAutofill).chosen.isEmpty())
+    }
+
     private val regular = "https://ordinary.example/dns-query"
     private val longPolicy = "https://dns.example/dns-query/" + "x".repeat(400)
     private val policy = "https://policy.example/dns-query"
     private val invalid = "https://unavailable.example/dns-query"
     private val profile = Profile(listOf(
-        Row(Category.DEFAULT, null, regular, Status.SELECTABLE),
-        Row(Category.NODE_POLICY, "+.example", longPolicy, Status.SELECTABLE),
+        Row(Category.POLICY, "entry.example", regular, Status.SELECTABLE),
+        Row(Category.POLICY, "+.example", longPolicy, Status.SELECTABLE),
         Row(Category.POLICY, "another.example", longPolicy, Status.SELECTABLE),
         Row(Category.POLICY, "policy.example", policy, Status.SELECTABLE),
         Row(Category.POLICY, "local.example", invalid, Status.LOCAL),
@@ -98,11 +121,11 @@ class GroupDnsCandidateSelectionTest {
               default-nameserver: [$longPolicy]
         """.trimIndent()
         val parsed = io.nekohasekai.sagernet.group.ClashDnsCandidates.parseOrScanInteractive(text)
-        assertEquals(Status.SELF_REFERENCE, parsed.rows.first().status)
+        assertTrue(parsed.rows.isEmpty())
         val draft = GroupDnsEditorDraft(null, "", true, null, "")
         assertFalse(draft.doh.autofill(detectedDohDraft(parsed)))
         assertTrue(GroupDnsCandidateSelection(parsed, draft.doh.text).chosen.isEmpty())
-        assertEquals(listOf(regular), GroupDnsCandidateSelection(parsed, regular).chosen.toList())
+        assertTrue(GroupDnsCandidateSelection(parsed, regular).chosen.isEmpty())
     }
 
     @Test fun sharedPrivatePolicyIsPreselectedWithoutSilentlyAdoptingIt() {
@@ -149,8 +172,8 @@ class GroupDnsCandidateSelectionTest {
         assertEquals("", detectedDohDraft(parsed))
         assertEquals("", recommendedDohDraft(parsed))
         assertEquals(listOf(policy, public), GroupDnsCandidateSelection(parsed, "", true).chosen.toList())
-        val selection = GroupDnsCandidateSelection(parsed, regular, true)
-        assertEquals(listOf(regular), selection.chosen.toList())
+        val selection = GroupDnsCandidateSelection(parsed, longPolicy, true)
+        assertEquals(listOf(longPolicy), selection.chosen.toList())
         selection.selectSmart()
         assertEquals(listOf(policy, public), selection.chosen.toList())
         selection.clear()

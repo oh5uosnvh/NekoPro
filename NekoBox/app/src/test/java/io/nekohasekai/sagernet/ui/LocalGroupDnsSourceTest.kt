@@ -42,7 +42,7 @@ class LocalGroupDnsSourceTest {
         assertNotNull(LocalGroupDnsSource.parse("\uFEFF# comment\n---\nproxies: [{server: node.example}]"))
     }
 
-    @Test fun candidatesUseOnlyTwoExplicitRootFieldsBeforeProxies() {
+    @Test fun candidatesUseOnlyNameserverPolicyBeforeProxies() {
         val body = """
             # proxies: this is not a key
             note: |
@@ -64,9 +64,10 @@ class LocalGroupDnsSourceTest {
         """.trimIndent()
         val profile = requireNotNull(LocalDnsHeader.inspect(body).localDnsCandidates())
         val policy = profile.privatePolicy
-        assertEquals(listOf("https://dns.google/dns-query", "tcp://192.0.2.53:5353"), policy.servers)
+        assertTrue(policy.servers.isEmpty())
+        assertTrue(profile.rows.all { it.category.key == "nameserver-policy" })
         assertEquals(listOf("+.other.example", "+.example"), policy.rules.keys.toList())
-        assertEquals(policy.servers.reversed(), policy.rules["+.other.example"])
+        assertEquals(listOf("tcp://192.0.2.53:5353", "https://dns.google/dns-query"), policy.rules["+.other.example"])
         assertTrue(policy.serverRules.isEmpty())
         assertTrue(policy.bootstrap.isEmpty())
         assertTrue(profile.auto.isEmpty())
@@ -75,12 +76,12 @@ class LocalGroupDnsSourceTest {
     }
 
     @Test fun detectionNeverRequiresValidNodesOrReadsTheirBody() {
-        val header = "dns: {proxy-server-nameserver: tcp://192.0.2.53}\n"
+        val header = "dns: {nameserver-policy: {node.example: tcp://192.0.2.53}}\n"
         val truncated = header + "proxies: [{bad: 'unterminated"
         val expected = listOf("tcp://192.0.2.53")
         assertNull(LocalGroupDnsSource.parse(truncated))
-        assertEquals(expected, LocalDnsHeader.inspect(truncated).servers)
-        assertEquals(expected, LocalDnsHeader.inspect("{dns: {proxy-server-nameserver: tcp://192.0.2.53}, proxies: [").servers)
+        assertEquals(expected, LocalDnsHeader.inspect(truncated).rules["node.example"])
+        assertEquals(expected, LocalDnsHeader.inspect("{dns: {nameserver-policy: {node.example: tcp://192.0.2.53}}, proxies: [").rules["node.example"])
 
         // A realistic parser read-ahead budget, not a fake EOF: a second large read fails.
         val available = header + "proxies:\n" + "  - {name: node, server: node.example}\n".repeat(160)
@@ -97,24 +98,25 @@ class LocalGroupDnsSourceTest {
             }
             override fun close() = Unit
         }
-        assertEquals(expected, LocalDnsHeader.inspect(reader, header).servers)
+        assertEquals(expected, LocalDnsHeader.inspect(reader, header).rules["node.example"])
         assertTrue(read in header.length..limit)
     }
 
     @Test fun noInferenceFromProvidersCommentsTemplateOrFieldsAfterProxies() {
-        val header = "dns: {proxy-server-nameserver: tcp://192.0.2.53}"
+        val header = "dns: {nameserver-policy: {node.example: tcp://192.0.2.53}}"
         val markedTemplate = GroupYamlDocument.dump(GroupHosts.loadDocument("$header\nproxies: []"), templateDns = true)
         listOf(
             "proxy-providers: {fixture: {url: 'https://private.example/dns-query'}}\n# $header",
             "extra: {$header}\nproxies: []",
             "defaults: &defaults {$header}\n<<: *defaults\nproxies: []",
             "proxies: []\n$header",
-            "dns: {enable: false, proxy-server-nameserver: tcp://192.0.2.53}\nproxies: []",
+            "dns: {enable: false, nameserver-policy: {node.example: tcp://192.0.2.53}}\nproxies: []",
             "[General]\ndoh-server = https://private.example/dns-query",
             """{"outbounds":[],"dns":{"servers":["tls://private.example"]}}""",
+            "dns: {proxy-server-nameserver: tcp://192.0.2.53}\nproxies: []",
             markedTemplate,
         ).forEach { assertNull(it, LocalDnsHeader.inspect(it).localDnsCandidates()) }
         assertEquals(listOf("tcp://192.0.2.54"),
-            LocalDnsHeader.inspect(markedTemplate.replace("192.0.2.53", "192.0.2.54")).servers)
+            LocalDnsHeader.inspect(markedTemplate.replace("192.0.2.53", "192.0.2.54")).rules["node.example"])
     }
 }

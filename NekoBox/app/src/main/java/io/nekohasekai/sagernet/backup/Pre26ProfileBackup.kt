@@ -7,6 +7,7 @@ import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_ANYTLS
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_CONFIG
+import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_HTTP
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_JUICITY
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SNELL
 import io.nekohasekai.sagernet.database.ProxyEntity.Companion.TYPE_SS
@@ -49,7 +50,7 @@ internal object Pre26ProfileBackup {
 
     fun adaptBean(type: Int, bytes: ByteArray): ByteArray {
         val target = targetType(type)
-        if (target in setOf(TYPE_SS, TYPE_VMESS, TYPE_TROJAN, TYPE_SNELL)) {
+        if (target in setOf(TYPE_SS, TYPE_VMESS, TYPE_TROJAN, TYPE_HTTP, TYPE_SNELL)) {
             return LegacyProfileBackup.adaptBean(target, bytes, pre26 = true)
         }
         if (type != OPPA && type != TYPE_ANYTLS && type != TYPE_SSH) return bytes

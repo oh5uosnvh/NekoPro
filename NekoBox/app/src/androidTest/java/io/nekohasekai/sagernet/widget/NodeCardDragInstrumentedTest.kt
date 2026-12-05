@@ -47,7 +47,7 @@ class NodeCardDragInstrumentedTest {
                         itemAnimator = motion
                         layoutManager = if (columns == 1) LinearLayoutManager(host) else GridLayoutManager(host, 2)
                         adapter = cards
-                        val drag = NodeCardDragCallback(motion, canStart = { true },
+                        val drag = NodeCardDragCallback(this, motion, canStart = { true },
                             start = {
                                 started++
                                 original = cards.ids.toList()
@@ -64,7 +64,6 @@ class NodeCardDragInstrumentedTest {
                                     cards.notifyDataSetChanged()
                                 } else saved.add(cards.ids.toList())
                             }, scroll = { _, _ -> 0 })
-                        onDragCancelled = drag::cancelGesture
                         ItemTouchHelper(drag).attachToRecyclerView(this)
                     }
                     host.setContentView(list)
@@ -167,14 +166,13 @@ class NodeCardDragInstrumentedTest {
                     adapter = cards
                     val motion = NodeCardAnimator()
                     itemAnimator = motion
-                    val drag = NodeCardDragCallback(motion, canStart = { true }, start = {
+                    val drag = NodeCardDragCallback(this, motion, canStart = { true }, start = {
                         starts++
                         lifted.countDown()
                     }, move = cards::move, finish = { cancelled ->
                         finishes += cancelled
                         if (!cancelled) commits += cards.ids.toList()
                     }, scroll = { _, edge -> DragScrollPolicy.pixels(12, edge, 1f) })
-                    onDragCancelled = drag::cancelGesture
                     ItemTouchHelper(drag).attachToRecyclerView(this)
                     addOnScrollListener(object : RecyclerView.OnScrollListener() {
                         override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) { scrollY += dy }
@@ -298,6 +296,96 @@ class NodeCardDragInstrumentedTest {
                     val expected = before.toMutableList().apply { add(position, removeAt(source)) }
                     assertEquals("$stage: only the lifted card was moved", expected, commits.last())
                 }
+            }
+        }
+    }
+
+    @Test fun gridKeepsTheSameCardLiftedWhenCrossingTheMiddleDuringUpwardScroll() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            val cards = Cards(count = 80, unevenHeights = true)
+            val before = cards.ids.toList()
+            val finishes = mutableListOf<Boolean>()
+            val saved = mutableListOf<List<Long>>()
+            val lifted = CountDownLatch(1)
+            val ready = CountDownLatch(1)
+            lateinit var list: ConfigurationNodeList
+            lateinit var layout: GridLayoutManager
+            scenario.onActivity { host ->
+                list = ConfigurationNodeList(host).apply {
+                    clipToPadding = false
+                    setPadding(8, 24, 8, 32)
+                    layout = GridLayoutManager(host, 2)
+                    layoutManager = layout
+                    adapter = cards
+                    val motion = NodeCardAnimator()
+                    itemAnimator = motion
+                    ItemTouchHelper(NodeCardDragCallback(this, motion, canStart = { true },
+                        start = { lifted.countDown() }, move = cards::move, finish = { cancelled ->
+                            finishes += cancelled
+                            if (!cancelled) saved += cards.ids.toList()
+                        }, scroll = { _, edge -> DragScrollPolicy.pixels(12, edge, 1f) }))
+                        .attachToRecyclerView(this)
+                }
+                host.setContentView(FrameLayout(host).apply {
+                    addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 536))
+                })
+                layout.scrollToPosition(cards.itemCount - 1)
+                list.doOnPreDraw { ready.countDown() }
+            }
+            assertTrue("bottom rows were not laid out", ready.await(5, TimeUnit.SECONDS))
+
+            val from = PointF()
+            val edge = PointF()
+            val left = PointF()
+            var down = 0L
+            var firstVisible = 0
+            val source = before.lastIndex
+            val sourceId = before[source]
+            lateinit var holder: RecyclerView.ViewHolder
+            scenario.onActivity {
+                holder = checkNotNull(list.findViewHolderForAdapterPosition(source))
+                val card = holder.itemView
+                from.set(card.left + card.width / 2f, card.top + card.height / 2f)
+                edge.set(from.x, list.paddingTop + card.height * .25f)
+                // Cross just beyond the column boundary, then keep the finger still.
+                left.set(list.width / 2f - card.width * .18f, edge.y)
+                firstVisible = layout.findFirstVisibleItemPosition()
+                down = SystemClock.uptimeMillis()
+                assertTrue(send(list, down, MotionEvent.ACTION_DOWN, from))
+            }
+            assertTrue("card did not lift", lifted.await(ViewConfiguration.getLongPressTimeout() + 3_000L,
+                TimeUnit.MILLISECONDS))
+
+            fun advance(point: PointF, reached: () -> Boolean) {
+                val drawn = CountDownLatch(1)
+                scenario.onActivity {
+                    assertTrue(send(list, down, MotionEvent.ACTION_MOVE, point))
+                    list.postOnAnimation(object : Runnable {
+                        override fun run() {
+                            if (finishes.isNotEmpty() || reached()) drawn.countDown()
+                            else if (drawn.count > 0) list.postOnAnimation(this)
+                        }
+                    })
+                }
+                val advanced = drawn.await(5, TimeUnit.SECONDS)
+                scenario.onActivity {
+                    drawn.countDown()
+                    assertTrue("drag ended before ACTION_UP", finishes.isEmpty() && saved.isEmpty())
+                    assertTrue("grid did not continuously scroll and reorder", advanced && reached())
+                    assertEquals(holder, list.findViewHolderForAdapterPosition(cards.ids.indexOf(sourceId)))
+                }
+            }
+            scenario.onActivity { send(list, down, MotionEvent.ACTION_MOVE, from) }
+            advance(edge) { layout.findFirstVisibleItemPosition() <= firstVisible - 2 && !list.hasPendingAdapterUpdates() }
+            var rightColumnPosition = 0
+            scenario.onActivity { rightColumnPosition = cards.ids.indexOf(sourceId) }
+            advance(left) { cards.ids.indexOf(sourceId) <= rightColumnPosition - 2 &&
+                cards.ids.indexOf(sourceId) % 2 == 0 && !list.hasPendingAdapterUpdates() }
+            scenario.onActivity {
+                val destination = cards.ids.indexOf(sourceId)
+                assertTrue(send(list, down, MotionEvent.ACTION_UP, left))
+                assertEquals(listOf(false), finishes)
+                assertEquals(listOf(before.toMutableList().apply { add(destination, removeAt(source)) }), saved)
             }
         }
     }

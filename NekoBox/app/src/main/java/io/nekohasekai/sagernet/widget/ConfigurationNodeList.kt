@@ -143,12 +143,17 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private var firstRowInset: Int? = null
     private var clipTop = 0
     internal val initialCardTop: Int get() = clipTop
-    internal var onDragCancelled: (() -> Unit)? = null
+    internal var isReleasingCardDrag = false
+        private set
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        // ItemTouchHelper reports IDLE for both UP and CANCEL. Mark the gesture first.
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL) onDragCancelled?.invoke()
-        return super.dispatchTouchEvent(event)
+        // ItemTouchHelper also enters IDLE if scrolling detaches the selected view.
+        isReleasingCardDrag = event.actionMasked == MotionEvent.ACTION_UP
+        return try {
+            super.dispatchTouchEvent(event)
+        } finally {
+            isReleasingCardDrag = false
+        }
     }
 
     internal fun setGroupCapsuleBottom(bottom: Int) {
@@ -265,6 +270,7 @@ internal class NodeCardAnimator : DefaultItemAnimator() {
 }
 
 internal class NodeCardDragCallback(
+    private val list: ConfigurationNodeList,
     private val animator: NodeCardAnimator,
     private val canStart: (RecyclerView.ViewHolder) -> Boolean,
     private val start: () -> Unit,
@@ -297,7 +303,10 @@ internal class NodeCardDragCallback(
         } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE && selected != null) {
             selected = null
             // clearView can belong to a prior recovery and can run after another drag starts.
-            finish(cancelled)
+            val rollback = cancelled || !list.isReleasingCardDrag
+            // A detach callback can happen inside layout, where notifyItemMoved is illegal.
+            if (list.isComputingLayout) list.post { finish(rollback) }
+            else finish(rollback)
         }
         super.onSelectedChanged(viewHolder, actionState)
     }
@@ -309,7 +318,15 @@ internal class NodeCardDragCallback(
     override fun onMoved(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder, fromPos: Int,
         target: RecyclerView.ViewHolder, toPos: Int, x: Int, y: Int) {
         val layout = recyclerView.layoutManager as? LinearLayoutManager ?: return
-        if (layout is GridLayoutManager) return
+        if (layout is GridLayoutManager) {
+            if (fromPos / layout.spanCount == toPos / layout.spanCount) return
+            // A cross-row move updates the adapter positions before the grid lays out.
+            // Keep the destination row at its current pixel position on that next layout.
+            val rowStart = toPos - toPos % layout.spanCount
+            layout.getDecoratedBoundsWithMargins(target.itemView, dropBounds)
+            layout.scrollToPositionWithOffset(rowStart, dropBounds.top - recyclerView.paddingTop)
+            return
+        }
 
         // A moved holder can be LinearLayoutManager's anchor. Its adapter position already
         // points to the destination while its bounds still describe the source. Keep the

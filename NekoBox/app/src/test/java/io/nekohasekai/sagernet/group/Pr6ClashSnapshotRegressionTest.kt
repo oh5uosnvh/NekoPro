@@ -37,7 +37,7 @@ class Pr6ClashSnapshotRegressionTest {
         for (nodes in listOf(RawUpdater.parseRaw(yaml, "fixture.yaml"), RawUpdater.parseSubscription(yaml))) {
             val accepted = requireNotNull(nodes)
             assertEquals(listOf("kept"), accepted.map { it.name })
-            assertEquals(listOf(endpoint), RawUpdater.extractClashProxyServerNameservers(yaml, accepted))
+            assertEquals(listOf(endpoint), RawUpdater.extractClashNameserverPolicyDoh(yaml, accepted))
             assertEquals(mapOf("example.com" to listOf("192.0.2.9")),
                 GroupHosts.fromImportedFile(yaml, accepted.flatMap(GroupHostMapping::entryAddresses)))
         }
@@ -65,7 +65,7 @@ class Pr6ClashSnapshotRegressionTest {
             }
             appendLine("hosts: {ss.example: 192.0.2.8, vmess.example: 192.0.2.9}")
             appendLine("dns: {enable: true, proxy-server-nameserver: ['$resolver'], " +
-                "proxy-server-nameserver-policy: {ss.example: '$resolver', vmess.example: '$resolver'}}")
+                "nameserver-policy: {ss.example: '$resolver', vmess.example: '$resolver'}}")
             appendLine("proxy-groups: [{name: fixture, type: select, proxies: [ss-0, vmess-0]}]")
             appendLine("rules:")
             repeat(12000) { appendLine("  - DOMAIN,synthetic-rule-$it.example,fixture") }
@@ -74,13 +74,13 @@ class Pr6ClashSnapshotRegressionTest {
         assertEquals(46, accepted.size)
         assertEquals((0 until 34).map { "ss-$it" }, accepted.filterIsInstance<ShadowsocksBean>().map { it.name })
         assertEquals((0 until 12).map { "vmess-$it" }, accepted.filterIsInstance<VMessBean>().map { it.name })
-        assertEquals(listOf(resolver), RawUpdater.extractClashProxyServerNameservers(yaml, accepted))
+        assertEquals(listOf(resolver), RawUpdater.extractClashNameserverPolicyDoh(yaml, accepted))
         assertEquals(mapOf("ss.example" to listOf("192.0.2.8"), "vmess.example" to listOf("192.0.2.9")),
             GroupHosts.fromImportedFile(yaml, accepted.flatMap(GroupHostMapping::entryAddresses)))
     }
 
     @Test
-    fun extractClashProxyServerNameserverValidatesStrictRules() {
+    fun extractClashNameserverPolicyDohValidatesStrictRules() {
         val validYaml = """
             dns:
               enable: true
@@ -91,7 +91,7 @@ class Pr6ClashSnapshotRegressionTest {
         """.trimIndent()
         assertEquals(
             listOf("https://dns.example.com/dns-query/token"),
-            RawUpdater.extractClashProxyServerNameservers(validYaml),
+            RawUpdater.extractClashNameserverPolicyDoh(validYaml),
         )
 
         val suffixYaml = """
@@ -102,7 +102,7 @@ class Pr6ClashSnapshotRegressionTest {
             proxies:
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(suffixYaml))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(suffixYaml))
 
         val queryYaml = """
             dns:
@@ -112,15 +112,15 @@ class Pr6ClashSnapshotRegressionTest {
             proxies:
               - {name: kept, type: socks5, server: example.com, port: 1080}
         """.trimIndent()
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(queryYaml))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(queryYaml))
     }
 
     /** Auto-adoption must never promote website DNS or another client's local listener. */
     @Test
     fun autoAdoptionRefusesNonportableResolvers() {
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(valid))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(valid))
         val websiteDns = "dns:\n  nameserver: [https://resolver.example/dns-query]\n$valid"
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(websiteDns))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(websiteDns))
         for (candidate in listOf(
             "['udp://127.0.0.1:7874']",
             "['http://[::1]:7874/dns-query']",
@@ -130,8 +130,8 @@ class Pr6ClashSnapshotRegressionTest {
             "['https://resolver.example/dns-query', 'udp://127.0.0.1:7874']",
             "['https://resolver.example/dns-query', null]",
         )) {
-            val text = "dns:\n  proxy-server-nameserver: $candidate\n$valid"
-            assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(text))
+            val text = "dns:\n  enable: true\n  nameserver-policy: {example.com: $candidate}\n$valid"
+            assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(text))
         }
     }
 
@@ -139,7 +139,7 @@ class Pr6ClashSnapshotRegressionTest {
     fun scopedDohKeepsExplicitOrderEvenWhenDifferentServices() {
         val resolvers = listOf("https://resolver-b.example:9443/first", "h3://resolver-a.example/dns-query")
         val text = "dns:\n  enable: true\n  nameserver-policy:\n    example.com: [${resolvers.joinToString()}, ${resolvers.first()}]\n$valid"
-        assertEquals(resolvers, RawUpdater.extractClashProxyServerNameservers(text))
+        assertEquals(resolvers, RawUpdater.extractClashNameserverPolicyDoh(text))
     }
 
     /** A local listener does not make its generic nameserver list node-specific. */
@@ -158,7 +158,7 @@ class Pr6ClashSnapshotRegressionTest {
             proxies:
               - {name: kept, type: socks5, server: entry.example, port: 1080}
         """.trimIndent()
-        assertEquals(emptyList<String>(), RawUpdater.extractClashProxyServerNameservers(kuromis))
+        assertEquals(emptyList<String>(), RawUpdater.extractClashNameserverPolicyDoh(kuromis))
     }
 
     @Test
