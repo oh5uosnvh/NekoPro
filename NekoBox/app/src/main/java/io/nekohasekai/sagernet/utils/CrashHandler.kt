@@ -28,6 +28,10 @@ object CrashHandler {
             // A second crashing thread must not interrupt the first report handoff.
             if (!writing.compareAndSet(false, true)) return@setDefaultUncaughtExceptionHandler
             try {
+                // Instrumentation may uninstall the app before CI can read its private files.
+                if (BuildConfig.DEBUG) CrashTrace.format(error).lineSequence().forEach {
+                    Log.e("NekoCrashTrace", it)
+                }
                 val reportName = CrashReports.recordJavaCrash(context, process, thread, error)
                 if (process == context.packageName) {
                     ProcessPhoenix.triggerRebirth(context, Intent(context, BlankActivity::class.java)

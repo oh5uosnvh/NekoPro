@@ -144,10 +144,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     override fun onResume() {
         super.onResume()
-        // Window hierarchy focus restoration is complete; the user can focus the field again.
         (searchRow as? ViewGroup)?.let { row ->
             if (row.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS) {
-                row.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+                // Window and IME focus can settle after onResume. Keep the input out of
+                // automatic focus until the restored hierarchy reaches its first frame.
+                row.doOnPreDraw {
+                    if (searchRow === row) row.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+                }
             }
         }
         jump?.onReady()
@@ -546,7 +549,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             row.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             toolbar.isVisible = false
             row.isVisible = true
-            groupListView.requestFocus()
+            // An empty, still-loading list is not a stable focus target during recreation.
+            requireView().apply {
+                isFocusableInTouchMode = true
+                requestFocus()
+            }
         }
         updateSearchAffordances()
     }

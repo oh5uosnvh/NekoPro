@@ -21,10 +21,19 @@ import org.junit.runner.RunWith
 class GroupSearchInstrumentedTest {
     private fun page(host: MainActivity) = host.supportFragmentManager.fragments.filterIsInstance<GroupFragment>().single()
 
+    private fun ActivityScenario<MainActivity>.assertOnActivity(block: (MainActivity) -> Unit) {
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        onActivity { host ->
+            try { block(host) } catch (error: Throwable) { failure.set(error) }
+        }
+        // Preserve failures in JUnit instead of sending them to the app's crash handler.
+        failure.get()?.let { throw it }
+    }
+
     @Test fun multiKeywordInputSurvivesRecreateAndExitsViaBackAndClose() {
         allowNotificationPermission()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { host ->
+            scenario.assertOnActivity { host ->
                 host.displayFragmentWithId(R.id.nav_group)
                 host.supportFragmentManager.executePendingTransactions()
                 val page = page(host)
@@ -36,7 +45,7 @@ class GroupSearchInstrumentedTest {
                 assertTrue("Recreate with a focused query", search.hasFocus())
             }
             scenario.recreate()
-            scenario.onActivity { host ->
+            scenario.assertOnActivity { host ->
                 val root = page(host).requireView()
                 assertEquals(View.VISIBLE, root.findViewById<View>(R.id.group_search_row).visibility)
                 val search = root.findViewById<SearchView>(R.id.group_search_input)
@@ -46,14 +55,14 @@ class GroupSearchInstrumentedTest {
                 search.setQuery("[.*]", false)
             }
             scenario.recreate()
-            scenario.onActivity { host ->
+            scenario.assertOnActivity { host ->
                 val search = search(page(host))
                 assertEquals("[.*]", search.query.toString())
                 assertFalse("A second recreation must also leave the query unfocused", search.hasFocus())
                 host.onBackPressedDispatcher.onBackPressed()
             }
             awaitClosed(scenario)
-            scenario.onActivity { host ->
+            scenario.assertOnActivity { host ->
                 val page = page(host)
                 assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_search_groups, 0))
                 val root = page.requireView()

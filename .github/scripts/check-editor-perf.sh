@@ -16,7 +16,10 @@ adb logcat -d -T "$start" -v raw -s 'EditorPerf:I' '*:S' > "$log" || {
     if (( status == 0 )); then status=1; fi
 }
 cat "$log"
-if (( status != 0 )); then exit "$status"; fi
+if (( status != 0 )); then
+    adb logcat -d -T "$start" -v threadtime -s 'NekoCrashTrace:E' '*:S' > "$evidence/debug-crash-traces.log" || :
+    exit "$status"
+fi
 
 # Group documents exercise YAML, Base64 imports and plain links. The node editor
 # exercises JSON independently. Require all six measurements for each size.
