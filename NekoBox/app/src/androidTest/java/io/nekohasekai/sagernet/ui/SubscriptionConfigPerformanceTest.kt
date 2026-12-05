@@ -275,6 +275,7 @@ class SubscriptionConfigPerformanceTest {
                             val root = Yaml().load<Map<String, Any?>>(expected)
                             val templateRoot = Yaml().load<Map<String, Any?>>(template)
                             assertEquals(templateRoot.keys, root.keys)
+                            assertEquals(templateRoot["dns"], root["dns"])
                             assertEquals(templateRoot["rules"], root["rules"])
                             assertEquals(templateRoot["rule-providers"], root["rule-providers"])
                         }
@@ -291,6 +292,7 @@ class SubscriptionConfigPerformanceTest {
                     }
                     assertTrue("Converted document should save", finished.await(8, TimeUnit.SECONDS))
                     assertEquals(expected, SubscriptionConfigStore.read(id)?.content)
+                    assertEquals(null, SagerDatabase.groupDao.getById(id)?.importedDnsYaml)
                 }
             }
             ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->

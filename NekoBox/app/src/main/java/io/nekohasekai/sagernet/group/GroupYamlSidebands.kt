@@ -77,14 +77,22 @@ internal class GroupYamlSidebands private constructor(
         /** A group row must fit Android's SQLite cursor window, even alongside a subscription BLOB. */
         private const val MAX_FIELD_BYTES = 256 * 1024
 
+        fun fromLegacySnapshot(hostsSidecar: String?, snapshot: String?, allowFragment: Boolean): GroupYamlSidebands =
+            read(hostsSidecar, allowFragment = true).merged(read(snapshot, allowFragment))
+
         fun read(source: String?, allowFragment: Boolean = false): GroupYamlSidebands {
             val text = source?.removePrefix("\uFEFF") ?: return Empty
             if (text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES ||
                 "dns" !in text && "hosts" !in text) return Empty
             val root = runCatching { GroupHosts.loadDocument(text) }.getOrNull() ?: return Empty
+            return fromDocument(text, root, allowFragment)
+        }
+
+        internal fun fromDocument(text: String, root: Map<*, *>, allowFragment: Boolean = false): GroupYamlSidebands {
             val clash = root["proxies"] is List<*> || root["proxy-providers"] is Map<*, *>
             if (!clash && !(allowFragment && root.keys.all { it == "dns" || it == "hosts" })) return Empty
-            return GroupYamlSidebands(nonEmptyMapping(root["dns"]), nonEmptyMapping(root["hosts"]))
+            val dns = nonEmptyMapping(root["dns"])?.takeUnless { GroupYamlDocument.hasTemplateDns(text, it) }
+            return GroupYamlSidebands(dns, nonEmptyMapping(root["hosts"]))
         }
 
         fun stored(dns: String?, hosts: String?): GroupYamlSidebands = GroupYamlSidebands(

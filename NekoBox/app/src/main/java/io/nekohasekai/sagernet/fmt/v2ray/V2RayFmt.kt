@@ -40,6 +40,24 @@ fun StandardV2RayBean.setTLS(boolean: Boolean) {
     security = if (boolean) "tls" else ""
 }
 
+// The Mihomo-backed VLESS XHTTP outbound uses a Base64 ECHConfigList, not sing-box's PEM.
+internal fun StandardV2RayBean.usesVlessXhttpEch() =
+    isVLESS && !isX365 && (type == "xhttp" || type == "splithttp")
+
+internal fun StandardV2RayBean.hasAutomaticVlessXhttpEch() =
+    usesVlessXhttpEch() && isTLS() && realityPubKey.isNullOrBlank() &&
+        enableECH == true && echConfig.isNullOrBlank()
+
+internal fun String.isBase64EchConfigList() = isNotEmpty() && decodeBase64()?.base64() == this
+
+internal fun StandardV2RayBean.canUseVlessEchUri(): Boolean {
+    if (enableECH != true) return echConfig.isNullOrBlank()
+    // Xray's `ech` maps to echConfigList; empty is accepted but does not enable ECH.
+    // There is no portable spelling for a DNS lookup via the receiver's configured resolver.
+    return usesVlessXhttpEch() && isTLS() && realityPubKey.isNullOrBlank() &&
+        echConfig?.isBase64EchConfigList() == true
+}
+
 fun parseV2Ray(link: String): StandardV2RayBean {
     if (link.startsWith("x365://", true)) {
         return parseV2Ray("vless://" + link.substringAfter("://")).apply {
@@ -254,6 +272,22 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
         }
     }
 
+    if (isVLESS) {
+        // XTLS/Xray-core sharing proposal #716 §4.4.3 (`ech` -> echConfigList).
+        val ech = url.queryParameter("ech").orEmpty()
+        // An explicit NekoPro extension avoids treating other clients' empty `ech=` as enabled.
+        if (url.queryParameter("neko-ech") == "auto" && usesVlessXhttpEch() && isTLS() &&
+            realityPubKey.isNullOrBlank() && ech.isEmpty()
+        ) enableECH = true
+        if (ech.isNotEmpty()) {
+            require(usesVlessXhttpEch() && isTLS() && realityPubKey.isNullOrBlank() && ech.isBase64EchConfigList()) {
+                "Unsupported VLESS ECH configuration"
+            }
+            enableECH = true
+            echConfig = ech
+        }
+    }
+
     // maybe from matsuri vmess exoprt
     if (this is VMessBean && !isVLESS) {
         url.queryParameter("encryption")?.let {
@@ -457,13 +491,15 @@ fun VMessBean.toV2rayN(): String {
     }
 }
 
-fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean): String {
+fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean, allowNekoEch: Boolean = false): String {
     // VMess
     if (this is VMessBean && !isVLESS) {
         return toV2rayN()
     }
 
     // VLESS & Trojan (ducksoft fmt)
+    val autoEch = allowNekoEch && hasAutomaticVlessXhttpEch()
+    if (isVLESS && !autoEch && !canUseVlessEchUri()) return ""
     val normalizedType = if (type == "splithttp") "xhttp" else type
     val builder = linkBuilder()
         .username(if (this is TrojanBean) password!! else uuid!!)
@@ -540,6 +576,10 @@ fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean): String {
                 }
                 if (utlsFingerprint!!.isNotBlank()) {
                     builder.addQueryParameter("fp", utlsFingerprint!!)
+                }
+                if (autoEch) builder.addQueryParameter("neko-ech", "auto")
+                else if (isVLESS && enableECH == true) {
+                    builder.addQueryParameter("ech", echConfig)
                 }
                 if (realityPubKey!!.isNotBlank()) {
                     builder.setQueryParameter("security", "reality")

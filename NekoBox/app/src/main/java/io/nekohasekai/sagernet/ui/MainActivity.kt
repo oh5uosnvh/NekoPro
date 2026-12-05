@@ -83,6 +83,7 @@ class MainActivity : ThemedActivity(),
     private var navigationGeneration = 0
     private var navigatingBack = false
     private var pendingConfigurationGroupId = 0L
+    private var pageNavigationResumed = false
     private var renderedServiceState = BaseService.State.Idle
     private var controlLatencyTest: Job? = null
     private var vpnStartPending = false
@@ -247,8 +248,14 @@ class MainActivity : ThemedActivity(),
 
     override fun onPostResume() {
         super.onPostResume()
+        pageNavigationResumed = true
         activeToolbarFragment()?.let(::updateBottomBarVisibility)
         openPendingConfigurationGroup()
+    }
+
+    override fun onPause() {
+        pageNavigationResumed = false
+        super.onPause()
     }
 
     private fun isSubscriptionUri(uri: Uri): Boolean = when (uri.scheme?.lowercase()) {
@@ -338,12 +345,19 @@ class MainActivity : ThemedActivity(),
 
     private fun openPendingConfigurationGroup() {
         val groupId = pendingConfigurationGroupId
-        if (groupId <= 0L || supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return
+        // Activity results can arrive before FragmentActivity has resumed its pages. Do not
+        // consume the destination or start a slide against that stopped/restoring fragment state.
+        if (groupId <= 0L || !pageNavigationResumed || supportFragmentManager.isStateSaved ||
+            isFinishing || isDestroyed) return
         pendingConfigurationGroupId = 0L
         pendingGroupJump?.cancel()
         val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
+        // Register the stable ID before showing the pager. Unlike an existing-row jump,
+        // a successful creation must not depend on a cancellable slide completion callback.
         configuration.selectGroupWhenReady(groupId)
-        displayFragment(configuration)
+        navigatingBack = activeToolbarFragment() is GroupFragment
+        try { displayFragment(configuration) }
+        finally { navigatingBack = false }
     }
 
     private var pendingGroupJump: kotlinx.coroutines.Job? = null

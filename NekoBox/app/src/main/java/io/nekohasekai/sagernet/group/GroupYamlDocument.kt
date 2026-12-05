@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.group
 import java.io.StringReader
 import java.util.IdentityHashMap
 import okio.ByteString.Companion.decodeBase64
+import okio.ByteString.Companion.encodeUtf8
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
@@ -112,15 +113,40 @@ internal object GroupYamlDocument {
                 group["include-all-proxies"] = true
             }
         }
+        // Template DNS is portable configuration, not evidence of an imported group policy.
+        // Do not label retained or explicitly supplied DNS as template data (even if equal).
+        val templateDns = editor && "dns" !in retainedFields && "dns" !in sidebandOverrides
+        if (editor && "hosts" !in retainedFields) config.remove("hosts")
         applySidebands(config, sidebandOverrides)
-        return GroupHosts.dump(config)
+        return dump(config, templateDns)
+    }
+
+    private const val TEMPLATE_DNS = "# NekoBox editor template DNS: "
+
+    private fun dnsFingerprint(dns: Map<*, *>) = GroupHosts.dump(dns).encodeUtf8().sha256().hex()
+
+    // Persist the origin without adding a Mihomo key or depending on the current template.
+    // A real edit to the DNS mapping invalidates the marker; node-only edits do not.
+    fun hasTemplateDns(source: String, dns: Any?): Boolean = dns is Map<*, *> &&
+        source.removePrefix("\uFEFF").take(TEMPLATE_DNS.length + 65).lineSequence().first().let {
+            it.startsWith(TEMPLATE_DNS) && it.removePrefix(TEMPLATE_DNS) == dnsFingerprint(dns)
+        }
+
+    fun dump(root: Map<*, *>, templateDns: Boolean): String {
+        val dns = root["dns"] as? Map<*, *>
+        val header = if (templateDns && dns != null) "$TEMPLATE_DNS${dnsFingerprint(dns)}\n" else ""
+        return header + GroupHosts.dump(root)
     }
 
     fun overlaySidebands(source: String, sidebands: Map<String, Any?>): String {
         if (sidebands.isEmpty()) return source
-        val root = GroupHosts.loadDocument(source.removePrefix("\uFEFF"))
-        if (sidebands.all { (key, value) -> if (value == null) key !in root else orderedEquals(root[key], value) }) return source
-        return GroupHosts.dump(root.toMutableMap().also { applySidebands(it, sidebands) })
+        val cleaned = source.removePrefix("\uFEFF")
+        val root = GroupHosts.loadDocument(cleaned)
+        val templateDns = hasTemplateDns(cleaned, root["dns"])
+        if (!(templateDns && "dns" in sidebands) &&
+            sidebands.all { (key, value) -> if (value == null) key !in root else orderedEquals(root[key], value) }
+        ) return source
+        return dump(root.toMutableMap().also { applySidebands(it, sidebands) }, templateDns && "dns" !in sidebands)
     }
 
     private fun orderedEquals(old: Any?, new: Any?): Boolean = when {

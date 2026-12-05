@@ -32,6 +32,24 @@ class SubscriptionEditorFormatTest {
     private val socks = "socks5://node.example:1080#First\n"
     private val extra = "socks5://other.example:1080#Extra\n"
     private val doh = "https://resolver.example/dns-query"
+    @Test fun nekoLinksRoundTripAutomaticEchWithoutChangingPortableExport() = runBlocking {
+        val source = """
+            proxies:
+              - {name: Fixture, type: vless, server: edge.example, port: 443, tls: true,
+                 uuid: '9a000002-0000-4000-8000-000000000002', network: xhttp,
+                 xhttp-opts: {path: /fixture, mode: auto}, ech-opts: {enable: true}}
+        """.trimIndent()
+        val yaml = SubscriptionEditorFormat.open(source)
+        val failure = runCatching { convert(yaml) }.exceptionOrNull() as SubscriptionEditorFormat.UnsupportedConversion
+        assertEquals(1, failure.dynamicEchCount)
+        val links = SubscriptionEditorFormat.convert(yaml, allowNekoEch = true) { bundledTemplate }
+        assertTrue(links.text.startsWith("vless://"))
+        assertTrue(links.text.contains("neko-ech=auto"))
+        assertEquals(true, (parseConfigNodeLinks(links.text).single() as VMessBean).enableECH)
+        assertEquals(false, (parseConfigNodeLinks(links.text.replace("neko-ech=auto", "ech=")).single() as VMessBean).enableECH)
+        assertEquals(source, convert(links).text)
+    }
+
     private val yaml = """
         # keep original formatting when possible
         dns: {enable: true, nameserver-policy: {'node.example,other.example': ['$doh']}}

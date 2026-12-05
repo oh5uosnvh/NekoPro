@@ -39,6 +39,7 @@ import com.github.shadowsocks.plugin.Empty
 import com.github.shadowsocks.plugin.fragment.AlertDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.color.MaterialColors
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.GroupType
@@ -736,7 +737,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         val canSave: Boolean = true,
         val recoveredSubscriptionRevision: Long? = null,
         val excludedProfiles: Int = 0,
-        val retainedYaml: String? = null,
+        val retainedSnapshot: StoredSubscriptionConfig? = null,
     )
 
     private suspend fun readLocalGroupDocument(): LocalGroupDocument? {
@@ -766,7 +767,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             recoveredSubscriptionRevision = if (canSave) RecoveredGroupConfig.revision(group, profiles) else null,
             excludedProfiles = profiles.size - (recovered?.profileIds?.size ?: 0),
             // A fragment-only cache must not be overwritten, but still belongs in the preview.
-            retainedYaml = stored?.configurationText,
+            retainedSnapshot = stored,
         )
     }
 
@@ -796,12 +797,13 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 }
                 val source = local.snapshot?.content ?: local.recoveredContent.orEmpty()
                 val overlays = withContext(Dispatchers.IO) {
-                    GroupDnsManagement.yamlOverrides(local.group, local.snapshot)
+                    GroupDnsManagement.yamlOverrides(local.group, local.snapshot ?: local.retainedSnapshot)
                 }
                 val (draft, document) = try {
                     withContext(Dispatchers.Default) {
                         val opened = SubscriptionEditorFormat.open(
-                            source, local.retainedYaml ?: local.snapshot?.editorYaml, preserveJsonGraph = basicGroup,
+                            source, local.retainedSnapshot?.configurationText ?: local.snapshot?.editorYaml,
+                            preserveJsonGraph = basicGroup,
                         )
                         val effective = SubscriptionEditorFormat.overlay(opened, overlays)
                         effective to Content(effective.text, true)
@@ -1000,6 +1002,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
             setTitle(if (conversionSourceFormat() == Format.YAML) R.string.subscription_config_convert_links
                 else R.string.subscription_config_convert_yaml)
         }
+        menu.findItem(R.id.action_config_convert_neko_links).apply {
+            isVisible = jsonProfileId == null && conversionSourceFormat() == Format.YAML
+            isEnabled = canConvertDocument()
+        }
         menu.findItem(R.id.action_config_wrap).apply {
             isEnabled = ready && !isBusy
             isChecked = wordWrap
@@ -1018,6 +1024,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
             }
             R.id.action_config_convert -> {
                 convertEditorDocument()
+                return true
+            }
+            R.id.action_config_convert_neko_links -> {
+                convertEditorDocument(allowNekoEch = true)
                 return true
             }
             R.id.action_config_search -> {
@@ -1059,7 +1069,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun canConvertDocument(): Boolean =
         jsonProfileId == null && ready && !isBusy && binding.editor.text.length > 0
 
-    private fun convertEditorDocument() {
+    private fun convertEditorDocument(allowNekoEch: Boolean = false) {
         if (!canConvertDocument()) return
         val document = currentEditorDocument()
         if (binding.searchPanel.isVisible) showSearchPanel(false)
@@ -1084,22 +1094,29 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val converted = withContext(Dispatchers.Default) {
                     val input = SubscriptionEditorFormat.edited(document.content.toString(), document.format, document.yamlContext)
                     val sidebands = if (input.format == Format.LINKS && input.yamlContext == null) {
-                        // The bundled template provides portable routing, not imported group DNS.
-                        mapOf("dns" to null, "hosts" to null) + overrides
+                        overrides
                     } else overrides.filterValues { it == null }
-                    val draft = SubscriptionEditorFormat.convert(input, sidebands) {
+                    val draft = SubscriptionEditorFormat.convert(input, sidebands, allowNekoEch) {
                         BuiltInTemplates.read(applicationContext, BuiltInTemplates.Kind.CONFIG)
                     }
                     ConvertedDocument(Content(draft.text, true), draft)
                 }
                 replaceDocument(converted.content, converted.draft)
+                if (allowNekoEch && converted.draft.format == Format.LINKS &&
+                    converted.draft.text.contains("neko-ech=auto") && !isFinishing && !isDestroyed
+                ) snackbar(R.string.subscription_config_neko_links_notice).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SubscriptionEditorFormat.UnsupportedConversion) {
-                val message = resources.getQuantityString(R.plurals.subscription_config_convert_unsupported, e.count, e.count)
-                Toast.makeText(this@SubscriptionConfigActivity, message, Toast.LENGTH_LONG).show()
+                val message = buildString {
+                    append(resources.getQuantityString(R.plurals.subscription_config_convert_unsupported, e.count, e.count))
+                    if (e.dynamicEchCount > 0) {
+                        append('\n').append(getString(R.string.subscription_config_convert_dynamic_ech, e.dynamicEchCount))
+                    }
+                }
+                if (!isFinishing && !isDestroyed) snackbar(message).show()
             } catch (_: Exception) {
-                Toast.makeText(this@SubscriptionConfigActivity, R.string.subscription_config_convert_failed, Toast.LENGTH_LONG).show()
+                if (!isFinishing && !isDestroyed) snackbar(R.string.subscription_config_convert_failed).show()
             } finally {
                 binding.configConverting.isVisible = false
                 pane.isVisible = true
@@ -1152,6 +1169,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
             else -> finish()
         }
     }
+
+    override fun snackbarInternal(text: CharSequence): Snackbar =
+        Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG).setAnchorView(binding.editorFooter)
 
     override fun onSupportNavigateUp(): Boolean {
         closeEditor()

@@ -265,9 +265,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         when (item.itemId) {
             R.id.action_search_groups -> expandSearch()
 
-            R.id.action_new_group -> {
-                (activity as? MainActivity)?.launchNewGroup()
-            }
+            R.id.action_new_group -> activity.launchNewGroup()
 
             R.id.action_update_all -> {
                 MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)

@@ -5,6 +5,9 @@ import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import io.nekohasekai.sagernet.fmt.v2ray.isTLS
+import io.nekohasekai.sagernet.fmt.v2ray.usesVlessXhttpEch
+import io.nekohasekai.sagernet.fmt.v2ray.hasAutomaticVlessXhttpEch
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.StringReader
 import kotlinx.coroutines.CancellationException
@@ -144,14 +147,16 @@ internal object SubscriptionEditorFormat {
         return Draft(writeLinks(nodes, allowLocalEnvelope = true), Format.LINKS, yamlContext)
     }
 
-    internal class UnsupportedConversion(val count: Int) : IllegalArgumentException("No lossless standard link for node(s)")
+    internal class UnsupportedConversion(val count: Int, val dynamicEchCount: Int = 0) :
+        IllegalArgumentException("No lossless standard link for node(s)")
 
     suspend fun convert(
-        draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(), readTemplate: () -> String,
+        draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(),
+        allowNekoEch: Boolean = false, readTemplate: () -> String,
     ): Draft = when (draft.format) {
         Format.YAML -> {
             val source = readYaml(draft.text)
-            Draft(writeLinks(source.nodes), Format.LINKS,
+            Draft(writeLinks(source.nodes, allowNekoEch = allowNekoEch), Format.LINKS,
                 bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides.filterValues { it == null })))
         }
         Format.LINKS -> {
@@ -214,24 +219,28 @@ internal object SubscriptionEditorFormat {
     internal fun sameNode(a: AbstractBean, b: AbstractBean): Boolean = a.name == b.name &&
         (a == b || a.javaClass == b.javaClass && a.normalizedForComparison() == b.normalizedForComparison())
 
-    internal fun standardLink(entity: ProxyEntity): String? {
-        if (!entity.haveLink() || !entity.haveStandardLink()) return null
+    internal fun standardLink(entity: ProxyEntity, allowNekoEch: Boolean = false): String? {
+        val nekoEch = allowNekoEch && (entity.requireBean() as? StandardV2RayBean)?.hasAutomaticVlessXhttpEch() == true
+        if (!entity.haveLink() || (!nekoEch && !entity.haveStandardLink())) return null
         // Same encoder as the node's standard clipboard action. This editor is offline and
         // intentionally does not replace a hostname with a resolved IP.
-        return entity.exportLink(universal = false).takeIf {
+        return entity.exportLink(universal = false, allowNekoEch = nekoEch).takeIf {
             startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
                 !it.startsWith("sn://", ignoreCase = true)
         }
     }
 
-    private suspend fun writeLinks(nodes: List<AbstractBean>, allowLocalEnvelope: Boolean = false): String = buildString {
+    private suspend fun writeLinks(
+        nodes: List<AbstractBean>, allowLocalEnvelope: Boolean = false, allowNekoEch: Boolean = false,
+    ): String = buildString {
         var bytes = 0L
         var unsupported = 0
+        var dynamicEchCount = 0
         for (node in nodes) {
             currentCoroutineContext().ensureActive()
             val standard = try {
                 val entity = ProxyEntity().apply { putBean(node) }
-                standardLink(entity)?.takeIf {
+                standardLink(entity, allowNekoEch)?.takeIf {
                     parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
                 }
             } catch (e: CancellationException) {
@@ -246,13 +255,18 @@ internal object SubscriptionEditorFormat {
                 }
             } else {
                 unsupported++
+                if (node is StandardV2RayBean && node.usesVlessXhttpEch() && node.isTLS() &&
+                    node.enableECH == true && node.echConfig.isNullOrBlank()
+                ) {
+                    dynamicEchCount++
+                }
                 continue
             }
             bytes += link.utf8Size() + 1L
             require(bytes <= limit)
             appendLine(link)
         }
-        if (unsupported != 0) throw UnsupportedConversion(unsupported)
+        if (unsupported != 0) throw UnsupportedConversion(unsupported, dynamicEchCount)
     }
 
     private suspend fun writeYaml(
@@ -287,8 +301,10 @@ internal object SubscriptionEditorFormat {
         } else {
             val root = linkedMapOf<Any?, Any?>("proxies" to proxies)
             retainedRoot?.forEach { (key, value) -> if (key != "proxies") root[key] = value }
+            val templateDns = retained != null && "dns" !in sidebandOverrides &&
+                GroupYamlDocument.hasTemplateDns(retained, root["dns"])
             sidebandOverrides.forEach { (key, value) -> if (value == null) root.remove(key) else root[key] = value }
-            yaml().dump(root)
+            GroupYamlDocument.dump(root, templateDns)
         })
         val roundTrip = readYaml(result).nodes
         check(nodes.size == roundTrip.size && nodes.indices.all { sameNode(nodes[it], roundTrip[it]) }) {

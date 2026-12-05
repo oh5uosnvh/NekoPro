@@ -376,6 +376,7 @@ data class ProxyEntity(
     fun haveStandardLink(): Boolean {
         return when (val bean = requireBean()) {
             is AnyTLSBean -> bean.canUseAnyTLSUri()
+            is VMessBean -> !bean.isVLESS || bean.canUseVlessEchUri()
             is SSHBean -> false
             is WireGuardBean -> false
             is ShadowTLSBean -> false
@@ -388,13 +389,13 @@ data class ProxyEntity(
     fun toStdLink(compact: Boolean = false): String = standardLink(GroupHostMapping.forPublicExport(requireBean()))
 
     /** Encode a standard link from the original node or an independent export copy. */
-    private fun standardLink(bean: AbstractBean): String = with(bean) {
+    private fun standardLink(bean: AbstractBean, allowNekoEch: Boolean = false): String = with(bean) {
         when (this) {
             is SOCKSBean -> toUri()
             is HttpBean -> toUri()
             is ShadowsocksBean -> toUri()
             is ShadowsocksRBean -> toUri()
-            is VMessBean -> toUriVMessVLESSTrojan(false)
+            is VMessBean -> toUriVMessVLESSTrojan(false, allowNekoEch)
             is TrojanBean -> toUriVMessVLESSTrojan(true)
             is TrojanGoBean -> toUri()
             is NaiveBean -> toUri()
@@ -415,10 +416,10 @@ data class ProxyEntity(
      * Encode a node share link. [privateDnsAnswer] must come from this node's configured group resolver,
      * not from display metadata. An absent or unsuitable answer leaves the original link unchanged.
      */
-    fun exportLink(universal: Boolean, privateDnsAnswer: String? = null): String {
+    fun exportLink(universal: Boolean, privateDnsAnswer: String? = null, allowNekoEch: Boolean = false): String {
         val original = GroupHostMapping.forPublicExport(requireBean())
         val bean = original.copyForEntryAddress(privateDnsAnswer) ?: original
-        return if (universal) bean.toUniversalLink() else standardLink(bean)
+        return if (universal) bean.toUniversalLink() else standardLink(bean, allowNekoEch)
     }
 
     /** Build the same configuration for a copied root profile when a group DNS answer exists. */

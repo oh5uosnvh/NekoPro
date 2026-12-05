@@ -10,6 +10,8 @@ import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.tuic.TuicBean
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import io.nekohasekai.sagernet.fmt.v2ray.isBase64EchConfigList
+import io.nekohasekai.sagernet.fmt.v2ray.usesVlessXhttpEch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -161,6 +163,15 @@ internal object GroupYamlExport {
         if (bean.enableMux == true) return false
         val tls = bean.security == "tls"
         if (!tls && !bean.security.isNullOrEmpty() && bean.security != "none") return false
+        if (bean.enableECH == true || !bean.echConfig.isNullOrBlank()) {
+            if (!tls || !bean.usesVlessXhttpEch() || !bean.realityPubKey.isNullOrBlank()) return false
+            val ech = linkedMapOf<String, Any>("enable" to (bean.enableECH == true))
+            bean.echConfig?.takeUnless { it.isBlank() }?.let {
+                if (!it.isBase64EchConfigList()) return false
+                ech["config"] = it
+            }
+            this["ech-opts"] = ech
+        }
         when (bean) {
             is HttpBean -> {
                 this["type"] = "http"
@@ -209,7 +220,7 @@ internal object GroupYamlExport {
 
         if (tls) {
             // Mihomo's `certificate` is for a client keypair, not a custom trust anchor.
-            if (!bean.certificates.isNullOrBlank() || bean.enableECH == true) return false
+            if (!bean.certificates.isNullOrBlank()) return false
             if (bean !is TrojanBean) this["tls"] = true
             val serverName = bean.sni?.takeIf { it.isNotBlank() } ?: bean.serverAddress
             text(if (bean is VMessBean) "servername" else "sni", serverName)

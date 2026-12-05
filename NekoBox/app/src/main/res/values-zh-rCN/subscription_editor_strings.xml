@@ -10,4 +10,7 @@
     <plurals name="subscription_config_convert_unsupported">
         <item quantity="other">有 %d 个节点无法无损转换为标准链接，草稿未更改。</item>
     </plurals>
+    <string name="subscription_config_convert_dynamic_ech">其中 %d 个 VLESS XHTTP 节点启用了自动 ECH，可转为 NekoPro 节点链接或保留 YAML。</string>
+    <string name="subscription_config_convert_neko_links">转为 NekoPro 节点链接</string>
+    <string name="subscription_config_neko_links_notice">这些链接的自动 ECH 需用 NekoPro 识别；如要在其他客户端完整保留配置，请使用 YAML。</string>
 </resources>

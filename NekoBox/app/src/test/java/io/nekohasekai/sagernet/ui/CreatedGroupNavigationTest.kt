@@ -49,6 +49,19 @@ class CreatedGroupNavigationTest {
         assertTrue(selection.complete(8L))
     }
 
+    @Test fun createdDestinationWaitsForPostResumeAndDoesNotDependOnAnimationCompletion() {
+        val main = File(ui, "MainActivity.kt").readText()
+        val resume = main.substringAfter("override fun onPostResume()").substringBefore("override fun onPause()")
+        assertTrue(resume.indexOf("super.onPostResume()") in 0 until resume.indexOf("pageNavigationResumed = true"))
+        assertTrue(resume.indexOf("pageNavigationResumed = true") in 0 until resume.indexOf("openPendingConfigurationGroup()"))
+        val pause = main.substringAfter("override fun onPause()").substringBefore("private fun isSubscriptionUri")
+        assertTrue(pause.indexOf("pageNavigationResumed = false") in 0 until pause.indexOf("super.onPause()"))
+        val navigate = main.substringAfter("private fun openPendingConfigurationGroup()").substringBefore("internal fun openGroupAt")
+        assertTrue(navigate.indexOf("!pageNavigationResumed") in 0 until navigate.indexOf("pendingConfigurationGroupId = 0L"))
+        assertTrue(navigate.indexOf("selectGroupWhenReady(groupId)") in 0 until navigate.indexOf("displayFragment(configuration)"))
+        assertFalse(navigate.contains("selectGroupAfterNavigation"))
+    }
+
     @Test fun bothNewGroupMenusReturnTheInsertedIdToTopLevelConfiguration() {
         fun source(name: String) = File(ui, "$name.kt").readText()
         val save = source("GroupSettingsActivity").substringAfter("suspend fun saveAndExit()")

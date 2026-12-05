@@ -86,6 +86,27 @@ class GroupYamlSidebandsTest {
         }
     }
 
+    @Test fun templateDnsStaysInYamlUntilExplicitlyClearedButIsNotAnImportedPolicy() = runBlocking {
+        val source = SubscriptionEditorFormat.open("socks5://entry.example:1080#Fixture\n")
+        val own = "dns: {nameserver-policy: {entry.example: https://private.example/dns-query}}\n"
+        val document = SubscriptionEditorFormat.convert(source) { own }.text
+        assertEquals(GroupHosts.loadDocument(own)["dns"], GroupHosts.loadDocument(document)["dns"])
+        assertNull(GroupYamlSidebands.read(document).dns)
+        assertNull(ClashDnsCandidates.parseOrScanInteractive(document, listOf("entry.example")).privateCandidates())
+        assertNotNull(GroupYamlSidebands.read(document.replace("private.example", "new.example")).dns)
+        val clear = GroupYamlDocument.overlaySidebands(document, mapOf("dns" to null))
+        assertFalse(GroupHosts.loadDocument(clear).containsKey("dns"))
+    }
+
+    @Test fun freshLegacyFragmentOverridesConflictingOlderHostsSidecar() {
+        val legacy = GroupYamlSidebands.fromLegacySnapshot(
+            "hosts: {entry.example: 192.0.2.53, other.example: 192.0.2.54}",
+            "dns: {nameserver: [https://example.test/dns-query]}\nhosts: {entry.example: 192.0.2.52}",
+            allowFragment = true,
+        )
+        assertEquals(listOf("192.0.2.52"), legacy.hostsProjection()["entry.example"])
+        assertEquals(listOf("192.0.2.54"), legacy.hostsProjection()["other.example"])
+    }
     @Test fun builtinPublicResolversNeverBecomePrivateEvenUnderAnExactSelector() {
         val publicOnly = """
             proxies: [{name: Fixture, type: socks5, server: entry.example, port: 1080}]

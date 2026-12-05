@@ -19,6 +19,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
 import io.nekohasekai.sagernet.fmt.v2ray.isTLS
 import io.nekohasekai.sagernet.fmt.v2ray.setTLS
+import io.nekohasekai.sagernet.fmt.v2ray.usesVlessXhttpEch
 import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.template.BuiltInTemplates
@@ -472,6 +473,7 @@ object RawUpdater : GroupUpdater() {
         var adoptedNodeDnsCandidate: List<String> = emptyList()
         var proxies: List<AbstractBean>
         var downloadedRawText: String? = null
+        var downloadedSidebands: GroupYamlSidebands? = null
         var winningUserAgent = ""
         var suggestedTitle: String? = null
 
@@ -519,7 +521,7 @@ object RawUpdater : GroupUpdater() {
                         )
                     }
                 },
-                parse = { parseSubscription(it).orEmpty() },
+                parse = ::parseRefreshResponse,
                 addresses = GroupHostMapping::entryAddresses,
                 onFailure = { stage ->
                     failedStages.add(stage)
@@ -535,6 +537,7 @@ object RawUpdater : GroupUpdater() {
             proxies = selected.nodes
             adoptedNodeDnsCandidate = selected.adoptedDns
             downloadedRawText = selected.response.body
+            downloadedSidebands = selected.sidebands
             winningUserAgent = selected.userAgent
             if (SubscriptionNames.needsTitle(proxyGroup.name)) {
                 suggestedTitle = SubscriptionNames.fromResponse(
@@ -554,6 +557,7 @@ object RawUpdater : GroupUpdater() {
             suggestedTitle = suggestedTitle ?: SubscriptionNames.fromUrl(link),
             rawSource = downloadedRawText?.let { it to winningUserAgent },
             restoreSubscriptionOrder = true,
+            downloadedSidebands = downloadedSidebands,
         )
     }
 
@@ -568,12 +572,13 @@ object RawUpdater : GroupUpdater() {
         rawSource: Pair<String, String>? = null,
         restoreSubscriptionOrder: Boolean = false,
         editorYaml: String? = null,
+        downloadedSidebands: GroupYamlSidebands? = null,
     ): Int {
         val updateContext = currentCoroutineContext()
         updateContext.ensureActive()
         val savedManualDns = proxyGroup.manualNodeDns()
         val previousSource = SubscriptionConfigStore.read(proxyGroup.id)
-        val parsedSidebands = GroupYamlSidebands.read(editorYaml ?: rawSource?.first)
+        val parsedSidebands = downloadedSidebands ?: GroupYamlSidebands.read(editorYaml ?: rawSource?.first)
         val sidebands = if (rawSource?.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
             parsedSidebands.withoutOverrides(proxyGroup.dohOverride ?: savedManualDns, proxyGroup.hostsOverride)
         else parsedSidebands
@@ -842,6 +847,13 @@ object RawUpdater : GroupUpdater() {
         }
     }
 
+    private suspend fun parseRefreshResponse(text: String): SubscriptionRefreshSelector.Parsed<AbstractBean> {
+        var root: Map<*, *>? = null
+        val nodes = parseRaw(text, "", forSubscription = true, onClashDocument = { root = it }).orEmpty()
+        currentCoroutineContext().ensureActive()
+        return SubscriptionRefreshSelector.Parsed(nodes, root)
+    }
+
     // Recognize YAML-looking declarations without treating URI substrings as malformed YAML.
     private val clashProxiesKey = Regex("""(?m)^[\t ]*(?:\{[\t ]*)?(?:proxies|"proxies"|'proxies')[\t ]*:""")
 
@@ -888,6 +900,7 @@ object RawUpdater : GroupUpdater() {
         forSubscription: Boolean,
         forConfigEditor: Boolean = false,
         preserveJsonGraph: Boolean = false,
+        onClashDocument: ((Map<*, *>) -> Unit)? = null,
     ): List<AbstractBean>? {
         val parseContext = currentCoroutineContext()
         val checkpoint = { parseContext.ensureActive() }
@@ -908,7 +921,8 @@ object RawUpdater : GroupUpdater() {
                     setAllowRecursiveKeys(false)
                     maxAliasesForCollections = MAX_YAML_ALIASES
                     nestingDepthLimit = MAX_YAML_NESTING_DEPTH
-                    isAllowDuplicateKeys = !forConfigEditor
+                    // Refresh exposes this root to DNS/Hosts, which have always required unique keys.
+                    isAllowDuplicateKeys = !forConfigEditor && onClashDocument == null
                 }
                 val yaml = try {
                     val dumper = org.yaml.snakeyaml.DumperOptions()
@@ -1186,6 +1200,10 @@ object RawUpdater : GroupUpdater() {
 
                                 if (proxy["ws-opts"] is Map<*, *>) {
                                     importClashWebSocketOptions(bean, proxy)
+                                }
+                                // Unlike regular sing-box TLS outbounds, this backend uses Mihomo's Base64 format.
+                                if (bean.usesVlessXhttpEch()) {
+                                    bean.echConfig = (proxy["ech-opts"] as? Map<*, *>)?.get("config")?.toString()
                                 }
 
                                 (proxy["h2-opts"] as? Map<*, *>)?.also { h2 ->
@@ -1608,6 +1626,7 @@ object RawUpdater : GroupUpdater() {
                         }
                     }
                 }
+                onClashDocument?.invoke(yaml)
                 return proxies
             } catch (e: YAMLException) {
                 checkpoint()

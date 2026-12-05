@@ -1,21 +1,26 @@
 package io.nekohasekai.sagernet.ui
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.InputType
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.doOnPreDraw
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.widget.useCardSurface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +32,25 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class EditorScrollThumbInstrumentedTest {
+    @Test fun conversionNoticeSurfaceUsesDayAndNightColors() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val base = instrumentation.targetContext
+            val fills = listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES).map { mode ->
+                val config = Configuration(base.resources.configuration)
+                config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                val context = ContextThemeWrapper(base.createConfigurationContext(config), R.style.Theme_SagerNet)
+                val parent = FrameLayout(context).apply { id = android.R.id.content }
+                val notice = Snackbar.make(parent, "Fixture", Snackbar.LENGTH_LONG).useCardSurface()
+                val text = notice.view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)
+                assertEquals(context.editorColor(R.color.vpn_bar_text), text.currentTextColor)
+                val fill = (notice.view.background as GradientDrawable).color!!.defaultColor
+                assertEquals(context.editorColor(R.color.vpn_bar_panel), fill)
+                fill
+            }
+            assertFalse(fills[0] == fills[1])
+        }
+    }
     @Test fun thumbOwnsOnlyItsDragAndReportsLogicalLinesWhileHeld() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {

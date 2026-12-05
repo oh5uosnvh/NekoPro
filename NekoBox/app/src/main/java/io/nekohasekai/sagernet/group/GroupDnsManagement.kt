@@ -31,8 +31,10 @@ object GroupDnsManagement {
     /** Backfill from older source/ZIP snapshots before an update can replace them. */
     private fun imported(group: ProxyGroup, stored: StoredSubscriptionConfig?): GroupYamlSidebands {
         val legacy = if (group.importedDnsYaml == null || group.importedHostsYaml == null) {
-            GroupYamlSidebands.read(SubscriptionConfigStore.readImportedHosts(group.id), allowFragment = true)
-                .merged(GroupYamlSidebands.read(stored?.configurationText, allowFragment = group.type == GroupType.SUBSCRIPTION))
+            GroupYamlSidebands.fromLegacySnapshot(
+                SubscriptionConfigStore.readImportedHosts(group.id), stored?.configurationText,
+                allowFragment = group.type == GroupType.SUBSCRIPTION,
+            )
         } else GroupYamlSidebands.Empty
         return GroupYamlSidebands.stored(group.importedDnsYaml, group.importedHostsYaml).withFallback(legacy)
     }

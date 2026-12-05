@@ -126,6 +126,11 @@ internal object ClashDnsCandidates {
         }
         val looksLikeProfile = profileKey.containsMatchIn(cleaned)
         if (!looksLikeProfile && !cleaned.trimStart().startsWith('{')) return absent
+        val root = loadProfile(cleaned) ?: return if (looksLikeProfile) malformed else absent
+        return parseProfile(cleaned, root, nodeAddresses, allowCachedFragment)
+    }
+
+    private fun loadProfile(cleaned: String): Map<*, *>? {
         val options = LoaderOptions().apply {
             codePointLimit = 8 * 1024 * 1024
             isAllowDuplicateKeys = false
@@ -133,15 +138,19 @@ internal object ClashDnsCandidates {
             maxAliasesForCollections = MAX_YAML_ALIASES
             nestingDepthLimit = MAX_YAML_NESTING_DEPTH
         }
-        val root = try {
+        return try {
             val dumper = DumperOptions()
             Yaml(SafeConstructor(options), Representer(dumper), dumper, options).load<Any?>(cleaned) as? Map<*, *>
         } catch (_: RuntimeException) {
             null
         } catch (_: StackOverflowError) {
             null
-        } ?: return if (looksLikeProfile) malformed else absent
+        }
+    }
 
+    private fun parseProfile(
+        cleaned: String, root: Map<*, *>, nodeAddresses: Collection<String>?, allowCachedFragment: Boolean = false,
+    ): Profile {
         val isClashProfile = root["proxies"] is List<*> || root["proxy-providers"] is Map<*, *>
         val isSingBoxProfile = root["outbounds"] is List<*> || root["endpoints"] is List<*>
         val isCachedFragment = allowCachedFragment && !nodeAddresses.isNullOrEmpty() &&
@@ -149,6 +158,10 @@ internal object ClashDnsCandidates {
         if (!isClashProfile && !isSingBoxProfile && !isCachedFragment) return absent
         if (!root.containsKey("dns")) return absent
         val dns = root["dns"] as? Map<*, *> ?: return malformed
+        // Acknowledge the section so interactive inspection does not rescan its template URLs.
+        if (isClashProfile && GroupYamlDocument.hasTemplateDns(cleaned, dns)) {
+            return Profile(emptyList(), emptyList(), hasDns = true, truncated = false)
+        }
 
         if (isSingBoxProfile && !isClashProfile && dns["servers"] is List<*>) {
             return parseSingBoxDns(dns)
@@ -183,16 +196,32 @@ internal object ClashDnsCandidates {
 
     /** Only the accepted nodes of this exact response decide whether it is preferable to
      * a nodes-only fallback. Never mix one UA's metadata with another UA's nodes. */
-    class SnapshotPolicy(val auto: List<String>, val preferred: Boolean, val hasSourceSidebands: Boolean)
+    class SnapshotPolicy(
+        val auto: List<String>, val scopedDns: Boolean, val nodeHosts: Boolean,
+        val suggestedDns: Boolean, val wholeClash: Boolean, val sidebands: GroupYamlSidebands,
+    ) {
+        val preferred: Boolean get() = scopedDns || nodeHosts || suggestedDns
+        val hasSourceSidebands: Boolean get() = sidebands.dns != null || sidebands.hosts != null
+    }
 
-    fun snapshotPolicy(text: String, addresses: Collection<String>): SnapshotPolicy {
-        val profile = parse(text, addresses)
-        val sidebands = GroupYamlSidebands.read(text)
-        return SnapshotPolicy(
-            profile.auto, profile.recommended.isNotEmpty() || profile.matchesPrivateNode ||
-                GroupHosts.fromImportedFile(text, addresses).isNotEmpty(),
-            sidebands.dns != null || sidebands.hosts != null,
-        )
+    fun snapshotPolicy(text: String, addresses: Collection<String>, clashRoot: Map<*, *>? = null): SnapshotPolicy {
+        val cleaned = text.removePrefix("\uFEFF")
+        // Non-Clash formats never produce automatic Clash DNS or imported Clash sidebands.
+        val root = clashRoot ?: if (profileKey.containsMatchIn(cleaned) || cleaned.trimStart().startsWith('{')) {
+            loadProfile(cleaned)
+        } else null
+        val isClash = root != null && (root["proxies"] is List<*> || root["proxy-providers"] is Map<*, *>)
+        val clash = root?.takeIf { isClash }
+        val profile = clash?.let { parseProfile(cleaned, it, addresses) } ?: absent
+        val sidebands = clash?.let { GroupYamlSidebands.fromDocument(cleaned, it) } ?: GroupYamlSidebands.Empty
+        val hosts = GroupHosts.nodeRelevantHosts(sidebands.hostsProjection(forRuntime = true), addresses).isNotEmpty()
+        // A nonempty routing graph distinguishes a full Clash configuration from a list
+        // that happens to be encoded as YAML. DNS/Hosts are not mandatory in a full config.
+        val wholeClash = clash?.get("proxies") is List<*> &&
+            (clash["proxy-groups"] as? List<*>).orEmpty().isNotEmpty() &&
+            (clash["rules"] as? List<*>).orEmpty().isNotEmpty()
+        return SnapshotPolicy(profile.auto, profile.matchesPrivateNode || profile.auto.isNotEmpty(), hosts,
+            profile.recommended.isNotEmpty(), wholeClash, sidebands)
     }
 
     /** Recompute relevance for the group's current nodes from persisted source YAML. */
