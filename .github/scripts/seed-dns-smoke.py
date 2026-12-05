@@ -30,13 +30,13 @@ owner = subprocess.check_output(adb + ["shell", "stat", "-c", "%u:%g", app], tex
 assert all(part.isdecimal() for part in owner.split(":")) and owner.count(":") == 1
 run("shell", "-T", f"umask 077; mkdir -p {directory} && cat > {fixture} && "
     f"chown {owner} {directory} {fixture} && chmod 700 {directory} && chmod 600 {fixture} && "
-    f"restorecon -RF {directory}", input=b"""proxies:
-  - {name: Smoke, type: socks5, server: fixture.example, port: 1080}
-dns:
+    f"restorecon -RF {directory}", input=b"""dns:
   enable: true
   nameserver: [https://dns.pub/dns-query]
   nameserver-policy:
     fixture.example: https://resolver.fixture.example/dns-query
 hosts:
   fixture.example: 192.0.2.53
+proxies:
+  - {name: Smoke, type: socks5, server: fixture.example, port: 1080}
 """)

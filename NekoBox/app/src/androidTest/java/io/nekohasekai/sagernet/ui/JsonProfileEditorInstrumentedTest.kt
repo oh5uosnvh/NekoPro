@@ -47,8 +47,9 @@ class JsonProfileEditorInstrumentedTest {
             .putExtra(ProfileSettingsActivity.EXTRA_PROFILE_ID, profileId)
         try {
             ActivityScenario.launch<ConfigSettingActivity>(intent).use { form ->
-                // Wait for the async profile load and preference binding before using the form.
-                await { formReady(form) }
+                // A bound preference/menu is not enough: ActivityScenario can return before
+                // the host receives window focus and its overflow anchor gets a real layout.
+                await("focused and laid-out profile form") { formReady(form) }
                 form.onActivity { host ->
                     val toolbar = host.findViewById<Toolbar>(R.id.toolbar)
                     assertTrue(toolbar.findViewById<View>(R.id.action_profile_overflow).performClick())
@@ -56,8 +57,8 @@ class JsonProfileEditorInstrumentedTest {
                     assertNull(host.window.decorView.getTag(R.id.dialog_backdrop))
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    await {
-                        onMain { findOverflowChoice()?.let { it.isShown && it.hasWindowFocus() } == true }
+                    await("visible, focused overflow choice") {
+                        onMain { findOverflowChoice()?.let { it.isShown && it.hasWindowFocus() && it.width > 0 && it.height > 0 } == true }
                     }
                 }
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -112,7 +113,10 @@ class JsonProfileEditorInstrumentedTest {
     private fun formReady(form: ActivityScenario<ConfigSettingActivity>): Boolean {
         var ready = false
         form.onActivity { host ->
-            ready = preference(host) != null && host.findViewById<View>(R.id.action_profile_overflow) != null
+            val anchor = host.findViewById<View>(R.id.action_profile_overflow)
+            ready = preference(host) != null && host.hasWindowFocus() &&
+                anchor != null && anchor.isAttachedToWindow && anchor.isShown && anchor.isEnabled &&
+                anchor.width > 0 && anchor.height > 0
         }
         return ready
     }
@@ -149,10 +153,10 @@ class JsonProfileEditorInstrumentedTest {
     private fun storedConfig(profileId: Long) =
         (SagerDatabase.proxyDao.getById(profileId)?.requireBean() as? ConfigBean)?.config
 
-    private fun await(ready: () -> Boolean) {
+    private fun await(name: String = "the profile or editor", ready: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (!ready()) {
-            assertTrue("Timed out waiting for the profile or editor", SystemClock.uptimeMillis() < deadline)
+            assertTrue("Timed out waiting for $name", SystemClock.uptimeMillis() < deadline)
             SystemClock.sleep(25)
         }
     }

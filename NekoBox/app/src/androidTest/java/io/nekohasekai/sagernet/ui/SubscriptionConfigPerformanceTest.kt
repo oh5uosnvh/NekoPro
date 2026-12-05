@@ -604,7 +604,12 @@ class SubscriptionConfigPerformanceTest {
                     activity.intent.getLongExtra(groupKey, 0L) != intent.getLongExtra(groupKey, 0L)) return
                 app.unregisterActivityLifecycleCallbacks(this)
                 val editor = activity.findViewById<CodeEditor>(R.id.editor)
-                opening.watch(activity.window.decorView) {
+                opening.watch(activity.window.decorView, diagnostics = {
+                    "shown=${editor.isShown}, enabled=${editor.isEnabled}, size=${editor.width}x${editor.height}, " +
+                        "windowFocus=${editor.hasWindowFocus()}, visibleLines=${editor.firstVisibleLine}..${editor.lastVisibleLine}, " +
+                        "length=${editor.text.length}/${fixture.length}, marker=${containsAt(editor.text, body, LONG_MARKER)}, " +
+                        "editable=${editor.isEditable}, rebuilding=${(editor as ConfigCodeEditor).isRebuildingLayout}"
+                }) {
                     val text = editor.text
                     editor.isShown && editor.isEnabled && editor.width > 0 &&
                         editor.hasWindowFocus() && 1 in editor.firstVisibleLine..editor.lastVisibleLine &&
@@ -742,7 +747,7 @@ class SubscriptionConfigPerformanceTest {
     ): Double {
         val frame = CommittedFrame()
         scenario.onActivity { activity ->
-            frame.watch(activity.window.decorView, ready)
+            frame.watch(activity.window.decorView, ready = ready)
             frame.start = System.nanoTime()
             action(activity)
         }
@@ -753,21 +758,39 @@ class SubscriptionConfigPerformanceTest {
         var start = 0L
         private var end = 0L
         private val committed = CountDownLatch(1)
+        @Volatile private var expired = false
+        @Volatile private var lastState = "no pre-draw"
 
-        fun watch(decor: View, ready: () -> Boolean) {
+        fun watch(decor: View, diagnostics: (() -> String)? = null, ready: () -> Boolean) {
+            val commit = Runnable {
+                if (committed.count != 0L) {
+                    end = System.nanoTime()
+                    committed.countDown()
+                }
+            }
             decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
+                    val observer = decor.viewTreeObserver
+                    if (expired || committed.count == 0L || System.nanoTime() - start >= TIMEOUT_NANOS) {
+                        observer.removeOnPreDrawListener(this)
+                        observer.unregisterFrameCommitCallback(commit)
+                        return true
+                    }
                     if (ready()) {
                         check(decor.isHardwareAccelerated) { "Frame timing requires a hardware-rendered window" }
-                        decor.viewTreeObserver.removeOnPreDrawListener(this)
-                        decor.viewTreeObserver.registerFrameCommitCallback {
-                            end = System.nanoTime()
-                            committed.countDown()
-                        }
-                        // Force a render transaction even if a scroll step was consumed by touch slop.
-                        decor.invalidate()
+                        lastState = "ready, awaiting hardware frame commit"
+                        // The callback may be captured by a traversal that never submits a buffer.
+                        // Re-arm it on the next eligible draw until we receive a real commit.
+                        observer.unregisterFrameCommitCallback(commit)
+                        observer.registerFrameCommitCallback(commit)
                     } else {
-                        decor.postInvalidateOnAnimation()
+                        observer.unregisterFrameCommitCallback(commit)
+                        lastState = diagnostics?.invoke() ?: "readiness predicate not satisfied"
+                    }
+                    // Invalidation inside onPreDraw can be consumed by this traversal. Schedule
+                    // the next vsync while pending, including when the cursor does not blink.
+                    decor.postOnAnimation {
+                        if (!expired && committed.count != 0L) decor.invalidate()
                     }
                     return true
                 }
@@ -776,8 +799,15 @@ class SubscriptionConfigPerformanceTest {
         }
 
         fun await(name: String): Double {
-            assertTrue("Timed out waiting for $name", committed.await(8, TimeUnit.SECONDS))
+            val remaining = (TIMEOUT_NANOS - (System.nanoTime() - start)).coerceAtLeast(0L)
+            val received = committed.await(remaining, TimeUnit.NANOSECONDS) && end - start <= TIMEOUT_NANOS
+            expired = !received
+            assertTrue("Timed out waiting for $name ($lastState)", received)
             return (end - start) / 1_000_000.0
+        }
+
+        companion object {
+            private val TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(8)
         }
     }
     private fun CodeEditor.selection(): Pair<Int, Int> = cursor.left to cursor.right

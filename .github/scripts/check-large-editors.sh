@@ -29,6 +29,7 @@ tap_view content-desc 'Close editor'
 open_overflow
 tap_view text 'DoH and Hosts'
 tap_view text 'Hosts'
+wait_for_view content-desc 'Detect' enabled >/dev/null
 assert_editor_draft '192.0.2.53' present
 
 tap_view content-desc 'Subscription Config File'

@@ -278,12 +278,12 @@ assert lines == ["nameserver-policy:", "fixture.example:", "- https://resolver.f
 position=$(wait_for_view text 'Hosts')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
+position=$(wait_for_view content-desc 'Detect' enabled)
 ui_dump | python3 -c '
 import sys, xml.etree.ElementTree as ET
 assert any(n.get("class") == "android.widget.EditText" and "192.0.2.53" in n.get("text", "")
            for n in ET.parse(sys.stdin).iter("node")), "Hosts should already be filled before Detect"
 '
-position=$(wait_for_view content-desc 'Detect')
 read -r x y <<< "$position"
 "${adb_cmd[@]}" shell input tap "$x" "$y"
 wait_for_view text 'Hosts candidates' >/dev/null
