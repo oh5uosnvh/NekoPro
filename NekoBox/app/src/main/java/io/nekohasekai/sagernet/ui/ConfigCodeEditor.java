@@ -10,6 +10,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 
 import io.github.rosemoe.sora.graphics.RectUtils;
+import io.github.rosemoe.sora.text.Cursor;
 import io.github.rosemoe.sora.util.LongArrayList;
 import io.github.rosemoe.sora.widget.CodeEditor;
 import io.github.rosemoe.sora.widget.component.Magnifier;
@@ -65,8 +66,8 @@ public final class ConfigCodeEditor extends CodeEditor {
         adjusted.offsetLocation(handleOffsetX, handleOffsetY);
         float earliestEndpoint = adjusted.getY();
         if (getCursor().isSelected()) {
-            var left = getLeftHandleDescriptor().position;
-            var right = getRightHandleDescriptor().position;
+            RectF left = getLeftHandleDescriptor().position;
+            RectF right = getRightHandleDescriptor().position;
             if (!left.isEmpty()) earliestEndpoint = Math.min(earliestEndpoint, left.top);
             if (!right.isEmpty()) earliestEndpoint = Math.min(earliestEndpoint, right.top);
         }
@@ -121,7 +122,7 @@ public final class ConfigCodeEditor extends CodeEditor {
                 handleDownY = y;
                 // Sora flips the visual handle type for RTL; the descriptor identity
                 // still denotes the logical start or end.
-                var cursor = getCursor();
+                Cursor cursor = getCursor();
                 boolean rtl = target != insert && (target == left
                         ? getText().isRtlAt(cursor.getLeftLine(), cursor.getLeftColumn())
                         : getText().isRtlAt(cursor.getRightLine(), cursor.getRightColumn()));
