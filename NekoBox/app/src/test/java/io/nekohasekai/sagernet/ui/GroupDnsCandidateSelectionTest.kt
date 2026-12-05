@@ -49,6 +49,21 @@ class GroupDnsCandidateSelectionTest {
         assertEquals("", detectedDohDraft(Profile(listOf(scanned), emptyList(), true, false, malformed = true)))
     }
 
+    @Test fun localResolversRemainVisibleButCannotBeSelectedFromNameserverPolicy() {
+        val endpoint = "https://private.example/dns-query"
+        val source = LocalDnsHeader.inspect("""
+            dns:
+              nameserver-policy:
+                entry.example: [system, dhcp://auto, udp://127.0.0.1:53, $endpoint]
+            proxies: []
+        """.trimIndent())
+        val profile = requireNotNull(source.localDnsCandidates())
+        assertEquals(listOf(ClashDnsCandidates.Status.LOCAL, ClashDnsCandidates.Status.LOCAL,
+            ClashDnsCandidates.Status.LOCAL, ClashDnsCandidates.Status.SELECTABLE), profile.rows.map { it.status })
+        assertEquals(listOf(endpoint), profile.rows.mapNotNull { it.selectable })
+        assertEquals(listOf(endpoint), GroupDnsCandidateSelection(profile, "", suggestDefaults = true).chosen.toList())
+    }
+
     @Test fun localPolicyPrefillsAndChecksTheSameRulesAndSavesTheirScope() {
         val source = LocalDnsHeader.inspect("""
             dns:

@@ -177,12 +177,12 @@ class GroupDnsManagerSheetInstrumentedTest {
                 proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}, {server: unmatched.example}]
                 dns:
                   enable: true
-                  nameserver: [system]
-                  nameserver-policy: {entry.example: '$endpoint'}
+                  proxy-server-nameserver: [local]
+                  nameserver-policy: {entry.example: '$endpoint', local.example: system}
             """.trimIndent())
             assertTrue("Fixture must parse as a DNS profile", profile.hasDns)
             assertEquals(
-                listOf(ClashDnsCandidates.Status.SELECTABLE),
+                listOf(ClashDnsCandidates.Status.SELECTABLE, ClashDnsCandidates.Status.LOCAL),
                 profile.rows.map { it.status },
             )
             assertEquals(listOf(endpoint), profile.rows.mapNotNull { it.selectable })

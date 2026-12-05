@@ -18,11 +18,14 @@ import org.yaml.snakeyaml.representer.Representer
 internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
     if (rules.isEmpty()) return null
     val rows = rules.flatMap { (pattern, chain) ->
-        chain.map { ClashDnsCandidates.Row(ClashDnsCandidates.Category.POLICY, pattern, it,
-            ClashDnsCandidates.Status.SELECTABLE) }
+        chain.map { endpoint -> ClashDnsCandidates.Row(ClashDnsCandidates.Category.POLICY, pattern, endpoint,
+            ClashDnsCandidates.status(endpoint)) }
     }
+    val selectableRules = rules.mapValues { (_, chain) -> chain.filter {
+        ClashDnsCandidates.status(it) == ClashDnsCandidates.Status.SELECTABLE
+    } }.filterValues { it.isNotEmpty() }
     return ClashDnsCandidates.Profile(rows, emptyList(), hasDns = true, truncated = false,
-        smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = GroupDnsPolicy(rules = rules))
+        smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = GroupDnsPolicy(rules = selectableRules))
 }
 
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */

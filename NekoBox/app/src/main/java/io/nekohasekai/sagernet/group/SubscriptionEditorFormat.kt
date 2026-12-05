@@ -133,12 +133,13 @@ internal object SubscriptionEditorFormat {
         bounded(text)
         val first = significant(text).firstOrNull() ?: return Draft(text, Format.LINKS, yamlContext)
         if (startsWithLink(first, 0, first.length)) return Draft(text, Format.LINKS, yamlContext)
+        // A mapping key contains a colon outside the Base64 alphabet. Avoid allocating a
+        // Base64 decode buffer proportional to the document before recognizing clear YAML.
+        if (!first.startsWith('{') && lineFormat(first) == Format.YAML) return Draft(text, Format.YAML)
         unwrap(text)?.let { return Draft(it, Format.LINKS, yamlContext) }
         // Preserve original YAML, including flow mappings, directives, and leading comments.
         // JSON outbounds and former Basic raw-config imports instead migrate to node links.
-        if ((!first.startsWith('{') && lineFormat(first) == Format.YAML) ||
-            hasFlowProxies(text.removePrefix("\uFEFF"))
-        ) return Draft(text, Format.YAML)
+        if (hasFlowProxies(text.removePrefix("\uFEFF"))) return Draft(text, Format.YAML)
         val nodes = RawUpdater.validateEditableConfig(text, preserveJsonGraph = preserveJsonGraph)
         // Loading an old raw import is not a request for pure links. Preserve its local
         // editor envelope if the native graph or connection options have no standard URI.
@@ -342,6 +343,7 @@ internal object SubscriptionEditorFormat {
 internal object SubscriptionEditorDns {
     fun text(draft: SubscriptionEditorFormat.Draft): String =
         (if (draft.format == SubscriptionEditorFormat.Format.YAML) draft.text else draft.yamlContext)
+            ?.takeIf { "dns" in it }
             ?.let { LocalDnsHeader.inspect(it).toEditorText() }.orEmpty()
 
     fun change(initial: String, draft: SubscriptionEditorFormat.Draft): String? = text(draft).takeIf { it != initial }

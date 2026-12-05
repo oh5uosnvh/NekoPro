@@ -143,6 +143,7 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private var firstRowInset: Int? = null
     private var clipTop = 0
     internal val initialCardTop: Int get() = clipTop
+    internal var isGridCardDragActive = false
     internal var isReleasingCardDrag = false
         private set
 
@@ -195,6 +196,18 @@ class ConfigurationNodeList @JvmOverloads constructor(
         canvas.clipRect(0, clipTop, width, height)
         super.dispatchDraw(canvas)
         canvas.restoreToCount(save)
+    }
+}
+
+/** Keep the lifted holder attached between an edge scroll and the next grid layout. */
+internal class NodeCardGridLayoutManager(private val list: ConfigurationNodeList) :
+    GridLayoutManager(list.context, 2) {
+    override fun calculateExtraLayoutSpace(state: RecyclerView.State, extraLayoutSpace: IntArray) {
+        super.calculateExtraLayoutSpace(state, extraLayoutSpace)
+        if (!list.isGridCardDragActive) return
+        val viewport = (height - paddingTop - paddingBottom).coerceAtLeast(0)
+        extraLayoutSpace[0] = maxOf(extraLayoutSpace[0], viewport)
+        extraLayoutSpace[1] = maxOf(extraLayoutSpace[1], viewport)
     }
 }
 
@@ -294,14 +307,21 @@ internal class NodeCardDragCallback(
 
     override fun isItemViewSwipeEnabled() = false
 
+    // Grid target selection already has a midpoint test. A second half-card threshold
+    // can stop the lifted slot following the finger when resetting X on a column change.
+    override fun getMoveThreshold(viewHolder: RecyclerView.ViewHolder): Float =
+        if (list.isGridCardDragActive) 0f else super.getMoveThreshold(viewHolder)
+
     override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
         if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
             selected = viewHolder
+            list.isGridCardDragActive = list.layoutManager is GridLayoutManager
             animator.takeForDrag(viewHolder)
             cancelled = false
             start()
         } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE && selected != null) {
             selected = null
+            list.isGridCardDragActive = false
             // clearView can belong to a prior recovery and can run after another drag starts.
             val rollback = cancelled || !list.isReleasingCardDrag
             // A detach callback can happen inside layout, where notifyItemMoved is illegal.
@@ -319,9 +339,8 @@ internal class NodeCardDragCallback(
         target: RecyclerView.ViewHolder, toPos: Int, x: Int, y: Int) {
         val layout = recyclerView.layoutManager as? LinearLayoutManager ?: return
         if (layout is GridLayoutManager) {
-            if (fromPos / layout.spanCount == toPos / layout.spanCount) return
-            // A cross-row move updates the adapter positions before the grid lays out.
-            // Keep the destination row at its current pixel position on that next layout.
+            // Both same-row and cross-row moves can change which holder anchors span zero.
+            // Keep the destination row at its current pixel position on the next layout.
             val rowStart = toPos - toPos % layout.spanCount
             layout.getDecoratedBoundsWithMargins(target.itemView, dropBounds)
             layout.scrollToPositionWithOffset(rowStart, dropBounds.top - recyclerView.paddingTop)

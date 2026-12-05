@@ -565,6 +565,9 @@ internal object ClashDnsCandidates {
         return "$finalScheme://$rest"
     }
 
+    /** Classify a resolver from the local policy projection without making it selectable. */
+    internal fun status(raw: String): Status = inspect(raw, listener = null, preferH3 = false).status
+
     private fun inspect(raw: Any?, listener: String?, preferH3: Boolean = false): Endpoint {
         val input = (raw as? String)?.takeIf(::safeText)?.trim()?.takeIf { it.isNotEmpty() }
             ?: return Endpoint(Status.INVALID)

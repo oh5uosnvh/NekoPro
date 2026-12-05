@@ -51,6 +51,7 @@ import io.nekohasekai.sagernet.widget.NodeAddressMotion
 import io.nekohasekai.sagernet.widget.NodeCardAnimator
 import io.nekohasekai.sagernet.widget.canAnimateContent
 import io.nekohasekai.sagernet.widget.NodeCardDragCallback
+import io.nekohasekai.sagernet.widget.NodeCardGridLayoutManager
 import io.nekohasekai.sagernet.widget.GroupPillMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
@@ -2122,7 +2123,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                 } ?: 0
                 list.itemAnimator?.endAnimations()
-                layoutManager = if (dual) GridLayoutManager(context, 2) else FixedLinearLayoutManager(list)
+                layoutManager = if (dual) NodeCardGridLayoutManager(list) else FixedLinearLayoutManager(list)
                 list.layoutManager = layoutManager
                 if (anchor != RecyclerView.NO_POSITION) layoutManager.scrollToPositionWithOffset(anchor, offset)
                 adapter?.notifyDataSetChanged()

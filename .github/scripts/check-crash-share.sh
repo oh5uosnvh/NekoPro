@@ -37,7 +37,8 @@ main_foreground() {
 sharesheet_foreground() {
     local resumed
     resumed=$(foreground) || return
-    grep -Eq ' u0 (android|com\.android\.intentresolver|com\.google\.android\.intentresolver)/[^ }]*(ChooserActivity|ResolverActivity)([ }]|$)' <<< "$resumed"
+    # The API 35 Google APIs image resumes the system ChooserActivityLauncher alias.
+    grep -Eq ' u0 (android|com\.android\.intentresolver|com\.google\.android\.intentresolver)/([[:alnum:]_]+\.)*\.?(ChooserActivity(Launcher)?|ResolverActivity)([ }]|$)' <<< "$resumed"
 }
 
 # Never clear/replace existing app data. Refuse an initialized target (reinstall on a fresh AVD).
