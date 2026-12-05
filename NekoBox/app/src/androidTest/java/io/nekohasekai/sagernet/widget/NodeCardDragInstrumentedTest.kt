@@ -360,55 +360,68 @@ class NodeCardDragInstrumentedTest {
             assertTrue("card did not lift", lifted.await(ViewConfiguration.getLongPressTimeout() + 3_000L,
                 TimeUnit.MILLISECONDS))
 
-            fun advance(stage: String, point: PointF, reached: () -> Boolean) {
-                val drawn = CountDownLatch(1)
-                scenario.onActivity {
-                    assertTrue(send(list, down, MotionEvent.ACTION_MOVE, point))
-                    list.postOnAnimation(object : Runnable {
-                        override fun run() {
-                            if (finishes.isNotEmpty() || reached()) drawn.countDown()
-                            else if (drawn.count > 0) list.postOnAnimation(this)
+            val finished = CountDownLatch(1)
+            val running = java.util.concurrent.atomic.AtomicBoolean(true)
+            var result: Result<Unit>? = null
+            var stage = "right edge"
+            scenario.onActivity {
+                send(list, down, MotionEvent.ACTION_MOVE, from)
+                assertTrue(send(list, down, MotionEvent.ACTION_MOVE, edge))
+                var rightPosition = RecyclerView.NO_POSITION
+                var scrollAtCrossing = 0
+                var positionAtCrossing = RecyclerView.NO_POSITION
+                var deadline = SystemClock.uptimeMillis() + 5_000L
+                // Keep every transition in the same UI frame loop. ActivityScenario's idle
+                // synchronization between stages lets a held edge scroll all the way to row 0.
+                list.postOnAnimation(object : Runnable {
+                    override fun run() {
+                        if (!running.get()) return
+                        val frame = runCatching {
+                            val position = cards.ids.indexOf(sourceId)
+                            val first = layout.findFirstVisibleItemPosition()
+                            val state = "$stage: scrollY=$scrollY first=$first position=$position"
+                            assertTrue("$state: drag ended before ACTION_UP", finishes.isEmpty() && saved.isEmpty())
+                            assertTrue("$state: no progress before timeout", SystemClock.uptimeMillis() < deadline)
+                            if (list.hasPendingAdapterUpdates()) return@runCatching false
+                            assertEquals("$state: original holder stayed attached", holder,
+                                list.findViewHolderForAdapterPosition(position))
+                            when (stage) {
+                                "right edge" -> if (first <= firstVisible - 2 && scrollY < 0) {
+                                    rightPosition = position
+                                    stage = "cross into left column"
+                                    deadline = SystemClock.uptimeMillis() + 5_000L
+                                    assertTrue(send(list, down, MotionEvent.ACTION_MOVE, left))
+                                }
+                                "cross into left column" -> if (position < rightPosition && position % 2 == 0) {
+                                    scrollAtCrossing = scrollY
+                                    positionAtCrossing = position
+                                    stage = "held on left"
+                                    deadline = SystemClock.uptimeMillis() + 5_000L
+                                }
+                                "held on left" -> if (scrollY < scrollAtCrossing && position < positionAtCrossing) {
+                                    // No new MOVE after crossing: the helper must keep scrolling on its own.
+                                    assertTrue(send(list, down, MotionEvent.ACTION_UP, left))
+                                    assertEquals(listOf(false), finishes)
+                                    assertEquals(listOf(before.toMutableList().apply { add(position, removeAt(source)) }), saved)
+                                    return@runCatching true
+                                }
+                            }
+                            false
                         }
-                    })
-                }
-                val advanced = drawn.await(5, TimeUnit.SECONDS)
-                scenario.onActivity {
-                    drawn.countDown()
-                    val state = "$stage: scrollY=$scrollY first=${layout.findFirstVisibleItemPosition()} " +
-                        "position=${cards.ids.indexOf(sourceId)} point=$point"
-                    assertTrue("$state: drag ended before ACTION_UP", finishes.isEmpty() && saved.isEmpty())
-                    assertTrue("$state: grid did not continuously scroll and reorder", advanced)
-                    assertEquals(holder, list.findViewHolderForAdapterPosition(cards.ids.indexOf(sourceId)))
-                }
+                        if (frame.getOrNull() == false) {
+                            list.postOnAnimation(this)
+                        } else {
+                            if (frame.isFailure && finishes.isEmpty()) send(list, down, MotionEvent.ACTION_CANCEL, left)
+                            result = frame.map { Unit }
+                            finished.countDown()
+                        }
+                    }
+                })
             }
-            scenario.onActivity { send(list, down, MotionEvent.ACTION_MOVE, from) }
-            advance("right edge", edge) {
-                layout.findFirstVisibleItemPosition() <= firstVisible - 2 && !list.hasPendingAdapterUpdates()
-            }
-            var rightColumnPosition = 0
-            scenario.onActivity { rightColumnPosition = cards.ids.indexOf(sourceId) }
-            advance("cross into left column", left) {
-                val position = cards.ids.indexOf(sourceId)
-                position < rightColumnPosition && position % 2 == 0 && !list.hasPendingAdapterUpdates()
-            }
-            var scrollAtCrossing = 0
-            var positionAtCrossing = 0
-            scenario.onActivity {
-                scrollAtCrossing = scrollY
-                positionAtCrossing = cards.ids.indexOf(sourceId)
-            }
-            // Keep the finger still after crossing: the automatic scroll loop must keep
-            // advancing both the viewport and the same holder before we send ACTION_UP.
-            advance("held on left", left) {
-                scrollY < scrollAtCrossing && cards.ids.indexOf(sourceId) < positionAtCrossing &&
-                    !list.hasPendingAdapterUpdates()
-            }
-            scenario.onActivity {
-                val destination = cards.ids.indexOf(sourceId)
-                assertTrue(send(list, down, MotionEvent.ACTION_UP, left))
-                assertEquals(listOf(false), finishes)
-                assertEquals(listOf(before.toMutableList().apply { add(destination, removeAt(source)) }), saved)
-            }
+            val completed = finished.await(16, TimeUnit.SECONDS)
+            running.set(false)
+            assertTrue("UI frame loop failed to finish the drag", completed)
+            checkNotNull(result).getOrThrow()
         }
     }
 
