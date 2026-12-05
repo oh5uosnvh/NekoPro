@@ -265,7 +265,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         when (item.itemId) {
             R.id.action_search_groups -> expandSearch()
 
-            R.id.action_new_group -> activity.launchNewGroup()
+            // Saving here refreshes this list; only the Configuration entry needs a result.
+            R.id.action_new_group -> startActivity(Intent(requireContext(), GroupSettingsActivity::class.java))
 
             R.id.action_update_all -> {
                 MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
@@ -576,7 +577,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
     private val exportProfiles =
-        registerForActivityResult(ActivityResultContracts.CreateDocument()) { data ->
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { data ->
             val groupId = pendingExportGroupId
             pendingExportGroupId = null
             if (data == null || groupId == null) return@registerForActivityResult
@@ -976,7 +977,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
                 R.id.action_export_file -> {
                     pendingExportGroupId = menuGroup.id
-                    startFilesForResult(exportProfiles, "profiles_${menuGroup.displayName()}.txt")
+                    startFilesForResult(exportProfiles, groupExportFileName(menuGroup.displayName(), "TXT"))
                 }
 
                 R.id.action_clear -> {

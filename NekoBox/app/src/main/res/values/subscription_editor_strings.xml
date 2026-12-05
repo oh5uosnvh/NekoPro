@@ -10,10 +10,8 @@
         <item quantity="other">Could not recover %d profiles</item>
     </plurals>
     <plurals name="subscription_config_convert_unsupported">
-        <item quantity="one">%d node cannot be converted to a standard link without losing settings. The draft was not changed.</item>
-        <item quantity="other">%d nodes cannot be converted to standard links without losing settings. The draft was not changed.</item>
+        <item quantity="one">%d node cannot be converted to a node link without losing settings. The draft was not changed.</item>
+        <item quantity="other">%d nodes cannot be converted to node links without losing settings. The draft was not changed.</item>
     </plurals>
-    <string name="subscription_config_convert_dynamic_ech">Automatic ECH on %d VLESS XHTTP nodes requires NekoPro links or YAML.</string>
-    <string name="subscription_config_convert_neko_links">Convert to NekoPro node links</string>
-    <string name="subscription_config_neko_links_notice">Automatic ECH in these links requires NekoPro. Use YAML to share the full settings with other clients.</string>
+    <string name="subscription_config_neko_links_notice">These links use a NekoPro extension for automatic ECH. Use YAML to preserve the settings when sharing with other clients.</string>
 </resources>

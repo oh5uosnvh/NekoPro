@@ -15,6 +15,7 @@ extra+=,io.nekohasekai.sagernet.widget.NodeFeedbackMotionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.database.DeleteUndoInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupJumpNavigationInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.CreatedGroupNavigationInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.UrlTestScrollInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupSearchInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.profile.ChainSettingsInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.ConfigEditorHandleInstrumentedTest

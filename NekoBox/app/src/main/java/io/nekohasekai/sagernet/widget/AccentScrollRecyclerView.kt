@@ -76,9 +76,11 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private val thumbFade = ScrollThumbFade(this)
     private val thumbGesture = ScrollThumbGesture(this, ::grabThumb,
         move = { top -> drag?.let { moveThumb(it, top) } },
-        onGrab = { stopScroll(); showThumb() },
+        onGrab = { stopScroll(); showThumb(); onScrollThumbHeldChanged() },
         onRelease = ::releasePointer,
     )
+    protected val isScrollThumbHeld get() = drag != null
+    protected open fun onScrollThumbHeldChanged() = Unit
     private val viewport get() = height - paddingTop - paddingBottom
 
     private fun showThumb() {
@@ -301,6 +303,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         drag = null
         drawnThumb = null
         showThumb()
+        onScrollThumbHeldChanged()
     }
 
     override fun onDetachedFromWindow() {

@@ -6,6 +6,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CardLatencyRenderQueueTest {
+    @Test fun scrollingCancelsPostedFramesAndResumesOnlyLatestAttachedCards() {
+        val frames = ArrayDeque<Runnable>()
+        val rendered = mutableListOf<Pair<Int, Boolean>>()
+        val queue = CardLatencyRenderQueue<Int>(frames::addLast, frames::remove) { holder, animate ->
+            rendered += holder to animate
+        }
+        queue.enqueue(1, animate = true)
+        queue.setPaused(true)
+        assertTrue(frames.isEmpty())
+        (1..225).forEach { id ->
+            queue.remove(id - 5)
+            queue.enqueue(id, animate = true)
+            queue.enqueue(id, animate = false)
+        }
+        assertTrue(frames.isEmpty())
+        assertTrue(rendered.isEmpty())
+        queue.setPaused(false)
+        frames.removeFirst().run()
+        assertEquals(listOf(221 to false, 222 to false, 223 to false), rendered)
+        frames.removeFirst().run()
+        assertEquals((221..225).map { it to false }, rendered)
+        assertFalse(queue.hasPending)
+    }
+
     @Test fun timeoutWavesKeepCountersCurrentWhileCardWorkSpansFrames() {
         val publishes = ArrayDeque<Runnable>()
         val frames = ArrayDeque<Runnable>()

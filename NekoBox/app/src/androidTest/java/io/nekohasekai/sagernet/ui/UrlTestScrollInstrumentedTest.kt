@@ -1,0 +1,298 @@
+package io.nekohasekai.sagernet.ui
+
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewTreeObserver
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.nekohasekai.sagernet.GroupOrder
+import io.nekohasekai.sagernet.Key
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.ktx.applyDefaultValues
+import io.nekohasekai.sagernet.widget.ConfigurationNodeList
+import io.nekohasekai.sagernet.widget.LatencyTestStrip
+import moe.matsuri.nb4a.proxy.config.ConfigBean
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+@RunWith(AndroidJUnit4::class)
+class UrlTestScrollInstrumentedTest {
+    @Test fun startUrlTestAndImmediatelyDragToBottomWithoutReplayingCardMotion() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
+        }
+        assertFalse("A previous latency run still owns the test token", DataStore.runningTest)
+        LoopbackProbe().use { probe ->
+            val store = DataStore.configurationStore
+            val oldGroup = store.getLong(Key.PROFILE_GROUP)
+            val oldTimeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
+            val oldConcurrency = store.getInt("connectionTestConcurrent")
+            val oldHidden = store.getBoolean("hideFailedNodeCards")
+            val oldFilter = store.getBoolean("customNodeFilterEnabled")
+            val db = SagerDatabase.instance
+            val dao = SagerDatabase.proxyDao
+            val groups = SagerDatabase.groupDao
+            val group = groups.createGroup(ProxyGroup(name = "URL test scroll fixture", order = GroupOrder.ORIGIN,
+                userOrder = groups.nextOrder() ?: 1L, connectionTestOverride = probe.url))
+            try {
+                val ids = dao.insertAndGetIds((1..COUNT).map { index ->
+                    ProxyEntity(groupId = group, userOrder = index.toLong(), status = 1, ping = OLD_PING).apply {
+                        putBean(ConfigBean().applyDefaultValues().apply {
+                            name = "URL test fixture $index"
+                            config = """{"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"proxy"}]}"""
+                        })
+                    }
+                })
+                DataStore.selectedGroup = group
+                DataStore.connectionTestTimeoutMs = 25_000
+                DataStore.connectionTestConcurrent = 8
+                DataStore.hideFailedNodeCards = false
+                DataStore.customNodeFilterEnabled = false
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    lateinit var config: ConfigurationFragment
+                    lateinit var list: ConfigurationNodeList
+                    await(scenario, "fixture cards at the top") { host ->
+                        val page = host.supportFragmentManager.fragments.filterIsInstance<ConfigurationFragment>()
+                            .singleOrNull { it.view != null && !it.isHidden } ?: return@await false
+                        if (page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id != group) return@await false
+                        val cards = page.getCurrentGroupFragment()?.view
+                            ?.findViewById<ConfigurationNodeList>(R.id.configuration_list) ?: return@await false
+                        if (!cards.isShown || cards.adapter?.itemCount != COUNT || cards.hasPendingAdapterUpdates() ||
+                            cards.canScrollVertically(-1) || !cards.canScrollVertically(1) ||
+                            cards.findViewHolderForItemId(ids.first())?.itemView?.visibility != View.VISIBLE
+                        ) return@await false
+                        config = page
+                        list = cards
+                        true
+                    }
+                    val lastId = ids.last()
+                    val stored = instrumentation.targetContext.getString(R.string.available, OLD_PING)
+                    lateinit var thumb: BottomDrag
+                    var motionStart = 0L
+                    val visibleCards = LinkedHashMap<Long, TextView>()
+                    var firstBind: String? = null
+                    var released = false
+                    var frameFailure: String? = null
+                    var maxChangedPerFrame = 0
+                    val changed = mutableSetOf<Long>()
+                    val sample = ViewTreeObserver.OnPreDrawListener {
+                        list.findViewHolderForItemId(lastId)?.itemView?.let { row ->
+                            if (row.visibility == View.VISIBLE && firstBind == null) {
+                                val label = row.findViewById<TextView>(R.id.profile_status)
+                                firstBind = if (isSettled(label)) label.text.toString() else "pending or animated"
+                            }
+                        }
+                        var changedThisFrame = 0
+                        visibleCards.forEach { (id, label) ->
+                            val attached = list.findViewHolderForItemId(id)?.itemView
+                                ?.findViewById<TextView>(R.id.profile_status)
+                            when {
+                                attached !== label -> frameFailure = "Bottom card $id was replaced"
+                                !isSettled(label) -> frameFailure = "Bottom card $id showed/replayed pending or result motion"
+                                label.text.toString() != stored -> {
+                                    if (!released) frameFailure = "Bottom card $id rendered during the drag"
+                                    if (changed.add(id)) changedThisFrame++
+                                }
+                                id in changed -> frameFailure = "Bottom card $id reverted to its old result"
+                            }
+                        }
+                        maxChangedPerFrame = maxOf(maxChangedPerFrame, changedThisFrame)
+                        true
+                    }
+                    scenario.onActivity {
+                        list.viewTreeObserver.addOnPreDrawListener(sample)
+                        // Wake the accent thumb without leaving the top. Start through the real menu
+                        // branch, then send DOWN/MOVE in the same UI turn, before probe fan-out.
+                        list.scrollBy(0, 1)
+                        list.scrollBy(0, -1)
+                        val item = checkNotNull(config.toolbar.menu.findItem(R.id.action_url_test_all))
+                        assertTrue(config.onMenuItemClick(item))
+                        assertTrue("URL Test did not reserve its token", DataStore.runningTest)
+                        motionStart = SystemClock.uptimeMillis()
+                        thumb = BottomDrag(list)
+                        thumb.start()
+                    }
+                    try {
+                        await(scenario, "running URL Test with a newly bound bottom card") { host ->
+                            val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
+                            !list.canScrollVertically(1) && list.canScrollVertically(-1) && firstBind != null &&
+                                strip?.state == LatencyTestStrip.State.RUNNING && strip.displayedTotal == COUNT &&
+                                probe.requests.get() > 0
+                        }
+                        scenario.onActivity {
+                            assertEquals("First visible bottom bind lost its saved latency", stored, firstBind)
+                            assertEquals(0, it.findViewById<LatencyTestStrip>(R.id.latency_test_strip).displayedDone)
+                            for (index in 0 until list.childCount) {
+                                val row = list.getChildAt(index)
+                                if (row.visibility != View.VISIBLE) continue
+                                val holder = list.getChildViewHolder(row)
+                                val label = row.findViewById<TextView>(R.id.profile_status)
+                                assertEquals(stored, label.text.toString())
+                                assertTrue("A new bottom card already shows pending motion", isSettled(label))
+                                visibleCards[holder.itemId] = label
+                            }
+                            assertTrue("No real bottom holder sampled", lastId in visibleCards)
+                        }
+                        probe.release.countDown()
+                        await(scenario, "the real URL Test to persist while the thumb is still held", timeoutMs = 20_000L) {
+                            !DataStore.runningTest && SystemClock.uptimeMillis() - motionStart >= 150L
+                        }
+                        val rows = dao.getByGroup(group).associateBy { it.id }
+                        assertEquals(COUNT, rows.size)
+                        assertTrue("Every node must succeed through the loopback URL", rows.values.all {
+                            it.status == 1 && it.ping in 0 until OLD_PING && it.error.isNullOrEmpty()
+                        })
+                        assertEquals("The native URL test takes two RTT samples per node", COUNT * 2, probe.requests.get())
+                        scenario.onActivity {
+                            assertFalse("Thumb hold must keep latency rendering paused past the quiet interval",
+                                list.canAnimateLatencyCards())
+                            assertFalse("List moved away from the bottom during persistence", list.canScrollVertically(1))
+                            assertEquals(null, frameFailure)
+                            assertTrue("Results reached the database but must not render while the thumb is held",
+                                visibleCards.values.all { isSettled(it) && it.text.toString() == stored })
+                            released = true
+                            thumb.release()
+                        }
+                        await(scenario, "all sampled bottom cards to show the persisted result", timeoutMs = 3_000L) {
+                            changed.size == visibleCards.size
+                        }
+                        scenario.onActivity { host ->
+                            assertEquals(null, frameFailure)
+                            assertTrue("Card results did not drain in bounded frames: $maxChangedPerFrame",
+                                maxChangedPerFrame in 1..CardLatencyRenderQueue.MAX_CARDS_PER_FRAME)
+                            visibleCards.forEach { (id, label) ->
+                                val measured = checkNotNull(rows[id])
+                                assertEquals(host.getString(R.string.available, measured.ping), label.text.toString())
+                                assertTrue(isSettled(label))
+                            }
+                        }
+                    } finally {
+                        probe.release.countDown()
+                        scenario.onActivity {
+                            thumb.cancel()
+                            list.viewTreeObserver.removeOnPreDrawListener(sample)
+                        }
+                    }
+                }
+            } finally {
+                db.runInTransaction {
+                    dao.deleteByGroup(group)
+                    groups.deleteById(group)
+                }
+                store.putLong(Key.PROFILE_GROUP, oldGroup)
+                store.putString(Key.CONNECTION_TEST_TIMEOUT, oldTimeout)
+                store.putInt("connectionTestConcurrent", oldConcurrency)
+                store.putBoolean("hideFailedNodeCards", oldHidden)
+                store.putBoolean("customNodeFilterEnabled", oldFilter)
+            }
+        }
+    }
+
+    private fun isSettled(label: TextView) = label.visibility == View.VISIBLE &&
+        label.alpha == 1f && label.scaleX == 1f && label.scaleY == 1f
+
+    private fun await(scenario: ActivityScenario<MainActivity>, stage: String, timeoutMs: Long = 8_000L,
+                      ready: (MainActivity) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        do {
+            var observed = false
+            scenario.onActivity { observed = ready(it) }
+            if (observed) return
+            SystemClock.sleep(16)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Timed out waiting for $stage")
+    }
+
+    private class BottomDrag(private val list: ConfigurationNodeList) {
+        private val density = list.resources.displayMetrics.density
+        private val x = list.width - 6f * density
+        private val bottom = (list.height - list.paddingBottom - 1).toFloat()
+        private val downTime = SystemClock.uptimeMillis()
+        private var held = false
+
+        fun start() {
+            assertTrue(touch(MotionEvent.ACTION_DOWN, list.paddingTop + 12f * density))
+            held = true
+            assertTrue(touch(MotionEvent.ACTION_MOVE, bottom))
+        }
+        fun release() {
+            assertTrue(touch(MotionEvent.ACTION_UP, bottom))
+            held = false
+        }
+        fun cancel() {
+            if (held) touch(MotionEvent.ACTION_CANCEL, bottom)
+            held = false
+        }
+        private fun touch(action: Int, y: Float): Boolean {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+            return try { list.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+    }
+
+    private class LoopbackProbe : Closeable {
+        private val listener = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        private val workers = Executors.newCachedThreadPool()
+        val url = "http://127.0.0.1:${listener.localPort}/generate_204"
+        val requests = AtomicInteger()
+        val release = CountDownLatch(1)
+        private val acceptor = thread(name = "url-test-loopback", isDaemon = true) {
+            try {
+                while (!listener.isClosed) {
+                    val socket = listener.accept()
+                    workers.execute {
+                        socket.use { client ->
+                            client.soTimeout = 3_000
+                            val input = client.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            if (input.readLine()?.startsWith("GET /generate_204 HTTP/") == true) {
+                                var header = input.readLine()
+                                while (!header.isNullOrEmpty()) header = input.readLine()
+                                requests.incrementAndGet()
+                                if (release.await(30, TimeUnit.SECONDS)) {
+                                    client.getOutputStream().write(
+                                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: SocketException) {
+                if (!listener.isClosed) throw e
+            }
+        }
+        override fun close() {
+            release.countDown()
+            listener.close()
+            acceptor.join(3_000L)
+            workers.shutdownNow()
+        }
+    }
+
+    private companion object {
+        // Exceeds the eager hydration window, so the bottom card is genuinely first-bound.
+        const val COUNT = 96
+        const val OLD_PING = 120_000
+    }
+}

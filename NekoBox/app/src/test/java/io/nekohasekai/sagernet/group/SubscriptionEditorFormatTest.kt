@@ -32,22 +32,63 @@ class SubscriptionEditorFormatTest {
     private val socks = "socks5://node.example:1080#First\n"
     private val extra = "socks5://other.example:1080#Extra\n"
     private val doh = "https://resolver.example/dns-query"
-    @Test fun nekoLinksRoundTripAutomaticEchWithoutChangingPortableExport() = runBlocking {
-        val source = """
-            proxies:
-              - {name: Fixture, type: vless, server: edge.example, port: 443, tls: true,
-                 uuid: '9a000002-0000-4000-8000-000000000002', network: xhttp,
-                 xhttp-opts: {path: /fixture, mode: auto}, ech-opts: {enable: true}}
-        """.trimIndent()
-        val yaml = SubscriptionEditorFormat.open(source)
-        val failure = runCatching { convert(yaml) }.exceptionOrNull() as SubscriptionEditorFormat.UnsupportedConversion
-        assertEquals(1, failure.dynamicEchCount)
-        val links = SubscriptionEditorFormat.convert(yaml, allowNekoEch = true) { bundledTemplate }
-        assertTrue(links.text.startsWith("vless://"))
-        assertTrue(links.text.contains("neko-ech=auto"))
-        assertEquals(true, (parseConfigNodeLinks(links.text).single() as VMessBean).enableECH)
-        assertEquals(false, (parseConfigNodeLinks(links.text.replace("neko-ech=auto", "ech=")).single() as VMessBean).enableECH)
-        assertEquals(source, convert(links).text)
+    private val automaticEchYaml = """
+        proxies:
+          - {type: socks5, name: First, server: node.example, port: 1080}
+          - {name: Fixture, type: vless, server: edge.example, port: 443, tls: true,
+             uuid: '9a000002-0000-4000-8000-000000000002', network: xhttp, packet-encoding: xudp,
+             xhttp-opts: {path: /fixture, mode: auto}, ech-opts: {enable: true}}
+    """.trimIndent()
+
+    @Test fun defaultConversionRoundTripsAutomaticEchUsingNativeExport() = runBlocking {
+        val before = RawUpdater.validateEditableConfig(automaticEchYaml)
+        val portable = ProxyEntity().putBean(before.first())
+        val automatic = ProxyEntity().putBean(before.last())
+        val draft = SubscriptionEditorFormat.open(automaticEchYaml)
+        val links = convert(draft)
+        assertEquals(Format.LINKS, links.format)
+        val lines = links.text.lineSequence().filter(String::isNotBlank).toList()
+        assertEquals(listOf(portable.exportLink(universal = false),
+            automatic.exportLink(universal = false, allowNekoEch = true)), lines)
+        assertFalse(lines.any { it.startsWith("sn://") })
+        assertTrue(SubscriptionEditorFormat.hasAutomaticEchLink(links.text))
+        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink(lines.first()))
+        val after = parseConfigNodeLinks(links.text)
+        assertEquals(before.size, after.size)
+        assertTrue(before.zip(after).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+        val ech = after.last() as VMessBean
+        assertEquals(true, ech.enableECH)
+        assertTrue(ech.echConfig.isNullOrBlank())
+        assertEquals(false, (parseConfigNodeLinks(lines.last().replace("neko-ech=auto", "ech=")).single() as VMessBean).enableECH)
+        assertEquals(automaticEchYaml, convert(links).text)
+        val standaloneYaml = convert(links.copy(yamlContext = null))
+        assertEquals(mapOf("enable" to true), proxyRows(standaloneYaml.text).last()["ech-opts"])
+        assertEquals(lines, convert(standaloneYaml).text.lineSequence().filter(String::isNotBlank).toList())
+
+        // The editor extension must not leak into external standard exports or recovery.
+        assertFalse(automatic.haveStandardLink())
+        assertEquals("", automatic.exportLink(universal = false))
+        assertEquals("", automatic.toStdLink())
+        assertNull(SubscriptionEditorFormat.standardLink(automatic))
+    }
+
+    @Test fun automaticEchNoticeRequiresTheExactQueryParameter() {
+        val link = "vless://9a000002-0000-4000-8000-000000000002@edge.example:443"
+        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp#neko-ech=auto"))
+        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&host=neko-ech=auto"))
+        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&neko-ech=automatic"))
+        assertTrue(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&neko-ech=auto#Fixture"))
+    }
+
+    @Test fun automaticEchDoesNotPermitOtherLossyNodesOrUniversalFallback() = runBlocking {
+        val source = automaticEchYaml + "\n" + """
+              - {type: anytls, name: Pinned, server: pin.example, port: 443, password: pass,
+                 fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'}
+        """.trimIndent().prependIndent("  ")
+        val draft = SubscriptionEditorFormat.open(source)
+        val failure = runCatching { convert(draft) }.exceptionOrNull() as SubscriptionEditorFormat.UnsupportedConversion
+        assertEquals(1, failure.count)
+        assertEquals(source, SubscriptionEditorFormat.prepare(draft).text)
     }
 
     private val yaml = """

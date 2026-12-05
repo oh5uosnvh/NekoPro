@@ -116,7 +116,9 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var wordWrap = false
     private var editorOverflow: PopupWindow? = null
     private data class EditorDocument(val content: Content, val format: Format, val yamlContext: String?)
-    private data class ConvertedDocument(val content: Content, val draft: SubscriptionEditorFormat.Draft)
+    private data class ConvertedDocument(
+        val content: Content, val draft: SubscriptionEditorFormat.Draft, val usesAutomaticEchLink: Boolean,
+    )
     private var editorFormat = Format.LINKS
     private var editorYamlContext: String? = null
     private var converting = false
@@ -1002,10 +1004,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
             setTitle(if (conversionSourceFormat() == Format.YAML) R.string.subscription_config_convert_links
                 else R.string.subscription_config_convert_yaml)
         }
-        menu.findItem(R.id.action_config_convert_neko_links).apply {
-            isVisible = jsonProfileId == null && conversionSourceFormat() == Format.YAML
-            isEnabled = canConvertDocument()
-        }
         menu.findItem(R.id.action_config_wrap).apply {
             isEnabled = ready && !isBusy
             isChecked = wordWrap
@@ -1024,10 +1022,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
             }
             R.id.action_config_convert -> {
                 convertEditorDocument()
-                return true
-            }
-            R.id.action_config_convert_neko_links -> {
-                convertEditorDocument(allowNekoEch = true)
                 return true
             }
             R.id.action_config_search -> {
@@ -1069,7 +1063,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun canConvertDocument(): Boolean =
         jsonProfileId == null && ready && !isBusy && binding.editor.text.length > 0
 
-    private fun convertEditorDocument(allowNekoEch: Boolean = false) {
+    private fun convertEditorDocument() {
         if (!canConvertDocument()) return
         val document = currentEditorDocument()
         if (binding.searchPanel.isVisible) showSearchPanel(false)
@@ -1096,25 +1090,22 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     val sidebands = if (input.format == Format.LINKS && input.yamlContext == null) {
                         overrides
                     } else overrides.filterValues { it == null }
-                    val draft = SubscriptionEditorFormat.convert(input, sidebands, allowNekoEch) {
+                    val draft = SubscriptionEditorFormat.convert(input, sidebands) {
                         BuiltInTemplates.read(applicationContext, BuiltInTemplates.Kind.CONFIG)
                     }
-                    ConvertedDocument(Content(draft.text, true), draft)
+                    ConvertedDocument(Content(draft.text, true), draft,
+                        draft.format == Format.LINKS && SubscriptionEditorFormat.hasAutomaticEchLink(draft.text))
                 }
                 replaceDocument(converted.content, converted.draft)
-                if (allowNekoEch && converted.draft.format == Format.LINKS &&
-                    converted.draft.text.contains("neko-ech=auto") && !isFinishing && !isDestroyed
-                ) snackbar(R.string.subscription_config_neko_links_notice).show()
+                if (converted.usesAutomaticEchLink && !isFinishing && !isDestroyed) {
+                    snackbar(R.string.subscription_config_neko_links_notice).show()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SubscriptionEditorFormat.UnsupportedConversion) {
-                val message = buildString {
-                    append(resources.getQuantityString(R.plurals.subscription_config_convert_unsupported, e.count, e.count))
-                    if (e.dynamicEchCount > 0) {
-                        append('\n').append(getString(R.string.subscription_config_convert_dynamic_ech, e.dynamicEchCount))
-                    }
+                if (!isFinishing && !isDestroyed) {
+                    snackbar(resources.getQuantityString(R.plurals.subscription_config_convert_unsupported, e.count, e.count)).show()
                 }
-                if (!isFinishing && !isDestroyed) snackbar(message).show()
             } catch (_: Exception) {
                 if (!isFinishing && !isDestroyed) snackbar(R.string.subscription_config_convert_failed).show()
             } finally {

@@ -5,8 +5,6 @@ import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
-import io.nekohasekai.sagernet.fmt.v2ray.isTLS
-import io.nekohasekai.sagernet.fmt.v2ray.usesVlessXhttpEch
 import io.nekohasekai.sagernet.fmt.v2ray.hasAutomaticVlessXhttpEch
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.StringReader
@@ -147,16 +145,15 @@ internal object SubscriptionEditorFormat {
         return Draft(writeLinks(nodes, allowLocalEnvelope = true), Format.LINKS, yamlContext)
     }
 
-    internal class UnsupportedConversion(val count: Int, val dynamicEchCount: Int = 0) :
-        IllegalArgumentException("No lossless standard link for node(s)")
+    internal class UnsupportedConversion(val count: Int) :
+        IllegalArgumentException("No lossless node link for node(s)")
 
     suspend fun convert(
-        draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(),
-        allowNekoEch: Boolean = false, readTemplate: () -> String,
+        draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(), readTemplate: () -> String,
     ): Draft = when (draft.format) {
         Format.YAML -> {
             val source = readYaml(draft.text)
-            Draft(writeLinks(source.nodes, allowNekoEch = allowNekoEch), Format.LINKS,
+            Draft(writeLinks(source.nodes, allowNekoEch = true), Format.LINKS,
                 bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides.filterValues { it == null })))
         }
         Format.LINKS -> {
@@ -219,15 +216,23 @@ internal object SubscriptionEditorFormat {
     internal fun sameNode(a: AbstractBean, b: AbstractBean): Boolean = a.name == b.name &&
         (a == b || a.javaClass == b.javaClass && a.normalizedForComparison() == b.normalizedForComparison())
 
-    internal fun standardLink(entity: ProxyEntity, allowNekoEch: Boolean = false): String? {
+    // Recovery callers keep the portable behavior; only explicit editor conversion opts in.
+    internal fun standardLink(entity: ProxyEntity): String? = exportNodeLink(entity, allowNekoEch = false)
+
+    private fun exportNodeLink(entity: ProxyEntity, allowNekoEch: Boolean): String? {
         val nekoEch = allowNekoEch && (entity.requireBean() as? StandardV2RayBean)?.hasAutomaticVlessXhttpEch() == true
         if (!entity.haveLink() || (!nekoEch && !entity.haveStandardLink())) return null
-        // Same encoder as the node's standard clipboard action. This editor is offline and
-        // intentionally does not replace a hostname with a resolved IP.
+        // Same encoder as the node's clipboard action, without substituting a DNS answer.
         return entity.exportLink(universal = false, allowNekoEch = nekoEch).takeIf {
             startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
                 !it.startsWith("sn://", ignoreCase = true)
         }
+    }
+
+    /** Check the explicit extension on generated VLESS links, not text in a node name or path. */
+    internal fun hasAutomaticEchLink(text: String): Boolean = text.lineSequence().any { line ->
+        line.startsWith("vless://") && line.contains("neko-ech=auto") &&
+            line.substringBefore('#').substringAfter('?', "").splitToSequence('&').any { it == "neko-ech=auto" }
     }
 
     private suspend fun writeLinks(
@@ -235,12 +240,11 @@ internal object SubscriptionEditorFormat {
     ): String = buildString {
         var bytes = 0L
         var unsupported = 0
-        var dynamicEchCount = 0
         for (node in nodes) {
             currentCoroutineContext().ensureActive()
-            val standard = try {
+            val exported = try {
                 val entity = ProxyEntity().apply { putBean(node) }
-                standardLink(entity, allowNekoEch)?.takeIf {
+                exportNodeLink(entity, allowNekoEch)?.takeIf {
                     parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
                 }
             } catch (e: CancellationException) {
@@ -248,25 +252,20 @@ internal object SubscriptionEditorFormat {
             } catch (_: Exception) {
                 null
             }
-            val link = standard ?: if (allowLocalEnvelope) {
+            val link = exported ?: if (allowLocalEnvelope) {
                 node.toUniversalLink().also {
                     val parsed = parseConfigNodeLinks(it).single()
                     check(sameNode(node, parsed)) { "Node is not round-trippable" }
                 }
             } else {
                 unsupported++
-                if (node is StandardV2RayBean && node.usesVlessXhttpEch() && node.isTLS() &&
-                    node.enableECH == true && node.echConfig.isNullOrBlank()
-                ) {
-                    dynamicEchCount++
-                }
                 continue
             }
             bytes += link.utf8Size() + 1L
             require(bytes <= limit)
             appendLine(link)
         }
-        if (unsupported != 0) throw UnsupportedConversion(unsupported, dynamicEchCount)
+        if (unsupported != 0) throw UnsupportedConversion(unsupported)
     }
 
     private suspend fun writeYaml(
@@ -316,7 +315,13 @@ internal object SubscriptionEditorFormat {
     private suspend fun yamlRow(node: AbstractBean): Map<String, Any> {
         // Use portable Clash fields when possible; the local raw record is the lossless fallback
         // for Ninja/Oppa, uncommon transports, and otherwise unrepresentable connection options.
-        val native = GroupYamlExport.convert(node)?.apply { put("name", node.name.orEmpty()) }
+        val native = GroupYamlExport.convert(node)?.apply {
+            put("name", node.name.orEmpty())
+            // Preserve implicit SNI in the editor without changing public YAML export defaults.
+            if (node is StandardV2RayBean && node.hasAutomaticVlessXhttpEch() && node.sni.isNullOrBlank()) {
+                remove("servername")
+            }
+        }
         if (native != null) {
             val parsed = try {
                 RawUpdater.validateEditableConfig(bounded(yaml().dump(mapOf("proxies" to listOf(native))))).singleOrNull()

@@ -8,40 +8,56 @@ internal class CardLatencyRenderQueue<H : Any>(
 ) {
     private val pending = LinkedHashMap<H, Boolean>()
     private var posted = false
+    private var paused = false
+    private var draining = false
     private val frame = Runnable(::drainFrame)
 
     val hasPending: Boolean get() = pending.isNotEmpty()
 
+    fun setPaused(value: Boolean) {
+        if (paused == value) return
+        paused = value
+        if (paused) {
+            cancelFrame()
+            // Do not replay visual transitions that arrived before or during a scroll.
+            for (entry in pending.entries) entry.setValue(false)
+        } else schedule()
+    }
+
     fun enqueue(holder: H, animate: Boolean) {
         // A terminal/no-motion update can replace a previously queued animation, not vice versa.
-        pending[holder] = animate && pending[holder] != false
+        pending[holder] = animate && !paused && pending[holder] != false
         schedule()
     }
 
     fun remove(holder: H) {
         pending.remove(holder)
-        if (!hasPending && posted) {
-            removeFrame(frame)
-            posted = false
-        }
+        if (pending.isEmpty()) cancelFrame()
     }
 
     fun clear() {
         pending.clear()
+        cancelFrame()
+    }
+
+    private fun cancelFrame() {
         if (posted) removeFrame(frame)
         posted = false
     }
 
     private fun schedule() {
-        if (posted || !hasPending) return
+        if (paused || posted || draining || pending.isEmpty()) return
         posted = true
         postFrame(frame)
     }
 
     private fun drainFrame() {
-        // Keep posted true during render so a synchronous enqueue cannot add a second callback.
+        posted = false
+        if (paused) return
+        draining = true
         try {
             repeat(minOf(MAX_CARDS_PER_FRAME, pending.size)) {
+                if (paused) return
                 val entries = pending.entries.iterator()
                 if (!entries.hasNext()) return
                 val (holder, animate) = entries.next()
@@ -49,7 +65,7 @@ internal class CardLatencyRenderQueue<H : Any>(
                 render(holder, animate)
             }
         } finally {
-            posted = false
+            draining = false
             schedule()
         }
     }

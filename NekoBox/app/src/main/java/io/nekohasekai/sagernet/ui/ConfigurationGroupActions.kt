@@ -20,7 +20,7 @@ import java.io.Writer
 
 /** Stable-ID commands for the tab being held, never DataStore.currentGroup(). */
 internal class ConfigurationGroupActions(private val host: ConfigurationFragment) {
-    private enum class ExportFormat(val extension: String) { LINKS("txt"), YAML("yaml") }
+    private enum class ExportFormat(val extension: String) { LINKS("TXT"), YAML("yaml") }
     private data class PendingExport(val id: Long, val format: ExportFormat, val matches: LongArray?)
 
     private var pendingExport: PendingExport? = null
@@ -183,8 +183,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         if (pendingExport != null || !host.isAdded || host.view == null) return
         pendingExport = PendingExport(id, format, matches)
         preparedYaml = yaml
-        val safeName = name.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }.joinToString("")
-        val filename = "profiles_$safeName.${format.extension}"
+        val filename = groupExportFileName(name, format.extension)
         try { (if (format == ExportFormat.YAML) yamlFile else file).launch(filename) }
         catch (e: Exception) { pendingExport = null; preparedYaml = null; throw e }
     }

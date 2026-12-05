@@ -3,5 +3,4 @@
     <item android:id="@+id/action_config_search" android:title="@string/subscription_config_find_replace" />
     <item android:id="@+id/action_config_wrap" android:checkable="true" android:title="@string/subscription_config_word_wrap" />
     <item android:id="@+id/action_config_convert" android:title="@string/subscription_config_convert_yaml" />
-    <item android:id="@+id/action_config_convert_neko_links" android:title="@string/subscription_config_convert_neko_links" />
 </menu>

@@ -258,8 +258,12 @@ class SubscriptionConfigPerformanceTest {
                         status = it.findViewById(R.id.config_converting)
                     }
                     frame(scenario, "status replaces the shrunken editor", { status.isShown && !pane.isShown }) { activity ->
-                        val action = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
-                            .findItem(R.id.action_config_convert)
+                        val menu = activity.buildEditorOverflow(activity.findViewById<Toolbar>(R.id.toolbar))
+                        val visibleIds = (0 until menu.size()).map(menu::getItem).filter { it.isVisible }.map { it.itemId }
+                        assertEquals(setOf(R.id.action_config_search, R.id.action_config_wrap, R.id.action_config_convert),
+                            visibleIds.toSet())
+                        assertEquals(3, visibleIds.size)
+                        val action = menu.findItem(R.id.action_config_convert)
                         assertEquals(app.getString(title), action.title.toString())
                         assertTrue(action.isEnabled && activity.onOptionsItemSelected(action))
                     }

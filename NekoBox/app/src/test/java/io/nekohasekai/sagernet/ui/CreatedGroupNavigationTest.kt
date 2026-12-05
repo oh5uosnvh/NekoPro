@@ -62,19 +62,27 @@ class CreatedGroupNavigationTest {
         assertFalse(navigate.contains("selectGroupAfterNavigation"))
     }
 
-    @Test fun bothNewGroupMenusReturnTheInsertedIdToTopLevelConfiguration() {
+    @Test fun groupsToolbarOpensAnEditorWithoutRequestingConfigurationNavigation() {
+        val menu = File(ui, "GroupFragment.kt").readText().substringAfter("R.id.action_new_group ->")
+            .substringBefore("R.id.action_")
+        assertTrue(menu.contains("startActivity(Intent(requireContext(), GroupSettingsActivity::class.java))"))
+        assertFalse(menu.contains("launchNewGroup("))
+    }
+
+    @Test fun configurationCreationAndSubscriptionImportsStillOpenTheInsertedGroup() {
         fun source(name: String) = File(ui, "$name.kt").readText()
         val save = source("GroupSettingsActivity").substringAfter("suspend fun saveAndExit()")
             .substringBefore("else if (needSave())")
         assertTrue(save.contains("GroupManager.createGroup("))
         assertTrue(save.contains("putExtra(EXTRA_CREATED_GROUP_ID, group.id)"))
         assertTrue(save.contains("GroupUpdater.startUpdate(group, true)"))
-        for (entry in listOf("ConfigurationFragment", "GroupFragment")) {
-            val menu = source(entry).substringAfter("R.id.action_new_group ->").substringBefore("R.id.action_")
-            assertTrue("$entry must use the MainActivity launcher", menu.contains("launchNewGroup()"))
-        }
+        val configuration = source("ConfigurationFragment")
+        val menu = configuration.substringAfter("R.id.action_new_group ->").substringBefore("R.id.action_")
+        assertTrue(menu.contains("launchNewGroup()"))
+        assertTrue(configuration.contains("host.launchNewGroup(entry.link)"))
         val main = source("MainActivity")
         assertTrue(main.contains("openConfigurationAt(result.data?.getLongExtra(GroupSettingsActivity.EXTRA_CREATED_GROUP_ID"))
+        assertTrue(main.contains("openConfigurationAt(created.id)"))
         val navigation = main.substringAfter("private fun openPendingConfigurationGroup()").substringBefore("internal fun openGroupAt")
         assertTrue(navigation.contains("configuration.selectGroupWhenReady(groupId)"))
         assertTrue(navigation.contains("displayFragment(configuration)"))

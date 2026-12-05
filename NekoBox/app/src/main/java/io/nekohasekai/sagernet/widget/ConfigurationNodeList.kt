@@ -23,15 +23,65 @@ class ConfigurationNodeList @JvmOverloads constructor(
     private val decoratedBounds = Rect()
     private var modePreDraw: OneShotPreDrawListener? = null
     private var modeAnimator: ValueAnimator? = null
-    private var lastVerticalScroll = -100L
+    private var lastVerticalScroll = -LATENCY_QUIET_MS
+    private var latencyIdleReported = false
+    private var latencyIdlePosted = false
+    private val reportLatencyIdle = Runnable {
+        latencyIdlePosted = false
+        updateLatencyIdle()
+    }
+    internal var onLatencyIdleChanged: ((Boolean) -> Unit)? = null
+        set(value) {
+            field = value
+            latencyIdleReported = false
+            updateLatencyIdle()
+        }
 
-    // Thumb seeks/scrollBy can move content without changing RecyclerView's scroll state.
+    // Continuous scrollBy and the accent thumb may leave RecyclerView's state at IDLE.
     internal fun canAnimateLatencyCards(): Boolean = scrollState == SCROLL_STATE_IDLE &&
-        android.os.SystemClock.uptimeMillis() - lastVerticalScroll >= 100L
+        !isScrollThumbHeld && android.os.SystemClock.uptimeMillis() - lastVerticalScroll >= LATENCY_QUIET_MS
+
+    private fun updateLatencyIdle() {
+        val listener = onLatencyIdleChanged
+        val atRest = listener != null && isAttachedToWindow && scrollState == SCROLL_STATE_IDLE && !isScrollThumbHeld
+        val quietIn = if (atRest) LATENCY_QUIET_MS - (android.os.SystemClock.uptimeMillis() - lastVerticalScroll) else 0L
+        val idle = atRest && quietIn <= 0L
+        if (!atRest || idle) {
+            if (latencyIdlePosted) removeCallbacks(reportLatencyIdle)
+            latencyIdlePosted = false
+        } else if (!latencyIdlePosted) {
+            // One outstanding callback even for continuous scrollBy; recheck on delivery.
+            latencyIdlePosted = true
+            postDelayed(reportLatencyIdle, quietIn)
+        }
+        if (idle != latencyIdleReported) {
+            latencyIdleReported = idle
+            listener?.invoke(idle)
+        }
+    }
 
     override fun onScrolled(dx: Int, dy: Int) {
         super.onScrolled(dx, dy)
-        if (dy != 0) lastVerticalScroll = android.os.SystemClock.uptimeMillis()
+        if (dy != 0) {
+            lastVerticalScroll = android.os.SystemClock.uptimeMillis()
+            updateLatencyIdle()
+        }
+    }
+
+    override fun onScrollStateChanged(state: Int) {
+        super.onScrollStateChanged(state)
+        updateLatencyIdle()
+    }
+
+    override fun onScrollThumbHeldChanged() = updateLatencyIdle()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        updateLatencyIdle()
+    }
+
+    private companion object {
+        const val LATENCY_QUIET_MS = 100L
     }
 
     internal fun transitionLayout(animate: Boolean = true, change: () -> Unit) {
@@ -82,6 +132,12 @@ class ConfigurationNodeList @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         finishLayoutChange()
         super.onDetachedFromWindow()
+        removeCallbacks(reportLatencyIdle)
+        latencyIdlePosted = false
+        if (latencyIdleReported) {
+            latencyIdleReported = false
+            onLatencyIdleChanged?.invoke(false)
+        }
     }
     private var groupCapsuleBottom = 0
     private var firstRowInset: Int? = null

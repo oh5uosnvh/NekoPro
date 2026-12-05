@@ -240,6 +240,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun onGroupPageSettled(position: Int) {
         val id = adapter.groupList.getOrNull(position)?.id ?: return
+        syncLatencyQueue()
         coldPageId = null
         adapter.selectedGroupIndex = position
         if (!select && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
@@ -571,6 +572,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         activeLatencyDialog = null
         cardLatencyResults = null
         cardLatencyRenderQueue.clear()
+        cardLatencyRenderQueue.setPaused(false)
         attachedLatencyCards.clear()
         latencyOverlay?.release()
         latencyOverlay = null
@@ -1482,34 +1484,29 @@ class ConfigurationFragment @JvmOverloads constructor(
         LatencyTestScope.FAILED -> R.string.native_no_failed
         LatencyTestScope.UNTESTED -> R.string.native_no_untested
     }
-    /** One transaction and one reload, with no entity decoding or per-row list events. */
+    /** Persist once, then merge only the latency fields into resident cards. */
     private suspend fun persistLatencyResults(test: TestDialog, token: Int, groupId: Long) {
         val live = test.cards ?: return
         if (live.counts().finished == 0 || !DataStore.isTestTokenActive(token)) return
-        val changed = withContext(Dispatchers.IO) {
-            val results = live.measurements()
+        val saved = withContext(Dispatchers.IO) {
+            val results = HashMap<Long, LatencyMeasurement>()
             SagerDatabase.instance.runInTransaction(java.util.concurrent.Callable {
                 val dao = SagerDatabase.proxyDao
-                var rows = 0
-                for (measured in results) {
+                for (measured in live.measurements()) {
                     if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
-                    rows += dao.updateLatency(measured.id, groupId, measured.status, measured.ping, measured.error)
-                }
-                if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
-                rows
-            })
-        }
-        if (changed > 0 && DataStore.isTestTokenActive(token)) {
-            withContext(Dispatchers.Main.immediate) {
-                withTimeoutOrNull(1200L) {
-                    while (DataStore.isTestTokenActive(token)) {
-                        val list = getCurrentGroupFragment()?.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
-                        if (list?.canAnimateLatencyCards() != false) break
-                        kotlinx.coroutines.delay(60L)
+                    if (dao.updateLatency(measured.id, groupId, measured.status, measured.ping, measured.error) > 0) {
+                        results[measured.id] = measured
                     }
                 }
+                if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
+                results
+            })
+        }
+        withContext(Dispatchers.Main.immediate) {
+            if (view == null || saved.isEmpty()) return@withContext
+            childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
+                it.adapter?.acceptSavedLatency(groupId, saved)
             }
-            if (DataStore.isTestTokenActive(token)) GroupManager.postReload(groupId)
         }
     }
 
@@ -1616,17 +1613,24 @@ class ConfigurationFragment @JvmOverloads constructor(
         postFrame = { view?.postOnAnimation(it) },
         removeFrame = { view?.removeCallbacks(it) },
     ) { holder, animate ->
-        traceLatency("NekoPro.latency.card") { holder.refreshLatency(animate = animate) }
+        traceLatency("NekoPro.latency.card") { holder.refreshLatency(animate = animate, deferPending = false) }
+    }
+
+    private fun syncLatencyQueue() {
+        val list = getCurrentGroupFragment()?.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
+        cardLatencyRenderQueue.setPaused(list?.canAnimateLatencyCards() == false)
     }
 
     private fun enqueueAttachedLatencyCards(animate: Boolean) {
         if (view == null) return
+        syncLatencyQueue()
         attachedLatencyCards.values.forEach { holders ->
             holders.forEach { cardLatencyRenderQueue.enqueue(it, animate) }
         }
     }
 
     private fun enqueueLatencyChanges(changes: Map<Long, LatencyMeasurement>) {
+        syncLatencyQueue()
         // Late/offscreen cards read the current result at bind/attach; only attached cards need work.
         if (changes.size < attachedLatencyCards.size) {
             changes.forEach { (id, result) ->
@@ -1692,22 +1696,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (live.stop() && cardLatencyResults === live) enqueueAttachedLatencyCards(animate = false)
         }
 
-        suspend fun awaitTerminalCardFrames() {
-            // Let the last results (or cancelled pending rows) settle in bounded UI batches
-            // before the single DAO reload invalidates the adapter. Never wait on a hidden window.
-            withTimeoutOrNull(300L) {
-                while (cards != null && cardLatencyResults === cards &&
-                    view?.isShown == true && view?.windowVisibility == View.VISIBLE &&
-                    cardLatencyRenderQueue.hasPending
-                ) awaitFrame()
-            }
-        }
-
         fun releaseCards() {
             val live = cards ?: return
             if (cardLatencyResults === live) {
-                cardLatencyRenderQueue.clear()
                 cardLatencyResults = null
+                enqueueAttachedLatencyCards(animate = false)
             }
             cards = null
         }
@@ -1753,7 +1746,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                         activeTestHandle = null
                     }
                     test.notification = null
-                    test.awaitTerminalCardFrames()
                 }
                 persistLatencyResults(test, token, groupId)
             } catch (_: SupersededLatencyResults) {
@@ -2300,6 +2292,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             applyLayoutMode()
             val cold = parent?.coldPageId == proxyGroup.id
             adapter = ConfigurationAdapter(cold)
+            (list as ConfigurationNodeList).onLatencyIdleChanged = { idle ->
+                if (parent != null && parent.getCurrentGroupFragment() === this) parent.syncLatencyQueue()
+                if (idle) adapter?.applyDeferredLatencyOrder()
+            }
             ProfileManager.addListener(adapter!!)
             GroupManager.addListener(adapter!!)
             configurationListView.adapter = adapter
@@ -2343,6 +2339,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (::configurationListView.isInitialized) (configurationListView as ConfigurationNodeList).apply {
                 finishLayoutChange()
                 onDragCancelled = null
+                onLatencyIdleChanged = null
             }
             adapter?.cancelSearch()
             adapter?.let {
@@ -2386,6 +2383,43 @@ class ConfigurationFragment @JvmOverloads constructor(
             private val pendingLoads = mutableMapOf<Int, Job>()
             private val boundPageSize = GroupCardLoading.BATCH_SIZE
             private val coldTail = if (coldStart) CompletableDeferred<Unit>() else null
+            private var latencyRevision = 0L
+            private var latencyOrderPending = false
+            // RecyclerView can retain detached holders after their row leaves the LRU.
+            private val latencyHolders = java.util.WeakHashMap<ConfigurationHolder, Unit>()
+
+            fun acceptSavedLatency(groupId: Long, saved: Map<Long, LatencyMeasurement>) {
+                val query = searchGeneration.currentQuery
+                if (proxyGroup.id != groupId && query?.isGlobal != true) return
+                latencyRevision++
+                fun merge(row: ProxyEntity) {
+                    val value = saved[row.id] ?: return
+                    row.status = value.status
+                    row.ping = value.ping
+                    row.error = value.error
+                }
+                configurationList.values.forEach(::merge)
+                latencyHolders.keys.forEach { it.mergeSavedLatency(::merge) }
+                if (DataStore.hideFailedNodeCards || (optimisticOrder ?: proxyGroup.order) == GroupOrder.BY_DELAY) {
+                    latencyOrderPending = true
+                    val owner = viewLifecycleOwnerLiveData.value ?: return
+                    owner.lifecycleScope.launch {
+                        // Start only once the current card pass is done.
+                        awaitFrame()
+                        applyDeferredLatencyOrder()
+                    }
+                }
+            }
+
+            private fun latencyListIsIdle(): Boolean =
+                (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+
+            fun applyDeferredLatencyOrder() {
+                if (!latencyOrderPending || !latencyListIsIdle() || beforeMove != null) return
+                val query = searchGeneration.currentQuery ?: return
+                latencyOrderPending = false
+                filter(query.text, query.isGlobal, latencyRefresh = true)
+            }
 
             fun releaseColdTail() { coldTail?.complete(Unit) }
 
@@ -2415,7 +2449,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val owner = viewLifecycleOwnerLiveData.value ?: return
                 pendingLoads[start] = owner.lifecycleScope.launch {
                     try {
-                        val rows = withContext(Dispatchers.IO) { ProfileManager.getProfiles(pageIds) }
+                        var revision: Long
+                        var rows: List<ProxyEntity>
+                        do {
+                            revision = latencyRevision
+                            rows = withContext(Dispatchers.IO) { ProfileManager.getProfiles(pageIds) }
+                        } while (revision != latencyRevision)
                         if (end > configurationIdList.size || configurationIdList.subList(start, end) != pageIds) return@launch
                         for (row in rows) if (row.id !in configurationList) configurationList[row.id] = row
                         // Rebind only visible holders that were actually waiting for the page.
@@ -2448,6 +2487,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onBindViewHolder(holder: ConfigurationHolder, position: Int) {
+                latencyHolders[holder] = Unit
                 val item = holder.itemView
                 val margins = item.layoutParams as RecyclerView.LayoutParams
                 val verticalMargin = item.resources.getDimensionPixelSize(
@@ -2498,6 +2538,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onViewRecycled(holder: ConfigurationHolder) {
+                latencyHolders.remove(holder)
                 holder.detachLatency()
                 holder.waitForProfile()
             }
@@ -2532,8 +2573,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 searchGeneration.invalidate()
                 appliedSearch = null
             }
-            fun filter(name: String, global: Boolean = false, membershipChanged: Boolean = false) {
+            fun filter(name: String, global: Boolean = false, membershipChanged: Boolean = false,
+                       latencyRefresh: Boolean = false) {
                 val query = pageQuery(name, global)
+                val latencyAtStart = latencyRevision
                 if (beforeMove != null) {
                     deferredFilter = query
                     deferredMembershipChange = membershipChanged
@@ -2635,6 +2678,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 hideFailed != DataStore.hideFailedNodeCards ||
                                 customFilterEnabled != DataStore.customNodeFilterEnabled
                             ) return@onMainDispatcher false
+                            if (latencyRefresh && !latencyListIsIdle()) {
+                                latencyOrderPending = true
+                                return@onMainDispatcher false
+                            }
+                            if (latencyAtStart != latencyRevision && start == 0) {
+                                // A query started before the transaction may hold stale rows/order.
+                                if (latencyRefresh) {
+                                    latencyOrderPending = true
+                                    applyDeferredLatencyOrder()
+                                } else filter(name, global, membershipChanged)
+                                return@onMainDispatcher false
+                            }
                             val membership = changes?.takeIf { start == 0 && base === configurationIdList &&
                                 optimisticOrder == order }
                             if (start == 0) {
@@ -2730,7 +2785,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val membership = deferredMembershipChange
                     deferredMembershipChange = false
                     filter(it.text, it.isGlobal, membership)
-                }
+                } ?: applyDeferredLatencyOrder()
             }
 
             override suspend fun onAdd(profile: ProxyEntity) {
@@ -3030,14 +3085,28 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
             }
 
-            internal fun refreshLatency(force: Boolean = false, animate: Boolean = true) {
+            internal fun mergeSavedLatency(merge: (ProxyEntity) -> Unit) {
+                if (!isWaiting && ::entity.isInitialized) merge(entity)
+            }
+
+            internal fun refreshLatency(force: Boolean = false, animate: Boolean = true, deferPending: Boolean = true) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
                 val live = pf.cardLatencyResults
-                val canAnimate = animate && latencyAttached &&
-                    (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+                val idle = (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+                val canAnimate = animate && latencyAttached && idle
                 if (live?.isPending(itemId) == true) {
+                    if (!idle) {
+                        if (deferPending && latencyAttached && pf.getCurrentGroupFragment() === this@GroupFragment) {
+                            pf.cardLatencyRenderQueue.enqueue(this, animate = false)
+                        }
+                        if (!force) return
+                        val stored = LatencyMeasurement(proxyEntity.id, proxyEntity.status, proxyEntity.ping, proxyEntity.error)
+                        renderedLatency = stored
+                        cardLatency.showResult(false) { bindLatencyResult(pf, proxyEntity, stored) }
+                        return
+                    }
                     cardLatency.showPending(defaultStatusColors.defaultColor, canAnimate)
                     return
                 }
