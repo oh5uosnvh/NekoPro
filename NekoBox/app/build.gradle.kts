@@ -31,7 +31,10 @@ android {
     }
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     defaultConfig {
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = if (providers.gradleProperty("foregroundCrashProbe").orNull == "true")
+            "io.nekohasekai.sagernet.utils.ForegroundCrashProbe"
+        else
+            "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true

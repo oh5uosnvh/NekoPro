@@ -9,7 +9,8 @@ fi
 
 # The crash probe needs a fresh debug install and runs before any other UI tests.
 crash_status=0
-bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroidTest --no-daemon &&
+bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroidTest --no-daemon \
+    -PforegroundCrashProbe=true &&
     bash .github/scripts/check-crash-share.sh --disposable-emulator || crash_status=$?
 
 instrumentation_status=0
@@ -24,6 +25,7 @@ extra+=,io.nekohasekai.sagernet.ui.UrlTestScrollInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupSearchInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.profile.ChainSettingsInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.ConfigEditorHandleInstrumentedTest
+extra+=,io.nekohasekai.sagernet.utils.CrashShareInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
 
 # The next Gradle invocation replaces connected test reports, including on failure.

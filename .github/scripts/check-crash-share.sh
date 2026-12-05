@@ -13,26 +13,46 @@ shell() { timeout 12s "${adb[@]}" shell "$@" | tr -d '\r'; }
     fail 'Requires a booted API 35 Android Emulator running user 0.'
 
 pkg=moe.nb4a.oh5uosnvh.mg.debug
-test_pkg="$pkg.test"
 namespace=io.nekohasekai.sagernet
 main="$pkg/$namespace.ui.MainActivity"
-junit="$test_pkg/androidx.test.runner.AndroidJUnitRunner"
-probe="$test_pkg/$namespace.utils.ForegroundCrashProbe"
+runner="$namespace.utils.ForegroundCrashProbe"
 report_dir=no_backup/crash-reports
 stamp=1700000000000
 old="crash-$stamp-1-native.log"
 fixture=$(printf 'NekoPro older build\ntimeEpochMs=%s\nsdk=35\nprocess=%s\nkind=native\nstatus=6\nimportance=100' "$stamp" "$pkg")
 app() { shell run-as "$pkg" "$@"; }
-foreground() { shell dumpsys activity activities | rg 'topResumedActivity=|mResumedActivity:'; }
-main_foreground() { foreground | rg -qF "$main"; }
-sharesheet_foreground() { foreground | rg -q '/[^ }]*(ChooserActivity|ResolverActivity)([ }]|$)'; }
+foreground() {
+    local activities
+    activities=$(shell dumpsys activity activities) || return
+    rg '^[[:space:]]*ResumedActivity:' <<< "$activities"
+}
+main_foreground() {
+    local resumed focus
+    resumed=$(foreground) || return
+    [[ $resumed == *" u0 $main "* ]] || return 1
+    focus=$(shell dumpsys window | rg 'mCurrentFocus=') || return
+    [[ $focus == *" u0 $main}"* || $focus == *" u0 $main "* ]]
+}
+sharesheet_foreground() {
+    local resumed
+    resumed=$(foreground) || return
+    rg -q ' u0 (android|com\.android\.intentresolver|com\.google\.android\.intentresolver)/[^ }]*(ChooserActivity|ResolverActivity)([ }]|$)' <<< "$resumed"
+}
 
 # Never clear/replace existing app data. Refuse an initialized target (reinstall on a fresh AVD).
 [[ $(app id -u) =~ ^[0-9]+$ ]] || fail 'Install the debuggable ossDebug APK first.'
-registrations=$(shell pm list instrumentation)
-[[ $registrations == *"instrumentation:$probe (target=$pkg)"* &&
-   $registrations == *"instrumentation:$junit (target=$pkg)"* ]] ||
-    fail 'Install the matching ossDebugAndroidTest APK first.'
+registrations=$(shell pm list instrumentation "$pkg")
+mapfile -t components < <(printf '%s\n' "$registrations" | awk -v runner="$runner" '
+    /^instrumentation:/ {
+        sub(/^instrumentation:/, "", $1)
+        split($1, component, "/")
+        if (component[2] == runner) print $1
+    }')
+if [[ ${#components[@]} != 1 ]]; then
+    printf 'Installed instrumentation for %s:\n%s\n' "$pkg" "$registrations" >&2
+    fail 'Expected exactly one registered Android crash-test runner.'
+fi
+probe=${components[0]}
 entries=$(app ls -A .)
 if rg -qv '^(cache|code_cache|lib|no_backup)$' <<< "$entries" && [[ -n $entries ]]; then
     fail 'Debug app data is not empty; use a freshly installed app on a disposable AVD.'
@@ -94,9 +114,4 @@ start_main
 [[ $(shell pidof "$pkg") != "$pid" ]] || fail 'Manual relaunch did not use a fresh UI PID.'
 check_history
 
-# Independent in-process test assertions; no real crash trigger in the JUnit test list.
-result=$(timeout 100s "${adb[@]}" shell am instrument -w --no-logcat -e class \
-    "$namespace.utils.CrashShareInstrumentedTest" "$junit" | tr -d '\r')
-[[ $result == *'OK (2 tests)'* && $result == *'INSTRUMENTATION_CODE: -1'* ]] ||
-    fail 'Share Intent/provider or historical startup instrumentation failed.'
-printf '%s\n' 'API 35: old report stayed private; foreground UI PID exited; system chooser appeared; two instrumentation tests passed.'
+printf '%s\n' 'API 35: old report stayed private; foreground UI PID exited; system chooser appeared.'

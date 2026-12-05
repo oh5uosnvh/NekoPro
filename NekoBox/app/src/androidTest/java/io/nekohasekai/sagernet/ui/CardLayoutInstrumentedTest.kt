@@ -212,15 +212,17 @@ class CardLayoutInstrumentedTest {
     }
 
     @Test fun subscriptionActionHasNoPressOverlayButRemainsAccessibleInDayAndNight() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        instrumentation.runOnMainSync {
-            val base = instrumentation.targetContext
+        ActivityScenario.launch(MainActivity::class.java).use { scenario -> scenario.onActivity { base ->
+            // View initializes accessibility node properties only after attaching to a window.
+            val window = base.window.decorView as FrameLayout
             for (nightMode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
                 val config = Configuration(base.resources.configuration).apply {
                     uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMode
                 }
                 val context = ContextThemeWrapper(base.createConfigurationContext(config), R.style.Theme_SagerNet)
                 val card = LayoutInflater.from(context).inflate(R.layout.layout_group_item, null)
+                window.addView(card)
+                assertTrue(card.isAttachedToWindow)
                 val target = requireNotNull(card.findViewById<FrameLayout>(R.id.group_subscription_action))
                 val update = requireNotNull(card.findViewById<TextView>(R.id.group_subscription_update))
                 val cancel = requireNotNull(card.findViewById<TextView>(R.id.group_subscription_cancel))
@@ -266,8 +268,9 @@ class CardLayoutInstrumentedTest {
                 assertFalse(disabled.isEnabled)
                 assertEquals(cancel.text, disabled.contentDescription)
                 assertNull(action.takeClick(clickTime))
+                window.removeView(card)
             }
-        }
+        } }
     }
 
     @Test fun groupLatencyDialogShowsBothPresetsAndCanReturnToInheritance() {

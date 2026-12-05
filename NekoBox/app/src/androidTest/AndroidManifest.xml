@@ -1,6 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Attach only to the ossDebug application ID; never installed in the product APK. -->
-    <instrumentation
-        android:name="io.nekohasekai.sagernet.utils.ForegroundCrashProbe"
-        android:targetPackage="moe.nb4a.oh5uosnvh.mg.debug" />
-</manifest>
