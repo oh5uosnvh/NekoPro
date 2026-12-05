@@ -6,6 +6,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GroupYamlSidebandsTest {
+    @Test fun visibleGroupYamlCannotReintroduceTemplateNodesOrProviders() {
+        val bean = SOCKSBean().apply {
+            initializeDefaultValues()
+            name = "Visible"
+            serverAddress = "visible.example"
+            serverPort = 1080
+        }
+        val result = GroupYamlExport.visibleGroup(listOf(bean), """
+            proxies: [{name: Hidden, type: socks5, server: hidden.example, port: 1080}]
+            proxy-providers: {foreign: {type: file, path: foreign.yml}}
+            proxy-groups:
+              - {name: Select, type: select, proxies: [Hidden, Visible, DIRECT], use: [foreign]}
+              - {name: Auto, type: url-test, include-all: true}
+        """.trimIndent(), mapOf("hosts" to mapOf("fixture.example" to "192.0.2.1")))
+        val root = GroupHosts.loadDocument(requireNotNull(result.document))
+        assertEquals(0, result.omitted)
+        val nodes = root["proxies"] as List<*>
+        assertEquals("Visible", (nodes.single() as Map<*, *>)["name"])
+        assertFalse(root.containsKey("proxy-providers"))
+        val groups = root["proxy-groups"] as List<*>
+        val select = groups[0] as Map<*, *>
+        val auto = groups[1] as Map<*, *>
+        assertEquals(listOf("Visible", "DIRECT"), select["proxies"])
+        assertFalse(select.containsKey("use"))
+        assertEquals(true, auto["include-all-proxies"])
+        assertFalse(auto.containsKey("include-all"))
+        assertNotNull(root["hosts"])
+    }
+
     private val yaml = """
         proxies: [{name: Fixture, type: socks5, server: entry.example, port: 1080}]
         dns:

@@ -760,18 +760,26 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     /** Build a single resolver snapshot for a deliberate group export. */
-    private suspend fun groupExport(groupId: Long): Pair<String, Int> =
-        withContext(Dispatchers.IO) {
+    private suspend fun groupExport(groupId: Long): Pair<String, Int> {
+        val context = requireContext().applicationContext
+        val hideFailed = DataStore.hideFailedNodeCards
+        val customFilter = DataStore.customNodeFilterEnabled
+        return withContext(Dispatchers.IO) {
             val group = SagerDatabase.groupDao.getById(groupId)
                 ?: error("The selected group no longer exists")
+            val blocked = if (customFilter) nodeFilterKeywords(context) else emptyList()
+            val selection = GroupExportSelection(groupId, null, emptySet(), hideFailed, blocked)
             val snapshot = NodeShareExport(group.effectiveNodeDnsList())
             val links = mutableListOf<String>()
             for (node in SagerDatabase.proxyDao.getByGroup(groupId)) {
                 currentCoroutineContext().ensureActive()
-                links += snapshot.link(node)
+                if (selection.includes(node.id, node.groupId, node.status, node::displayName)) {
+                    snapshot.link(node).takeIf(String::isNotBlank)?.let(links::add)
+                }
             }
             links.joinToString("\n") to snapshot.unresolvedCount
         }
+    }
 
     private val exportProfiles =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { data ->

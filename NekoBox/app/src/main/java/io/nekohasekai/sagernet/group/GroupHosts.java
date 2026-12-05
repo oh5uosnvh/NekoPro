@@ -13,9 +13,7 @@ import org.yaml.snakeyaml.events.AliasEvent;
 import java.io.StringReader;
 import java.net.IDN;
 import java.net.InetAddress;
-import java.net.URI;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /** Safe pre26 domain-mapping grammar, independent from the global DNS hosts editor. */
 public final class GroupHosts {
@@ -97,8 +94,8 @@ public final class GroupHosts {
             try {
                 if (rawKey.startsWith("\"") || rawKey.startsWith("'")) {
                     Object parsed = loadDocument("key: " + rawKey + "\n").get("key");
-                    key = pattern(parsed);
-                } else key = pattern(rawKey);
+                    key = hostsPattern(parsed);
+                } else key = hostsPattern(rawKey);
             } catch (IllegalArgumentException e) { eligible = false; break; }
             String valueText = row.substring(split + 1).trim();
             Object value;
@@ -135,7 +132,7 @@ public final class GroupHosts {
     private static void readHosts(Object value, Map<String, List<String>> target) {
         if (value == null) return;
         for (Map.Entry<?, ?> entry : asMap(value, "hosts").entrySet()) {
-            String key = pattern(entry.getKey());
+            String key = hostsPattern(entry.getKey());
             Object v = entry.getValue();
             List<?> input = v instanceof List ? (List<?>) v : Collections.singletonList(v);
             if (input.isEmpty() || input.size() > 64) throw invalid("hosts needs 1..64 IPs or one domain alias");
@@ -177,6 +174,8 @@ public final class GroupHosts {
         if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
         try { s = IDN.toASCII(s).toLowerCase(Locale.ROOT); }
         catch (IllegalArgumentException e) { throw invalid("Invalid domain"); }
+        // IDNA also recognizes Unicode separators, including the root dot.
+        if (s.endsWith(".") && !raw.trim().endsWith(".")) s = s.substring(0, s.length() - 1);
         if (s.isEmpty() || s.length() > 253) throw invalid("Invalid domain");
         for (String label : s.split("\\.", -1)) {
             if (label.isEmpty() || label.length() > 63 || !label.matches("[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?")) throw invalid("Invalid domain");
@@ -190,8 +189,33 @@ public final class GroupHosts {
         String name = domain(s.substring(prefix.length()));
         return prefix + name;
     }
+    /** Hosts-only grammar: a non-DNS alias is a literal key, never a DNS/wildcard pattern. */
+    public static String hostsPattern(Object raw) {
+        if (!(raw instanceof String)) throw invalid("Hosts source must be a string");
+        String value = ((String) raw).trim();
+        if (isWildcard(value)) return pattern(value);
+        try {
+            return domain(value);
+        } catch (IllegalArgumentException e) {
+            // Keep free labels exact. Do not admit URLs, addresses with ports, wildcard
+            // syntax, or control characters into the text alias namespace.
+            if (value.isEmpty() || value.length() > 253 || value.matches(".*[\\p{Cc}:/\\\\*?#].*") ||
+                    value.codePoints().anyMatch(Character::isISOControl)) throw invalid("Invalid Hosts source alias");
+            return value;
+        }
+    }
+    private static boolean isWildcard(String key) {
+        return key.startsWith("+.") || key.startsWith("*.") || key.startsWith(".");
+    }
+    /** Only DNS-compatible keys may be serialized into the neko-policy transport. */
+    public static boolean isDnsPattern(String key) {
+        try { return key.equals(pattern(key)); }
+        catch (IllegalArgumentException e) { return false; }
+    }
     public static boolean matches(String pattern, String host) {
-        String name = domain(host);
+        return matchesDomain(pattern, domain(host));
+    }
+    private static boolean matchesDomain(String pattern, String name) {
         if (pattern.startsWith("+.")) {
             String suffix = pattern.substring(2);
             return name.equals(suffix) || name.endsWith("." + suffix);
@@ -210,11 +234,22 @@ public final class GroupHosts {
         return key.replaceFirst("^[+*]?\\.", "").length() * 4 + (key.startsWith("*.") ? 2 : key.startsWith(".") ? 1 : 0);
     }
     public static String bestMatch(Map<String, ?> map, String host) {
+        if (map.isEmpty()) return null;
+        String name = domain(host);
+        if (map.containsKey(name)) return name;
         String best = null;
         for (String key : map.keySet()) {
-            if (matches(key, host) && (best == null || specificity(key) > specificity(best))) best = key;
+            if (isWildcard(key) && matchesDomain(key, name) && (best == null || specificity(key) > specificity(best))) best = key;
         }
         return best;
+    }
+    public static String bestHostMatch(Map<String, ?> hosts, String host) {
+        if (hosts.isEmpty() || host == null) return null;
+        try { return bestMatch(hosts, host); }
+        catch (IllegalArgumentException e) {
+            String exact = host.trim();
+            return hosts.containsKey(exact) && !isWildcard(exact) ? exact : null;
+        }
     }
     /** Keep only hosts entries that can apply to one of the given node server domains. */
     public static Map<String, List<String>> nodeRelevantHosts(Map<String, List<String>> hosts, Collection<String> nodeDomains) {
@@ -224,13 +259,8 @@ public final class GroupHosts {
             if (raw == null) continue;
             String node = raw.trim();
             if (node.isEmpty() || isIp(node)) continue;
-            try {
-                node = domain(node);
-            } catch (IllegalArgumentException e) {
-                continue;
-            }
             for (int depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
-                String key = bestMatch(hosts, node);
+                String key = bestHostMatch(hosts, node);
                 if (key == null || result.containsKey(key)) break;
                 List<String> values = hosts.get(key);
                 result.put(key, values);
@@ -249,7 +279,7 @@ public final class GroupHosts {
                 if (seen.size() > MAX_ALIAS_DEPTH) throw invalid("hosts alias chain exceeds 16 levels");
                 List<String> value = hosts.get(key);
                 if (value.size() != 1 || isIp(value.get(0))) break;
-                key = bestMatch(hosts, value.get(0));
+                key = bestHostMatch(hosts, value.get(0));
             }
         }
     }

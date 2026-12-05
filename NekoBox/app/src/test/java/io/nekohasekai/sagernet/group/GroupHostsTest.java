@@ -51,6 +51,22 @@ public class GroupHostsTest {
         assertEquals(2, imported.size());
         assertTrue(GroupHosts.fromImportedFile("dns:\n  use-hosts: true\nproxies: []", Arrays.asList("first.example")).isEmpty());
     }
+    @Test public void unicodeAndFreeAliasesUseExactHostsKeysWithoutRelaxingDnsPolicies() {
+        String idn = java.net.IDN.toASCII("测试yyds.com");
+        Map<String, List<String>> hosts = GroupHosts.parseHosts("测试yyds.com:target.example\n测试yyds:192.0.2.8\n测试 节点:192.0.2.9\n*.com:192.0.2.4");
+        assertEquals(idn, GroupHosts.bestHostMatch(hosts, " 测试YYDS.COM。 "));
+        assertEquals(idn, GroupHosts.bestHostMatch(hosts, idn));
+        assertEquals(GroupHosts.domain("测试yyds"), GroupHosts.bestHostMatch(hosts, "测试yyds"));
+        assertEquals("测试 节点", GroupHosts.bestHostMatch(hosts, " 测试 节点 "));
+        assertNull(GroupHosts.bestHostMatch(hosts, "另一个测试 节点"));
+        assertNull(GroupHosts.bestHostMatch(hosts, "测试 节点.com"));
+        assertFalse(GroupHosts.isDnsPattern("测试 节点"));
+        assertThrows(IllegalArgumentException.class, () -> GroupHosts.pattern("测试 节点"));
+        assertThrows(IllegalArgumentException.class, () -> GroupHosts.parseHosts("alias.example:测试 节点"));
+        assertThrows(IllegalArgumentException.class, () -> GroupHosts.parseHosts("测试yyds.com:192.0.2.8\n" + idn + ":192.0.2.9"));
+        assertEquals(List.of("192.0.2.9"), GroupHosts.nodeRelevantHosts(hosts, List.of("测试 节点")).get("测试 节点"));
+        assertEquals(hosts, GroupHosts.parseHosts(GroupHosts.dump(hosts)));
+    }
     @Test public void limitsAliasDepthAndEntrySize() {
         StringBuilder cyclic = new StringBuilder();
         for (int i=0;i<18;i++) cyclic.append("n").append(i).append(".test: n").append(i+1).append(".test\n");

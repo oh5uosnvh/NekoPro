@@ -49,7 +49,7 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
         hosts: Map<String, List<String>> = emptyMap(),
         policy: GroupDnsPolicy = GroupDnsPolicy.Empty,
     ): String {
-        val effectiveHosts = if (forExport) emptyMap() else hosts
+        val effectiveHosts = if (forExport) emptyMap() else hosts.filterKeys(GroupHosts::isDnsPattern)
         if (forExport && addresses.isEmpty()) return "dns-direct"
         val resolver = resolvers.getOrPut(groupId) {
             val tag = "dns-group-$groupId"
@@ -67,7 +67,7 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
                 validAddresses.add(address)
                 endpoints.add(endpoint)
             }
-            require(endpoints.isNotEmpty() || effectiveHosts.isNotEmpty() || !policy.isEmpty) { "no valid group DNS endpoint" }
+            require(endpoints.isNotEmpty() || hosts.isNotEmpty() || !policy.isEmpty) { "no valid group DNS endpoint" }
             val emittedServers = when {
                 !forExport && !policy.isEmpty -> policyServers(tag, policy, effectiveHosts,
                     endpoints, fallback = "dns-direct", node = true)
@@ -89,6 +89,11 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
                         _hack_config_map["hosts"] = effectiveHosts
                     }
                 }
+                endpoints.isEmpty() -> listOf(DNSServerOptions().apply {
+                    type = "neko-policy"
+                    this.tag = tag
+                    _hack_config_map["fallback"] = listOf("dns-direct")
+                })
                 endpoints.size == 1 || forExport -> {
                     // Upstream sing-box 1.14 does not implement NekoPro's `type: "fallback"` transport;
                     // exported configs keep only the primary standard endpoint under the group tag.
@@ -128,10 +133,11 @@ internal class GroupNodeDnsPlan(private val warn: (String) -> Unit = {}) {
         hosts: Map<String, List<String>>,
         fallback: String,
     ): Pair<List<DNSServerOptions>, List<DNSRule_DefaultOptions>> {
-        val keys = (hosts.keys + policy.rules.keys).distinct()
+        val dnsHosts = hosts.filterKeys(GroupHosts::isDnsPattern)
+        val keys = (dnsHosts.keys + policy.rules.keys).distinct()
         if (keys.isEmpty()) return emptyList<DNSServerOptions>() to emptyList()
         val tag = "dns-group-hosts-general"
-        return policyServers(tag, policy, hosts, emptyList(), fallback, node = false) to listOf(
+        return policyServers(tag, policy, dnsHosts, emptyList(), fallback, node = false) to listOf(
             DNSRule_DefaultOptions().apply {
                 server = tag
                 action = "route"

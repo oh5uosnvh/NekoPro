@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.fmt
 
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupHostMapping
 import io.nekohasekai.sagernet.group.GroupHosts
 import moe.matsuri.nb4a.SingBoxOptions.*
 import moe.matsuri.nb4a.utils.JavaUtil.gson
@@ -16,10 +17,12 @@ internal class TcpEntryDnsConfig private constructor(
     val resolverTag: String get() = "dns-group-$groupId"
     val hasScopedPolicy: Boolean get() = !policy.isEmpty
 
-    fun forHost(host: String): String? {
+    fun dialTarget(host: String): String? = GroupHostMapping.textAliasTarget(host, hosts)
+
+    fun forHost(host: String, mapped: Boolean = false): String? {
         if (GroupHosts.isIp(host)) return null
         val name = runCatching { GroupHosts.domain(host) }.getOrNull() ?: return null
-        if (!policy.matchesNode(name) && GroupHosts.bestMatch(hosts, name) == null) return null
+        if (!mapped && !policy.matchesNode(name) && GroupHosts.bestHostMatch(hosts, name) == null) return null
         val plan = GroupNodeDnsPlan()
         plan.bind(groupId, legacyResolvers, name, hosts = hosts, policy = policy)
         return gson.toJson(MyOptions().apply {

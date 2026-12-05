@@ -113,7 +113,7 @@ internal class GroupYamlSidebands private constructor(
             if (fresh.isNullOrEmpty()) return old
             val merged = linkedMapOf<Any?, Any?>().apply { putAll(old) }
             val oldKeys = if (canonicalizeHosts) old.keys.mapNotNull { key ->
-                runCatching { GroupHosts.pattern(key) to key }.getOrNull()
+                runCatching { GroupHosts.hostsPattern(key) to key }.getOrNull()
             }.toMap() else emptyMap()
             for ((key, value) in fresh) {
                 // An empty collection / absent scalar does not delete the corresponding setting.
@@ -122,7 +122,7 @@ internal class GroupYamlSidebands private constructor(
                     continue
                 }
                 val target = if (canonicalizeHosts) {
-                    runCatching { oldKeys[GroupHosts.pattern(key)] }.getOrNull() ?: key
+                    runCatching { oldKeys[GroupHosts.hostsPattern(key)] }.getOrNull() ?: key
                 } else key
                 merged[target] = value
             }

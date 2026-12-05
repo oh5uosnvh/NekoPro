@@ -349,8 +349,8 @@ fun buildConfig(
                     groupHostsCache.getOrPut(entityGroup.id) { environment.groupHosts(entityGroup) }
                 val sourceBean = proxyEntity.requireBean()
                 val external = proxyEntity.needExternal()
-                // ⇆ only changes the persisted card. The original logical server continues to
-                // supply implicit TLS/ECH/HTTP identity; the scoped resolver changes the dial IP.
+                // ⇆ only changes the persisted card. Build from the logical protocol settings;
+                // the runtime dial target is chosen independently of address persistence.
                 val logicalBean = GroupHostMapping.forBuild(sourceBean)
                 val bean = if (external && logicalBean === sourceBean) sourceBean.clone() else logicalBean
                 if (bean is ConfigBean) bean.refreshOutboundAddress()
@@ -374,6 +374,7 @@ fun buildConfig(
                 val entryHost = entryHosts.firstOrNull().orEmpty()
                 val entryDomainHosts = entryHosts.filter { !SingBoxDnsServerParser.isIpLiteral(it) }
                 val entryIsDomain = entryDomainHosts.isNotEmpty()
+                val textAliasTarget = GroupHostMapping.textAliasTarget(entryHost, groupHosts)
                 if (entryIsDomain && !hasGroupResolver) {
                     entryDomainHosts.forEach(groupNodeDnsPlan::registerDefaultDomain)
                     if (entityGroup?.requiresNodeDnsAdoption() == true) {
@@ -501,6 +502,11 @@ fun buildConfig(
                     }
                 }
 
+                if (external && textAliasTarget != null) {
+                    // Keep an encodable logical identity for plugins; a free-text alias is
+                    // not an implicit TLS/HTTP name. Explicit plugin credentials are untouched.
+                    bean.serverAddress = GroupHostMapping.dnsIdentity(entryHost) ?: textAliasTarget
+                }
                 val customBasicMap = (currentOutbound as? CustomSingBoxOption)?.getBasicMap()
                 val customType = (customBasicMap?.get("type") as? String)?.lowercase()
                 val isNonDialerCustom = customType != null && customType in nonDialerCustomTypes
@@ -558,7 +564,7 @@ fun buildConfig(
                 // External proxy need a dokodemo-door inbound to forward the traffic
                 // For external proxy software, their traffic must goes to v2ray-core to use protected fd.
                 if (external) {
-                    bean.finalAddress = GroupHostMapping.dialAddress(entryHost, groupHosts) ?: bean.serverAddress
+                    bean.finalAddress = textAliasTarget ?: GroupHostMapping.dialAddress(entryHost, groupHosts) ?: bean.serverAddress
                     bean.finalPort = bean.serverPort!!
                 }
                 val externalGroupResolverTag = if (external && hasGroupResolver && (!forExport || entryIsDomain)) {
@@ -604,14 +610,16 @@ fun buildConfig(
                             listen_port = mappingPort
                             tag = "$chainTag-mapping-${proxyEntity.id}"
 
-                            override_address = bean.serverAddress
+                            override_address = textAliasTarget ?: bean.serverAddress
                             override_port = bean.serverPort
 
                             pastInboundTag = tag
 
                             // Resolve before handing the plugin destination to direct or to the
                             // next chain hop. Otherwise that hop can resolve the alias elsewhere.
-                            if (externalGroupResolverTag != null && entryIsDomain) {
+                            if (externalGroupResolverTag != null && entryIsDomain &&
+                                (textAliasTarget == null || !SingBoxDnsServerParser.isIpLiteral(textAliasTarget))
+                            ) {
                                 route.rules.add(Rule_DefaultOptions().apply {
                                     inbound = listOf(tag)
                                     action = "resolve"
@@ -628,8 +636,13 @@ fun buildConfig(
                     }
                 }
 
-                val isWireGuardCustom = currentOutbound is CustomSingBoxOption && customType == "wireguard"
-                if (currentOutbound is Endpoint || isWireGuardCustom) {
+                val isEndpoint = currentOutbound is Endpoint || customType == "wireguard"
+                if (!external && !isNonDialerCustom && groupHosts.isNotEmpty()) {
+                    currentOutbound.transformSerializedMap = java.util.function.Consumer {
+                        applyTextAliasDialTargets(it, groupHosts, isEndpoint)
+                    }
+                }
+                if (isEndpoint) {
                     if (endpoints == null) endpoints = mutableListOf()
                     endpoints.add(currentOutbound)
                 } else {

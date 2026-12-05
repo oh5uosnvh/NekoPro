@@ -83,9 +83,10 @@ internal object GroupYamlDocument {
         template: String?, generated: List<Map<String, Any?>>, editor: Boolean = false,
         retainedFields: Map<*, *> = emptyMap<Any?, Any?>(),
         sidebandOverrides: Map<String, Any?> = emptyMap(),
+        visibleGroupOnly: Boolean = false,
     ): String {
         val config = readTemplate(template)
-        val nodes = config.objects("proxies")
+        val nodes = if (visibleGroupOnly) emptyList() else config.objects("proxies")
         val groups = config.objects("proxy-groups")
         if (editor) {
             // Unlike a standalone export, the editor can apply this text back to the group.
@@ -104,7 +105,19 @@ internal object GroupYamlDocument {
             }
         }
 
+        val allowed = if (visibleGroupOnly) {
+            config.remove("proxy-providers")
+            reservedNames + groups.mapNotNull { it["name"] as? String } +
+                (config["proxies"] as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
+        } else null
         for (group in groups) {
+            if (allowed != null) {
+                val members = group["proxies"] as? List<*>
+                if (members != null) group["proxies"] = members.filter { it in allowed }
+                group.remove("use")
+                group.remove("include-all-providers")
+                if (group.remove("include-all") == true) group["include-all-proxies"] = true
+            }
             // Empty groups are template slots. Leave explicit members, provider sources, and
             // include-all choices in place. Mihomo applies its own filters to automatic membership.
             if (group.isEmptyList("proxies") && group.isEmptyList("use") &&

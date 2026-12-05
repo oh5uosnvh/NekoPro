@@ -70,13 +70,19 @@ internal object GroupYamlExport {
 
     fun build(beans: List<AbstractBean>, template: String? = null): Result = build(beans.asSequence(), { template })
 
+    // Explicit group exports use only their selected database rows. Conversion scripts
+    // and template providers can introduce extra nodes, so they are not node sources here.
+    fun visibleGroup(beans: List<AbstractBean>, template: String, sidebands: Map<String, Any?>): Result =
+        build(beans.asSequence(), { template }, sidebandOverrides = sidebands, visibleGroupOnly = true)
+
     private fun build(
         beans: Sequence<AbstractBean>, readTemplate: () -> String?, script: GroupYamlScript? = null,
         sidebandOverrides: Map<String, Any?> = emptyMap(),
+        visibleGroupOnly: Boolean = false,
     ): Result {
         var omitted = 0
         val proxies = beans.mapNotNull { bean -> convert(bean).also { if (it == null) omitted++ } }.toList()
-        return finish(proxies, omitted, readTemplate, script, sidebandOverrides)
+        return finish(proxies, omitted, readTemplate, script, sidebandOverrides, visibleGroupOnly)
     }
 
     internal fun convert(original: AbstractBean): MutableMap<String, Any>? {
@@ -87,12 +93,14 @@ internal object GroupYamlExport {
     private fun finish(
         proxies: List<Map<String, Any?>>, omitted: Int, readTemplate: () -> String?, script: GroupYamlScript?,
         sidebandOverrides: Map<String, Any?>,
+        visibleGroupOnly: Boolean = false,
     ): Result {
         val nodes = script?.nodes(proxies) ?: proxies
         val lost = omitted + (proxies.size - nodes.size).coerceAtLeast(0)
         if (nodes.isEmpty()) return Result(null, lost)
         val notice = if (lost == 0) "" else "# Omitted $lost node(s) that could not be converted faithfully.\n"
-        return Result(notice + GroupYamlDocument.render(readTemplate(), nodes, sidebandOverrides = sidebandOverrides), lost)
+        return Result(notice + GroupYamlDocument.render(readTemplate(), nodes,
+            sidebandOverrides = sidebandOverrides, visibleGroupOnly = visibleGroupOnly), lost)
     }
 
     private fun proxy(bean: AbstractBean): MutableMap<String, Any>? {

@@ -8,18 +8,29 @@ import moe.matsuri.nb4a.proxy.config.ConfigBean
 object GroupHostMapping {
     private fun targets(original: String, hosts: Map<String, List<String>>): List<String> {
         if (hosts.isEmpty() || GroupHosts.isIp(original)) return emptyList()
-        var name = runCatching { GroupHosts.domain(original) }.getOrNull() ?: return emptyList()
-        val start = name
+        var name = original.trim()
+        var matched = false
         val seen = hashSetOf<String>()
-        while (seen.add(name)) {
-            val key = GroupHosts.bestMatch(hosts, name) ?: return listOf(name).filter { it != start }
-            if (seen.size > 16) return emptyList()
+        while (true) {
+            val key = GroupHosts.bestHostMatch(hosts, name) ?: return if (matched) listOf(name) else emptyList()
+            if (!seen.add(key) || seen.size > 16) return emptyList()
+            matched = true
             val values = hosts.getValue(key)
             if (values.all(GroupHosts::isIp)) return values
             name = values.single()
         }
-        return emptyList()
     }
+
+    /** Text and IDN entries cannot use raw A as a core DNS name. Ordinary DNS
+     * names keep their scoped resolver path (including multiple address answers). */
+    internal fun textAliasTarget(original: String, hosts: Map<String, List<String>>): String? {
+        if (hosts.isEmpty() || GroupHosts.isIp(original.trim())) return null
+        val domain = dnsIdentity(original)
+        val textual = domain == null || '.' !in domain || domain.split('.').any { it.startsWith("xn--") }
+        return if (textual) dialAddress(original, hosts) else null
+    }
+
+    internal fun dnsIdentity(original: String): String? = runCatching { GroupHosts.domain(original) }.getOrNull()
 
     /** One target for the card's ⇆ display and raw sockets outside the core resolver. */
     internal fun dialAddress(original: String, hosts: Map<String, List<String>>): String? =
@@ -66,7 +77,8 @@ object GroupHostMapping {
             changed = true
         }
         val original = bean.serverAddress?.takeIf { it.isNotBlank() } ?: return changed
-        if (!enabled || !bean.canMapping() || GroupHosts.isIp(original)) return changed
+        if (!enabled || GroupHosts.isIp(original)) return changed
+        if (!bean.canMapping() && textAliasTarget(original, hosts) == null) return changed
         val address = dialAddress(original, hosts) ?: return changed
         bean.mappedOriginalAddress = original
         bean.mappedTargetAddress = address

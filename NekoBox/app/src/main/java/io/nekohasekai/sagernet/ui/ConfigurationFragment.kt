@@ -1395,14 +1395,26 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (isBrowsingDuplicates) return
         val context = requireContext()
 
-        fun export(action: (LongArray?) -> Unit) {
-            if (searchQueryText.isBlank()) {
-                action(null)
-                return
+        fun export(action: (GroupExportSelection) -> Unit) {
+            val query = searchQueryText
+            val matches = if (query.isBlank()) null else {
+                val source = getCurrentGroupFragment()?.adapter
+                val global = searchScope.current == SearchScopeController.Scope.GLOBAL
+                source?.exportMatches(group.id, query, global) ?: run {
+                    snackbar(R.string.node_export_search_pending).show()
+                    return
+                }
             }
-            val source = getCurrentGroupFragment()?.adapter
-            val matches = source?.exportMatches(group.id, searchQueryText, searchScope.current == SearchScopeController.Scope.GLOBAL)
-            if (matches == null) snackbar(R.string.node_export_search_pending).show() else action(matches)
+            val hideFailed = DataStore.hideFailedNodeCards
+            val customFilter = DataStore.customNodeFilterEnabled
+            val hiddenIds = pendingNodeDeletion.hiddenIds
+            val owner = viewLifecycleOwnerLiveData.value ?: return
+            owner.lifecycleScope.launch {
+                val blocked = if (customFilter) withContext(Dispatchers.IO) {
+                    nodeFilterKeywords(context.applicationContext)
+                } else emptyList()
+                action(GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked))
+            }
         }
 
         fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -1499,17 +1511,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         addRow { dashedDivider() }
         addRow {
             menuItem(getString(R.string.action_export_clipboard)) {
-                export { groupActions.toClipboard(group.id, group.displayName(), it) }
+                export { groupActions.toClipboard(group.displayName(), it) }
             }
         }
         addRow {
             menuItem(getString(R.string.action_export_file)) {
-                export { groupActions.toFile(group.id, group.displayName(), it) }
+                export { groupActions.toFile(group.displayName(), it) }
             }
         }
         addRow {
             menuItem(getString(R.string.group_export_yaml)) {
-                export { groupActions.toYaml(group.id, group.displayName(), it) }
+                export { groupActions.toYaml(group.displayName(), it) }
             }
         }
         addRow { dashedDivider() }
@@ -1992,8 +2004,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             ?: return@run // Deleted or moved before this worker acquired a slot.
                         previousPing = profile.ping
                         val ping = if (tcp != null) {
-                            val bean = profile.requireBean()
-                            tcp.doTest(bean.serverAddress.orEmpty(), bean.serverPort!!)
+                            tcp.doTest(profile.requireBean())
                         } else checkNotNull(url).doTest(profile)
                         LatencyMeasurement(id, 1, ping, "")
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2404,7 +2415,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         fun checkOrderMenu() {
             if (select || isDuplicateBrowse || !::proxyGroup.isInitialized) return
 
-            val pf = requireParentFragment() as? ToolbarFragment ?: return
+            val pf = parentFragment as? ToolbarFragment ?: return
             val menu = pf.toolbar.menu
             val origin = menu.findItem(R.id.action_order_origin)
             val byName = menu.findItem(R.id.action_order_by_name)
@@ -2466,6 +2477,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                     ?: savedInstanceState?.getParcelable<ProxyGroup>("proxyGroup")?.id ?: return
                 viewLifecycleOwner.lifecycleScope.launch {
                     val restored = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(id) } ?: return@launch
+                    ensureActive()
+                    if (!isAdded || this@GroupFragment.view !== view) return@launch
                     proxyGroup = restored
                     bindGroupView(view)
                     if (isResumed) checkOrderMenu()
@@ -2474,6 +2487,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         private fun bindGroupView(view: View) {
+            if (!isAdded || this.view !== view) return
             cancelCardDrag()
             cardTouchHelper?.attachToRecyclerView(null)
             adapter?.let {
@@ -2489,7 +2503,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             applyBottomPadding(ViewCompat.getRootWindowInsets(list))
             ViewCompat.requestApplyInsets(list)
-            baseCardTopPadding = resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
+            baseCardTopPadding = list.resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
             val parent = parentFragment as? ConfigurationFragment
             applyGroupHeader(parent?.groupHeaderHeight ?: 0, parent?.groupCapsuleBottom ?: 0)
             applyLayoutMode()

@@ -3,9 +3,11 @@ package io.nekohasekai.sagernet.bg.proto
 import android.os.SystemClock
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
 import io.nekohasekai.sagernet.fmt.TcpEntryDnsConfig
 import io.nekohasekai.sagernet.ipinfo.IpInfoStore
+import io.nekohasekai.sagernet.group.GroupHostMapping
 import io.nekohasekai.sagernet.ktx.isIpAddress
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
@@ -18,11 +20,17 @@ internal class TcpLatencyTest(group: ProxyGroup, private val timeoutMs: Int) {
 
     class NameNotResolved : Exception()
 
-    suspend fun doTest(host: String, port: Int): Int {
+    suspend fun doTest(bean: AbstractBean): Int {
+        val original = GroupHostMapping.originalAddress(bean).orEmpty()
+        val mapped = dns.dialTarget(original)
+        // Legacy persisted mappings may still provide a literal TCP target. Never
+        // resolve a mapped textual A through the physical network's system DNS.
+        val host = mapped ?: bean.serverAddress.orEmpty()
+        val port = bean.serverPort!!
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         return withTimeoutOrNull(timeoutMs.toLong()) {
             val address = if (host.isIpAddress()) host else {
-                val scoped = dns.forHost(host)
+                val scoped = dns.forHost(host, mapped = mapped != null)
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining <= 0) throw SocketTimeoutException()
                 when {

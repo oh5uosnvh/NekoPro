@@ -8,6 +8,8 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
+import io.nekohasekai.sagernet.group.GroupHostMapping
+import io.nekohasekai.sagernet.group.GroupHosts
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -63,7 +65,7 @@ class GroupHostsConfigTest {
         if (!directory.isNullOrBlank()) {
             val dir = java.io.File(directory).apply { mkdirs() }
             val mode = if (test) "test" else if (export) "export" else "connection"
-            java.io.File(dir, "group-hosts-${group.id}-${group.applyHosts}-$mode.json").writeText(result.config)
+            java.io.File(dir, "group-hosts-${group.id}-${group.applyHosts}-${group.rewriteHosts}-$mode.json").writeText(result.config)
         }
         return root
     }
@@ -90,6 +92,58 @@ class GroupHostsConfigTest {
             assertEquals("", original.host)
             assertTrue(root.getAsJsonObject("dns").getAsJsonArray("servers").any { it.asJsonObject["type"].asString == "neko-policy" })
         }
+    }
+
+    @Test fun textualAliasesDialTheirTargetsInVpnAndUrlTestRegardlessOfPersistence() {
+        val cases = listOf("测试yyds.com" to "192.0.2.19", "测试yyds" to "dial.example.test", "测试 节点" to "2001:db8::19")
+        cases.forEachIndexed { i, (alias, target) ->
+            val targetText = if (':' in target) "'$target'" else target
+            for (rewrite in listOf(false, true)) for (forTest in listOf(false, true)) {
+                val group = ProxyGroup(id = 41L + i, rewriteHosts = rewrite, hostsOverride = "$alias:$targetText",
+                    dohOverride = "proxy-server-nameserver-policy: {dial.example.test: 'https://resolver.example.test/dns-query'}")
+                val profile = bean().apply {
+                    serverAddress = alias
+                    if (i != 0) {
+                        sni = "tls.example.test"
+                        host = "ws.example.test"
+                    }
+                }
+                if (rewrite) assertTrue(GroupHostMapping.rewrite(profile, GroupHosts.parseHosts(group.hostsOverride), true))
+                val out = outbound(build(group, profile, forTest))
+                assertEquals(target, out["server"].asString)
+                assertEquals("dns-group-${group.id}", out["domain_resolver"].asString)
+                assertEquals("fixture-only", out["password"].asString)
+                val identity = GroupHostMapping.dnsIdentity(alias)
+                assertEquals(if (i == 0) identity else "tls.example.test", out.getAsJsonObject("tls")["server_name"].asString)
+                assertEquals(if (i == 0) "$identity:443" else "ws.example.test",
+                    out.getAsJsonObject("transport").getAsJsonObject("headers")["Host"].asString)
+                assertEquals(if (rewrite) target else alias, profile.serverAddress)
+                assertEquals(if (i == 0) "" else "tls.example.test", profile.sni)
+                assertEquals(if (i == 0) "" else "ws.example.test", profile.host)
+                val tcp = TcpEntryDnsConfig.load(group, Environment(group))
+                assertEquals(target, tcp.dialTarget(GroupHostMapping.originalAddress(profile).orEmpty()))
+                if (i == 1) {
+                    val config = JsonParser.parseString(requireNotNull(tcp.forHost(target, mapped = true))).asJsonObject
+                    val resolver = config.getAsJsonObject("dns").getAsJsonArray("servers").map { it.asJsonObject }
+                        .single { it["tag"].asString == tcp.resolverTag }
+                    assertEquals(target, resolver.getAsJsonArray("server_rules").single().asJsonObject["pattern"].asString)
+                }
+            }
+        }
+    }
+
+    @Test fun textAliasMappingRespectsCustomServerAndIdentityAfterTheOutboundMerge() {
+        val group = ProxyGroup(id = 44, hostsOverride = "测试yyds.com:192.0.2.21")
+        val input = bean().apply {
+            customOutboundJson = """{"server":"测试yyds.com","tls":{"server_name":"custom.example.test"},"transport":{"headers":{"hOSt":"front.example.test"}}}"""
+        }
+        val out = outbound(build(group, input, true))
+        assertEquals("192.0.2.21", out["server"].asString)
+        assertEquals("custom.example.test", out.getAsJsonObject("tls")["server_name"].asString)
+        val headers = out.getAsJsonObject("transport").getAsJsonObject("headers")
+        assertEquals("front.example.test", headers["hOSt"].asString)
+        assertFalse(headers.has("Host"))
+        assertEquals("node.example", input.serverAddress)
     }
 
     @Test fun multipleAddressesRemainInResolverAndPrivateDohKeepsOrderedBackups() {
