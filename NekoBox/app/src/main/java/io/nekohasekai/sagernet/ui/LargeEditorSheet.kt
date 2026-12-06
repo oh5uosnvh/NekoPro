@@ -94,6 +94,7 @@ internal open class RoundedBottomSheet(
         parentScrim?.setBounds(0, 0, view.width, view.height)
     }
     private var parentScrimShown = false
+    private var parentLift = 0
     private val backdrop: FrameLayout = object : FrameLayout(activity) {
         private val anchorLayout = ViewTreeObserver.OnGlobalLayoutListener { requestLayout() }
         private var parentTree: ViewTreeObserver? = null
@@ -269,9 +270,16 @@ internal open class RoundedBottomSheet(
             parentPanel.overlay.add(scrim)
             parentPanel.addOnLayoutChangeListener(resizeScrim)
         } else {
+            liftParent(0)
             parentPanel.removeOnLayoutChangeListener(resizeScrim)
             parentPanel.overlay.remove(scrim)
         }
+    }
+
+    private fun liftParent(pixels: Int) {
+        if (parentLift == pixels) return
+        parentSheet?.panel?.translationY = -pixels.toFloat()
+        parentLift = pixels
     }
 
     private fun updatePanelMargins(container: View, height: Int) {
@@ -292,6 +300,8 @@ internal open class RoundedBottomSheet(
             if (panel.paddingBottom != frame.bottomPadding) panel.setPadding(0, 0, 0, frame.bottomPadding)
             return
         }
+        val bottom = maxOf(ime.bottom, bars.bottom) + bottomMargin
+        val safeTop = bars.top + bottomMargin
         val anchorBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
             // A manager row can be partly clipped by its details scroller on short screens.
             val bottom = when {
@@ -302,10 +312,21 @@ internal open class RoundedBottomSheet(
             container.getLocationOnScreen(screenPosition)
             val windowTop = screenPosition[1]
             it.getLocationOnScreen(screenPosition)
-            screenPosition[1] + bottom - windowTop
+            val measured = screenPosition[1] + bottom - windowTop
+            if (parentSheet == null || height <= 0 || !parentScrimShown) measured else {
+                // Lift the dimmed parent just enough to leave room for both a readable
+                // candidate list and its fixed controls, without covering its action row.
+                val availableBottom = height - maxOf(ime.bottom, bars.bottom) - bottomMargin
+                val minimum = context.editorDp(224)
+                val unshifted = measured + parentLift
+                parentSheet.panel.getLocationOnScreen(screenPosition)
+                val parentTop = screenPosition[1] - windowTop + parentLift
+                val lift = (unshifted + bottomMargin + minimum - availableBottom)
+                    .coerceIn(0, (parentTop - safeTop).coerceAtLeast(0))
+                liftParent(lift)
+                unshifted - lift
+            }
         } ?: (bars.top + context.editorDp(56))
-        val bottom = maxOf(ime.bottom, bars.bottom) + bottomMargin
-        val safeTop = bars.top + bottomMargin
         var top = maxOf(anchorBottom + bottomMargin, safeTop)
         if (height > 0) {
             val available = (height - bottom - safeTop).coerceAtLeast(0)
