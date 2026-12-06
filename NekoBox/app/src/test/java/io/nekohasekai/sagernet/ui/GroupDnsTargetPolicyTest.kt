@@ -23,15 +23,15 @@ class GroupDnsTargetPolicyTest {
         )) {
             val source = LocalGroupDnsSource.fromSnapshot(snapshot)
             assertNull(source)
-            assertTrue(GroupDnsTargetPolicy.canPick(group, source?.dnsCandidates(), false))
-            assertFalse(GroupDnsTargetPolicy.canPick(group.copy(dohOverride = null, hostsOverride = null), null, false))
+            assertTrue(GroupDnsTargetPolicy.canPick(group, source) { emptyList() })
+            assertFalse(GroupDnsTargetPolicy.canPick(group.copy(dohOverride = null, hostsOverride = null), null) { emptyList() })
         }
         val retained = requireNotNull(LocalGroupDnsSource.fromSnapshot(
             StoredSubscriptionConfig(1, links, "", 1, editorYaml = policy + proxies),
         ))
         assertEquals(policy + proxies, retained.text)
-        assertTrue(GroupDnsTargetPolicy.canPick(group, retained.dnsCandidates(), false))
-        assertFalse(GroupDnsTargetPolicy.canPick(group.copy(type = -999), retained.dnsCandidates(), true))
+        assertTrue(GroupDnsTargetPolicy.canPick(group.copy(dohOverride = null, hostsOverride = null), retained) { retained.inlineNodes })
+        assertFalse(GroupDnsTargetPolicy.canPick(group.copy(type = -999), retained) { retained.inlineNodes })
     }
 
     @Test fun genericResolversDoNotQualifyButMatchingTcpSuffixDoes() {
@@ -39,15 +39,22 @@ class GroupDnsTargetPolicyTest {
         for (header in listOf("", "dns: {enable: false, nameserver-policy: {node.example: tcp://192.0.2.53}}\n",
             "dns: {nameserver: [https://doh.pub/dns-query], fallback: [tls://1.1.1.1:853], default-nameserver: [119.29.29.29]}\n",
             "dns: {nameserver-policy: {unrelated.example: tcp://192.0.2.53}}\n",
-            "dns: {nameserver-policy: {node.example: system}}\n")) {
+            "dns: {nameserver-policy: {node.example: system}}\n",
+            "dns: {nameserver-policy: {node.example: [tcp://192.0.2.53, system]}}\n",
+            "dns: {nameserver-policy: {node.example: 'https://dns.google/dns-query'}}\n",
+            "dns: {nameserver-policy: {'+.example': 'tcp://192.0.2.53', node.example: 'https://dns.google/dns-query'}}\n")) {
             val source = requireNotNull(LocalGroupDnsSource.parse(header + proxies))
-            assertFalse(GroupDnsTargetPolicy.canPick(group, source.dnsCandidates(), false))
-            assertTrue(GroupDnsTargetPolicy.canPick(group, source.dnsCandidates(), true))
+            assertFalse(GroupDnsTargetPolicy.canPick(group, source) { source.inlineNodes })
+            assertTrue(GroupDnsTargetPolicy.canPick(group.copy(hostsOverride = "node.example: 192.0.2.8"), source) {
+                error("Explicit Hosts should not require imported nodes")
+            })
         }
         val suffix = "dns: {nameserver-policy: {'+.v51124-5.qpon': 'tcp://resolver.example:8080'}}\n"
         val source = requireNotNull(LocalGroupDnsSource.parse(proxies.replace("node.example", "node.v51124-5.qpon") + suffix))
         val candidates = requireNotNull(source.dnsCandidates())
-        assertTrue(GroupDnsTargetPolicy.canPick(group, candidates, false))
+        assertTrue(GroupDnsTargetPolicy.canPick(group, source) { source.inlineNodes })
+        assertFalse(GroupDnsTargetPolicy.canPick(group, source) { listOf("stale.example") })
+        assertFalse(GroupDnsTargetPolicy.canPick(group.copy(dohOverride = ""), source) { source.inlineNodes })
         val selected = LocalDnsRowSelection(candidates, "", suggestDefaults = true).editorText()
         assertEquals(mapOf("+.v51124-5.qpon" to listOf("tcp://resolver.example:8080")), io.nekohasekai.sagernet.group.GroupDnsPolicy.parse(selected).rules)
     }
@@ -59,18 +66,46 @@ class GroupDnsTargetPolicyTest {
         ))
         assertEquals(provider, source.text)
         assertTrue(source.inlineNodes.isEmpty())
-        assertFalse(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), source.dnsCandidates(), false))
+        assertFalse(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), source) { emptyList() })
         assertNull(source.dnsCandidates())
+        val withPolicy = requireNotNull(LocalGroupDnsSource.parse(provider + policy))
+        assertTrue(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), withPolicy) { listOf("node.example") })
     }
 
     @Test fun hostsMustApplyToNodeAndBeEnabledInTheSource() {
         val hosts = "hosts: {'+.example': 192.0.2.8}\n"
         val source = requireNotNull(LocalGroupDnsSource.parse(proxies + hosts))
+        assertTrue(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), source) { source.inlineNodes })
+        assertFalse(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1, hostsOverride = ""), source) { source.inlineNodes })
+        assertFalse(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), source) { listOf("unrelated.test") })
         assertTrue(source.matchingHosts { source.inlineNodes })
         assertFalse(source.matchingHosts { listOf("notexample", "example.test") })
         assertFalse(requireNotNull(LocalGroupDnsSource.parse(proxies + hosts + "dns: {use-hosts: false}\n"))
             .matchingHosts { listOf("node.example") })
         assertNull(source.matchingDnsPolicy { error("Do not query nodes when there is no policy") })
+    }
+
+    @Test fun invalidOrEmptyOverridesDoNotMakeAnUnconfiguredGroupDiscoverable() {
+        fun pick(group: ProxyGroup) = GroupDnsTargetPolicy.canPick(group, null) { error("No source") }
+        assertFalse(pick(ProxyGroup(dohOverride = "dns: {enable: false}", hostsOverride = "# empty")))
+        assertFalse(pick(ProxyGroup(dohOverride = "https://bad.example:65536/dns-query", hostsOverride = "[")))
+        assertTrue(pick(ProxyGroup(outboundDns = "https://dns.google/dns-query", dohEnabled = false)))
+        assertTrue(pick(ProxyGroup(hostsOverride = "alias.example: 192.0.2.1")))
+    }
+
+    @Test fun automaticPreviewExcludesUnrelatedRulesButExplicitPickerStillSeesThem() {
+        val source = requireNotNull(LocalGroupDnsSource.parse(proxies + """
+            dns:
+              nameserver-policy:
+                node.example: [tcp://192.0.2.53, https://dns.google/dns-query]
+                unrelated.example: tcp://192.0.2.54
+              nameserver: [https://dns.google/dns-query]
+        """.trimIndent()))
+        val profile = requireNotNull(source.dnsCandidates())
+        assertEquals(mapOf("node.example" to listOf("tcp://192.0.2.53", "https://dns.google/dns-query")),
+            profile.privatePolicy.rules)
+        assertEquals(4, profile.rows.count { it.selectable != null })
+        assertTrue(profile.auto.isEmpty()) // The subscription refresh rule is unchanged.
     }
 
     @Test fun manualResolversCanBeAdoptedWithoutChangingSmartSelectionOrDiscovery() {

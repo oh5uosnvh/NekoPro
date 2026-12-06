@@ -81,6 +81,21 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private var finishBottomSeek = false
     private var hasThumb = false
     private val thumbFade = ScrollThumbFade(this)
+    private var thumbSuppressed = false
+    private var showThumbOnFirstLayout = true
+
+    /** Pager motion never carries a visible or draggable thumb into another page. */
+    internal fun setPageThumbSuppressed(suppressed: Boolean) {
+        if (thumbSuppressed == suppressed) return
+        thumbSuppressed = suppressed
+        if (suppressed) {
+            showThumbOnFirstLayout = false
+            thumbGesture.reset()
+            thumbFade.hide()
+            drawnThumb = null
+            updateGestureExclusion()
+        }
+    }
     private val thumbGesture = ScrollThumbGesture(this, ::grabThumb,
         move = { top -> drag?.let { moveThumb(it, top) } },
         onGrab = { stopScroll(); showThumb(); onScrollThumbHeldChanged() },
@@ -103,7 +118,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     private val viewport get() = height - paddingTop - paddingBottom
 
     private fun showThumb() {
-        if (!isAttachedToWindow) return
+        if (!isAttachedToWindow || thumbSuppressed) return
         thumbFade.show(drag != null || scrollState != SCROLL_STATE_IDLE)
     }
 
@@ -199,7 +214,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     override fun draw(canvas: Canvas) {
         super.draw(canvas)
         val active = drag
-        val thumb = if (thumbFade.alpha > 0) {
+        val thumb = if (!thumbSuppressed && thumbFade.alpha > 0) {
             active?.thumb ?: if (hasPendingAdapterUpdates()) drawnThumb else currentThumb()
         } else null
         drawnThumb = thumb
@@ -235,7 +250,7 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
     }
 
     private fun grabThumb(x: Float, y: Float): Float? {
-        if (thumbFade.alpha == 0 || !isEnabled || isLayoutSuppressed ||
+        if (thumbSuppressed || thumbFade.alpha == 0 || !isEnabled || isLayoutSuppressed ||
             x !in (width - edgeHitWidth)..width.toFloat()) return null
         // Match the bar the user saw, even if a fling advanced since the last frame.
         val thumb = drawnThumb ?: currentThumb() ?: return null
@@ -300,7 +315,8 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
 
     override fun onScrollStateChanged(state: Int) {
         super.onScrollStateChanged(state)
-        if (hasThumb) showThumb()
+        if (hasThumb && state != SCROLL_STATE_IDLE) showThumb()
+        else if (hasThumb && thumbFade.alpha > 0) showThumb()
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -308,7 +324,10 @@ open class AccentScrollRecyclerView @JvmOverloads constructor(
         // Use the same frozen geometry as draw() during a drag; a transient layout
         // with no sampled rows shouldn't hide the thumb under the pointer.
         val hasNewThumb = currentThumb() != null || drag != null
-        if (hasNewThumb && !hasThumb) showThumb()
+        if (hasNewThumb && !hasThumb && showThumbOnFirstLayout && !thumbSuppressed) {
+            showThumbOnFirstLayout = false
+            showThumb()
+        }
         if (!hasNewThumb && hasThumb) thumbFade.hide()
         hasThumb = hasNewThumb
         // The finger can lift before RecyclerView lays out the requested final row.

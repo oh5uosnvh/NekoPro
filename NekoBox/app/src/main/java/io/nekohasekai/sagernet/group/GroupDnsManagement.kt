@@ -10,6 +10,9 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.AbstractBean
+import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
+import io.nekohasekai.sagernet.fmt.scopedDoh
+import io.nekohasekai.sagernet.fmt.unscopedNodeDns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.SingBoxDnsServerParser
@@ -152,7 +155,7 @@ object GroupDnsManagement {
                 }
             }
         }
-        update(groupId) { group ->
+        update(groupId, runtimeState = { runtimeState(it, dns = doh != null || dohEnabled != null, hosts = hosts != null) }) { group ->
             if (doh != null) {
                 group.dohOverride = doh.trim()
                 if (doh.isBlank()) group.saveManualNodeDns("")
@@ -166,7 +169,7 @@ object GroupDnsManagement {
     }
 
     suspend fun saveDetectedDoh(groupId: Long, doh: String) {
-        update(groupId) { group ->
+        update(groupId, runtimeState = { runtimeState(it, dns = true, hosts = false) }) { group ->
             validateDoh(doh)
             group.dohOverride = doh.trim()
             group.dohEnabled = true
@@ -193,50 +196,77 @@ object GroupDnsManagement {
         }
     }
 
-    suspend fun swapHosts(groupId: Long, hosts: String): Boolean {
-        val parsed = withContext(Dispatchers.IO) { GroupHosts.parseHosts(hosts) }
-        return update(groupId) { group ->
-            val enabled = !group.rewriteHosts
-            require(!enabled || parsed.isNotEmpty())
-            group.hostsOverride = hosts.trim()
-            group.rewriteHosts = enabled
-            // The card representation is independent of the resolver policy.
-            group.applyHosts = true
-            rewriteProfiles(group, parsed)
-            enabled
-        }
+    /** ⇆ persists the card representation, never the draft or resolver configuration. */
+    suspend fun swapHosts(groupId: Long): Boolean = update(groupId, displayOnly = true) { group ->
+        val enabled = !group.rewriteHosts
+        val hosts = if (enabled) AndroidConfigBuildEnvironment.groupHosts(group) else emptyMap()
+        require(!enabled || hosts.isNotEmpty())
+        group.rewriteHosts = enabled
+        rewriteProfiles(group, hosts, clearCache = false)
+        enabled
     }
 
-    private fun rewriteProfiles(group: ProxyGroup, hosts: Map<String, List<String>>) {
+    private fun rewriteProfiles(group: ProxyGroup, hosts: Map<String, List<String>>, clearCache: Boolean = true) {
         val changed = SagerDatabase.proxyDao.getByGroup(group.id).filter { entity ->
             val bean = entity.requireBean()
             val before = bean.serverAddress
             if (!GroupHostMapping.rewrite(bean, hosts, group.rewriteHosts)) return@filter false
             entity.putBean(bean)
-            if (before != bean.serverAddress) clearEndpointCache(entity)
+            if (clearCache && before != bean.serverAddress) clearEndpointCache(entity)
             true
         }
         if (changed.isNotEmpty()) SagerDatabase.proxyDao.updateProxy(changed)
     }
 
-    private suspend fun <T> update(groupId: Long, notify: Boolean = true, change: (ProxyGroup) -> T): T {
-        val (group, result) = withContext(Dispatchers.IO) {
+    private data class EffectiveDns(
+        val rules: Map<String, List<String>>,
+        val serverRules: Map<String, List<String>>,
+        val servers: List<String>,
+        val bootstrap: List<String>,
+        val unscoped: List<String>,
+        val requiresAdoption: Boolean,
+    )
+
+    /** Compare configured runtime inputs, not editor text or persisted display flags. */
+    internal fun runtimeState(group: ProxyGroup, dns: Boolean, hosts: Boolean): Any {
+        val environment = AndroidConfigBuildEnvironment
+        val effectiveDns = if (!dns) null else {
+            val policy = environment.scopedDoh(group)
+            EffectiveDns(policy.rules, policy.serverRules, policy.servers, policy.bootstrap,
+                environment.unscopedNodeDns(group, policy), group.requiresNodeDnsAdoption())
+        }
+        return effectiveDns to if (hosts) environment.groupHosts(group) else null
+    }
+
+    private suspend fun <T> update(
+        groupId: Long,
+        notify: Boolean = true,
+        displayOnly: Boolean = false,
+        runtimeState: ((ProxyGroup) -> Any)? = null,
+        change: (ProxyGroup) -> T,
+    ): T {
+        val (group, result, runtimeChanged) = withContext(Dispatchers.IO) {
             check(GroupUpdater.updating.add(groupId)) { "Subscription update in progress" }
             try {
                 SagerDatabase.instance.withTransaction {
                     val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    val before = runtimeState?.invoke(group)
                     val result = change(group)
+                    val after = runtimeState?.invoke(group)
                     SagerDatabase.groupDao.updateGroup(group)
-                    group to result
+                    Triple(group, result, before != after)
                 }
             } finally {
                 GroupUpdater.updating.remove(groupId)
             }
         }
         if (notify) {
+            // A card-only change needs a profile refresh, not a second metadata rebind.
             GroupManager.postReload(groupId)
-            GroupManager.postUpdate(group)
-            if (DataStore.serviceState.connected) withContext(Dispatchers.Main.immediate) { SagerNet.reloadService() }
+            if (!displayOnly) GroupManager.postUpdate(group)
+            if (runtimeChanged && DataStore.serviceState.connected) {
+                withContext(Dispatchers.Main.immediate) { SagerNet.reloadService() }
+            }
         }
         return result
     }

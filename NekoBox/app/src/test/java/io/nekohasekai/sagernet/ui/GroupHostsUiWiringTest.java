@@ -25,13 +25,13 @@ public class GroupHostsUiWiringTest {
     @Test public void unifiedManagerKeepsBothTabsAndActionsWired() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
-        assertTrue(helper.contains("loadTarget(group, includeHosts = hosts, requireClash = true)"));
-        assertTrue(helper.contains("GroupDnsTargetPolicy.canPick(group, policy, matchingHosts)"));
+        assertTrue(helper.contains("loadTarget(group, includeHosts = hosts, requireEligible = true)"));
+        assertTrue(helper.contains("GroupDnsTargetPolicy.canPick(group, source) { addresses }"));
         assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(inherited, addresses)"));
         assertTrue(helper.contains("draft.doh.autofill(target.detectedDoh)"));
         assertTrue(helper.contains("LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies)"));
         assertTrue(helper.contains("local.editorText()"));
-        assertTrue(helper.contains("it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) })"));
+        assertTrue(helper.contains("source?.dnsCandidates(addresses)"));
         assertTrue(helper.contains("detect.visibility = if (target.hasClashSource) View.VISIBLE else View.GONE"));
         assertTrue(helper.contains("dialog.showNotice(R.string.group_dns_manager_empty_candidates)"));
         assertTrue(helper.contains("preserveSourceOrder = true"));
@@ -45,7 +45,11 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
-        assertTrue(helper.contains("GroupDnsManagement.swapHosts(group.id, text)"));
+        String swap = helper.substring(helper.indexOf("swap.setOnClickListener"), helper.indexOf("save.setOnClickListener"));
+        assertTrue(swap.contains("GroupDnsManagement.swapHosts(group.id)"));
+        assertFalse(swap.contains("showTab("));
+        assertFalse(swap.contains("markSaved("));
+        assertFalse(swap.contains("onSaved"));
         assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
         assertFalse(helper.contains("reloadService()"));
         assertTrue(helper.contains("hostsLoad?.cancel()"));
@@ -123,8 +127,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(source("src/main/res/layout/layout_profile.xml").contains("app:strokeWidth=\"0dp\""));
         String configuration = source("src/main/java/io/nekohasekai/sagernet/ui/ConfigurationFragment.kt");
         assertTrue(configuration.contains("card.strokeWidth = if (selected) selectedStrokeWidth else 0"));
-        assertTrue(configuration.contains("PrivateDnsDialogHelper.showTargetChoices(hostActivity, R.string.doh_manager_pick_target, labels)"));
-        assertTrue(configuration.contains("targets.getOrNull(which) ?: return@showTargetChoices"));
+        assertTrue(configuration.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = targetGroupId)"));
         assertFalse(configuration.contains("profileName.setTextColor(if (selected)"));
     }
     @Test public void applicationSourceDoesNotReintroduceCaptureRestrictions() throws Exception {

@@ -39,6 +39,7 @@ class ConfigurationGroupMotionInstrumentedTest {
             var expectAnimation = false
             val preparations = mutableListOf<Pair<Long, Boolean>>()
             val settled = mutableListOf<Int>()
+            val thumbSuppression = mutableListOf<Boolean>()
             scenario.onActivity { host ->
                 expectAnimation = host.pageMotionEnabled()
                 val parent = host.findViewById<ViewGroup>(android.R.id.content)
@@ -65,7 +66,10 @@ class ConfigurationGroupMotionInstrumentedTest {
                 parent.addView(frame, ViewGroup.LayoutParams(-1, -2))
                 transition = GroupPageTransition(pager, strip, { ids }, { settled.add(it) }, { false },
                     preparePage = { id, distant -> preparations.add(id to distant) },
-                    isPageReady = { ready }, releaseColdTail = { if (it == 6L) firstCardPresented = true })
+                    isPageReady = { ready }, releaseColdTail = { if (it == 6L) firstCardPresented = true },
+                    onThumbVisibilityChanged = {
+                        thumbSuppression.add(transition.isActive || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE)
+                    })
                 strip.onGroupTap = { transition.request(ids[it]) }
                 pager.registerOnPageChangeCallback(transition)
                 pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
@@ -88,6 +92,8 @@ class ConfigurationGroupMotionInstrumentedTest {
                 if (expectAnimation) assertTrue("No intermediate pager scroll offset", middleOffsets > 0)
                 else assertEquals(0, middleOffsets)
                 assertEquals(2L to false, preparations.single())
+                assertTrue(thumbSuppression.contains(true))
+                assertEquals(false, thumbSuppression.lastOrNull())
                 ready = false
                 if (expectAnimation) {
                     // Exercise requests during real pager dispatch rather than polling a short-lived frame.

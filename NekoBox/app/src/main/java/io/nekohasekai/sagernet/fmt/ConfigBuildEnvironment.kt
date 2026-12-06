@@ -52,19 +52,25 @@ interface ConfigBuildEnvironment {
     val globalAllowInsecure get() = DataStore.globalAllowInsecure
 }
 
-internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy = group.effectiveDohPolicy {
-    if (group.manualNodeDns() != null || group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
-        group.subscription?.autoAdoptNodeDns != true)) return@effectiveDohPolicy GroupDnsPolicy.Empty
-    val stored = importedGroupDohSource(group)
-    val source = if (stored == null) groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty else null
-    val nodes = groupProfiles(group.id).flatMap { GroupHostMapping.entryAddresses(it.requireBean()) }
-    val profile = if (stored != null) {
-        io.nekohasekai.sagernet.group.GroupYamlSidebands.stored(stored, null).dnsProjection(nodes)
-    } else {
-        ClashDnsCandidates.parse(checkNotNull(source), nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
-    }
-    profile?.privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+/** Optional cache for callers that build multiple boxes against the same group inputs. */
+internal interface ScopedDohBuildEnvironment {
+    fun resolvedScopedDoh(group: ProxyGroup): GroupDnsPolicy
 }
+
+internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy =
+    if (this is ScopedDohBuildEnvironment) resolvedScopedDoh(group) else group.effectiveDohPolicy {
+        if (group.manualNodeDns() != null || group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
+            group.subscription?.autoAdoptNodeDns != true)) return@effectiveDohPolicy GroupDnsPolicy.Empty
+        val stored = importedGroupDohSource(group)
+        val source = if (stored == null) groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty else null
+        val nodes = groupProfiles(group.id).flatMap { GroupHostMapping.entryAddresses(it.requireBean()) }
+        val profile = if (stored != null) {
+            io.nekohasekai.sagernet.group.GroupYamlSidebands.stored(stored, null).dnsProjection(nodes)
+        } else {
+            ClashDnsCandidates.parse(checkNotNull(source), nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
+        }
+        profile?.privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+    }
 
 internal fun ConfigBuildEnvironment.unscopedNodeDns(group: ProxyGroup, policy: GroupDnsPolicy): List<String> =
     // An imported policy/adopted list is never a default resolver for another hostname.

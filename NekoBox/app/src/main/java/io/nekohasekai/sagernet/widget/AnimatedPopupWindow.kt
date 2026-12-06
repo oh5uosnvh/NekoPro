@@ -16,6 +16,7 @@ open class AnimatedPopupWindow(
     focusable: Boolean,
     anchor: View? = null,
 ) : PopupWindow(content, width, height, focusable) {
+    internal var onAnimatedDismissStarted: (() -> Unit)? = null
     private var closing = false
     private var immediate = false
     private var afterAnimatedDismiss: (() -> Unit)? = null
@@ -95,6 +96,7 @@ open class AnimatedPopupWindow(
             return
         }
         closing = true
+        onAnimatedDismissStarted?.invoke()
         PopupEntrance.exit(contentView, isAboveAnchor, anchorView) {
             // PopupEntrance has already cancelled its session before this runs.
             val callback = afterAnimatedDismiss

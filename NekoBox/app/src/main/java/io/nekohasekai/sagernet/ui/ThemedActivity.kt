@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +36,11 @@ abstract class ThemedActivity : AppCompatActivity,
         Theme.applyNightTheme()
 
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 34) {
+            val motion = PageWindowMotion(this, pageTransitionDurationMs())
+            // Register on the destination for opening, including Activity Result launches.
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, motion.enter, motion.exit)
+        }
         io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.created(this, savedInstanceState)
 
         uiMode = resources.configuration.uiMode
@@ -70,6 +76,41 @@ abstract class ThemedActivity : AppCompatActivity,
                     ?.updatePadding(top = headerTop)
                 insets
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresh before a system Back gesture; finish() also handles preferences changed in this page.
+        if (Build.VERSION.SDK_INT >= 34) updateCloseTransition()
+    }
+
+    @androidx.annotation.RequiresApi(34)
+    private fun updateCloseTransition() {
+        val motion = PageWindowMotion(this, pageTransitionDurationMs())
+        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, motion.enter, motion.exit)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        super.startActivityForResult(intent, requestCode, options)
+        // Every in-app editor uses an explicit component, including Fragment/ActivityResult callers.
+        // Leave document pickers, permission UIs, and other apps to the system.
+        if (Build.VERSION.SDK_INT < 34 && options == null && intent.component?.packageName == packageName &&
+            intent.flags and (Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NEW_TASK) == 0
+        ) {
+            val motion = PageWindowMotion(this, pageTransitionDurationMs())
+            overridePendingTransition(motion.enter, motion.exit)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun finish() {
+        if (Build.VERSION.SDK_INT >= 34 && !isFinishing) updateCloseTransition()
+        super.finish()
+        if (Build.VERSION.SDK_INT < 34) {
+            val motion = PageWindowMotion(this, pageTransitionDurationMs())
+            overridePendingTransition(motion.enter, motion.exit)
         }
     }
 

@@ -738,9 +738,11 @@ internal class TopBarController(
                 if (!closed && !drag.isSelected) touch.startDrag(holder)
             }
             list.cancelDrag = { drag.cancelGesture() }
+            popup.onAnimatedDismissStarted = { host.setLatencyMenuTransitionRunning(true) }
             popup.setOnDismissListener {
                 close()
                 if (groupPopup === popup) {
+                    host.setLatencyMenuTransitionRunning(false)
                     groupPopup = null
                 }
             }
@@ -755,6 +757,7 @@ internal class TopBarController(
         fun show() {
             val gap = dp(4)
             val visible = Rect().also { anchor.getWindowVisibleDisplayFrame(it) }
+            popup.width = popup.width.coerceAtMost((visible.width() - 2 * dp(PICKER_SCREEN_MARGIN)).coerceAtLeast(1))
             val location = IntArray(2).also { anchor.getLocationOnScreen(it) }
             val capsule = if (anchor.id == R.id.native_topbar_groups) {
                 (anchor.parent as? View)?.findViewById<View>(R.id.group_tab)
@@ -776,22 +779,25 @@ internal class TopBarController(
                 list.paddingTop + list.paddingBottom + container.paddingTop + container.paddingBottom
             popup.height = desired.coerceAtMost(available.toLong()).coerceAtLeast(1).toInt()
             groupPopup = popup
+            host.setLatencyMenuTransitionRunning(true)
             GroupManager.addListener(this)
             try {
                 // Seed the first layout before attachment so the selected row is visible immediately.
                 val position = adapter.ids.indexOf(selectedItemGroupId())
                 if (position >= 0) layout.scrollToPositionWithOffset(position, 0)
                 if (capsule != null && capsuleTop != null) {
-                    // Cover the capsule and leave the toggle exposed for repeated taps.
-                    val capsuleLocation = IntArray(2).also(capsule::getLocationOnScreen)
+                    // Keep the capsule's Y, but anchor X to the physical right edge.
+                    // The focused popup may cover the toggle; outside taps still dismiss it.
                     androidx.core.widget.PopupWindowCompat.setOverlapAnchor(popup, true)
-                    popup.showAsDropDown(capsule, pickerOffsetX(capsule, popup.width),
-                        capsuleTop - capsuleLocation[1], Gravity.LEFT)
+                    val left = rightAlignedPickerLeft(visible, popup.width, dp(PICKER_SCREEN_MARGIN))
+                    popup.showAsDropDown(anchor, left - location[0], capsuleTop - location[1], Gravity.LEFT)
                 } else {
                     popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
                 }
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
-                    popup.isAboveAnchor, anchor)
+                    popup.isAboveAnchor, anchor) {
+                    if (groupPopup === popup) host.setLatencyMenuTransitionRunning(false)
+                }
                 // Reopening before a previous write's notification must not revive old order.
                 requestRefresh()
             } catch (e: Exception) {
@@ -799,6 +805,7 @@ internal class TopBarController(
                 popup.cancelImmediately()
                 close()
                 groupPopup = null
+                host.setLatencyMenuTransitionRunning(false)
                 showFailure()
             }
         }
@@ -1018,5 +1025,8 @@ internal class TopBarController(
          * 8dp ≈ 顶栏 ⋮ 菜单离屏幕边的观感，窄屏上也不会显得贴边。
          */
         private const val PICKER_SCREEN_MARGIN = 8
+
+        internal fun rightAlignedPickerLeft(visible: Rect, width: Int, margin: Int): Int =
+            (visible.right - margin - width).coerceAtLeast(visible.left + margin)
     }
 }

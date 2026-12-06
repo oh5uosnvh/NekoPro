@@ -31,23 +31,26 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-    <LinearLayout
+    <androidx.constraintlayout.widget.ConstraintLayout
         android:id="@+id/group_tab_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
         android:layout_marginEnd="8dp"
-        android:gravity="center_vertical"
         android:minHeight="48dp"
-        android:orientation="horizontal"
         android:visibility="gone">
 
     <io.nekohasekai.sagernet.widget.GroupPillTabLayout
         android:id="@+id/group_tab"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_weight="1"
         android:background="@android:color/transparent"
+        app:layout_constraintStart_toStartOf="parent"
+        android:layout_marginEnd="6dp"
+        app:layout_constraintEnd_toStartOf="@id/native_topbar_groups"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_goneMarginEnd="0dp"
         android:elevation="0dp"
         android:overScrollMode="never"
         app:tabBackground="@android:color/transparent"
@@ -66,9 +69,12 @@
 
         <io.nekohasekai.sagernet.widget.CircularImageButton
             android:id="@id/native_topbar_groups"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            app:layout_constraintDimensionRatio="W,1:1"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="@id/group_tab"
+            app:layout_constraintBottom_toBottomOf="@id/group_tab"
             android:background="@drawable/group_dropdown_surface"
             android:contentDescription="@string/topbar_group_desc"
             android:elevation="2dp"
@@ -76,7 +82,7 @@
             android:scaleType="centerInside"
             app:srcCompat="@drawable/ic_group_dropdown"
             app:tint="@color/surge_text_primary" />
-    </LinearLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
 
     <FrameLayout
         android:id="@+id/group_list_foreground"

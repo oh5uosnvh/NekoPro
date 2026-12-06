@@ -135,3 +135,55 @@ tasks.register<Exec>("ensureGeoAssets") {
 tasks.named("preBuild") {
     dependsOn("ensureGeoAssets")
 }
+// WindowManager accepts only resource IDs. Generate the 25 ms duration steps from
+// the same enter/exit pair used by the activity theme instead of duplicating its curves.
+abstract class GeneratePageWindowAnimations : DefaultTask() {
+    @get:org.gradle.api.tasks.InputFiles
+    @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+    abstract val templates: ConfigurableFileCollection
+
+    @get:org.gradle.api.tasks.Input
+    abstract val timings: ListProperty<Int>
+
+    @get:org.gradle.api.tasks.OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val output = outputDirectory.get().asFile
+        output.deleteRecursively()
+        val anim = output.resolve("anim").apply { mkdirs() }
+        val values = output.resolve("values").apply { mkdirs() }
+        val arrays = buildString {
+            appendLine("<resources>")
+            for (template in templates.files.sortedBy { it.name }) {
+                val source = template.readText()
+                val defaultMs = 300
+                val duration = Regex("android:duration=\"(\\d+)\"")
+                val direction = template.nameWithoutExtension.substringAfterLast('_')
+                appendLine("    <array name=\"ui_page_${direction}_animations\">")
+                for (ms in timings.get()) {
+                    val name = if (ms == defaultMs) template.nameWithoutExtension else "ui_page_${direction}_${ms}ms"
+                    if (ms != defaultMs) {
+                        anim.resolve("$name.xml").writeText(duration.replace(source) { match ->
+                            "android:duration=\"${match.groupValues[1].toInt() * ms / defaultMs}\""
+                        })
+                    }
+                    appendLine("        <item>@anim/$name</item>")
+                }
+                appendLine("    </array>")
+            }
+            appendLine("</resources>")
+        }
+        values.resolve("page_window_animations.xml").writeText(arrays)
+    }
+}
+
+val generatePageWindowAnimations = tasks.register<GeneratePageWindowAnimations>("generatePageWindowAnimations") {
+    templates.from("src/main/res/anim/ui_unified_activity_enter.xml", "src/main/res/anim/ui_unified_activity_exit.xml")
+    timings.set((25..1000 step 25).toList())
+    outputDirectory.set(layout.buildDirectory.dir("generated/res/pageWindowAnimations"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(generatePageWindowAnimations, GeneratePageWindowAnimations::outputDirectory)
+}

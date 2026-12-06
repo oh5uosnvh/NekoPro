@@ -23,36 +23,38 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
-    @Test fun windowPushAndPopTranslateWithoutFadingOrScaling() {
+    @Test fun activityPagesGrowAndFadeInOrShrinkAndFadeOutAtEverySupportedDuration() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val routes = listOf(
-            HorizontalPageMotion.PUSH to (R.anim.page_push_enter to R.anim.page_push_exit),
-            HorizontalPageMotion.POP to (R.anim.page_pop_enter to R.anim.page_pop_exit),
-        )
-        val start = 1000L
-        val width = 320
-        for ((slide, resources) in routes) {
-            for ((enter, resource) in listOf(true to resources.first, false to resources.second)) {
-                val animation = AnimationUtils.loadAnimation(context, resource)
-                animation.initialize(width, 640, width, 640)
+        val off = PageWindowMotion(context, 0)
+        assertEquals(0, off.enter)
+        assertEquals(0, off.exit)
+        for (ms in PageTransitionTiming.STEP_MS..PageTransitionTiming.MAX_MS step PageTransitionTiming.STEP_MS) {
+            val resources = PageWindowMotion(context, ms)
+            for ((enter, resId) in listOf(true to resources.enter, false to resources.exit)) {
+                val animation = AnimationUtils.loadAnimation(context, resId)
+                animation.initialize(320, 640, 320, 640)
+                val start = 1000L
                 animation.startTime = start
-                assertEquals(slide.durationMs, animation.computeDurationHint())
-                for (time in listOf(0L, 45L, 115L, 225L, slide.durationMs)) {
+                assertEquals(ms.toLong(), animation.computeDurationHint())
+                for (offset in listOf(0L, ms / 4L, ms / 2L, ms.toLong())) {
                     val transform = Transformation()
-                    animation.getTransformation(start + time, transform)
+                    animation.getTransformation(start + offset, transform)
                     val matrix = FloatArray(9).also(transform.matrix::getValues)
-                    val progress = slide.progress(time.toFloat() / slide.durationMs)
-                    assertEquals(slide.translation(enter, progress, width, rtl = false), matrix[Matrix.MTRANS_X], 2f)
-                    assertEquals(0f, matrix[Matrix.MTRANS_Y], 0f)
-                    assertEquals(1f, matrix[Matrix.MSCALE_X], 0f)
-                    assertEquals(1f, matrix[Matrix.MSCALE_Y], 0f)
-                    assertEquals(1f, transform.alpha, 0f)
+                    val fraction = offset.toFloat() / ms
+                    val progress = UiPageMotion.progress(fraction)
+                    val scale = UiPageMotion.scale(if (enter) progress else 1f - progress)
+                    val alpha = if (enter) UiPageMotion.incomingAlpha(fraction) else 1f - progress
+                    assertEquals(scale, matrix[Matrix.MSCALE_X], .001f)
+                    assertEquals(scale, matrix[Matrix.MSCALE_Y], .001f)
+                    assertEquals((1f - scale) * 160f, matrix[Matrix.MTRANS_X], .2f)
+                    assertEquals((1f - scale) * 320f, matrix[Matrix.MTRANS_Y], .4f)
+                    assertEquals(alpha, transform.alpha, .035f)
                 }
             }
         }
     }
 
-    @Test fun jumpButtonSlidesBeforeChangingPagerOrSelection() = verifyJump(interrupt = false)
+    @Test fun jumpButtonFadesBeforeChangingPagerOrSelection() = verifyJump(interrupt = false)
 
     @Test fun aNewDestinationCancelsThePendingGroupSelection() = verifyJump(interrupt = true)
 
@@ -102,11 +104,11 @@ class GroupJumpNavigationInstrumentedTest {
                     button = row.findViewById(R.id.group_jump)
                     true
                 }
-                var observedSlide = false
+                var observedFade = false
                 var navigatedAway = false
                 var expectAnimation = true
                 scenario.onActivity { host ->
-                    expectAnimation = host.pageMotionEnabled()
+                    expectAnimation = host.pageTransitionDurationMs() > 0
                     assertTrue(button.performClick())
                     // Another queued tap must not replace the first button's destination.
                     host.openConfigurationGroup(source.id)
@@ -119,13 +121,11 @@ class GroupJumpNavigationInstrumentedTest {
                         assertEquals(source.id, visibleId)
                         assertEquals(source.id, selectedTabId)
                         assertEquals(source.id, DataStore.selectedGroup)
-                        assertEquals(1f, outgoing.alpha, 0f)
-                        assertEquals(1f, outgoing.scaleX, 0f)
-                        assertEquals(1f, outgoing.scaleY, 0f)
-                        val direction = if (host.binding.fragmentHolder.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
-                        val offset = outgoing.translationX * direction
-                        if (offset > 0f && offset < host.binding.fragmentHolder.width) {
-                            observedSlide = true
+                        assertEquals(0f, outgoing.translationX, 0f)
+                        if (outgoing.alpha in 0.05f..0.95f && outgoing.scaleX < 1f) {
+                            assertEquals(outgoing.scaleX, outgoing.scaleY, .001f)
+                            assertTrue(outgoing.scaleX >= UiPageMotion.MIN_SCALE)
+                            observedFade = true
                             if (interrupt) {
                                 host.displayFragmentWithId(R.id.nav_settings)
                                 navigatedAway = true
@@ -138,7 +138,7 @@ class GroupJumpNavigationInstrumentedTest {
                     } else !host.pageSlideTransition.isRunning && visibleId == target.id &&
                         selectedTabId == target.id && DataStore.selectedGroup == target.id
                 }
-                if (expectAnimation) assertTrue("Group screen never slid toward the trailing edge", observedSlide)
+                if (expectAnimation) assertTrue("Group screen never shrank and faded", observedFade)
                 scenario.onActivity {
                     assertEquals(0f, outgoing.translationX, 0f)
                     assertEquals(1f, outgoing.alpha, 0f)

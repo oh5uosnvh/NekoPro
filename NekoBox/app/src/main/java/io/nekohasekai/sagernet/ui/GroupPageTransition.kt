@@ -17,6 +17,7 @@ internal class GroupPageTransition(
     private val preparePage: (Long, Boolean) -> Unit,
     private val isPageReady: (Long) -> Boolean,
     private val releaseColdTail: (Long) -> Unit,
+    private val onThumbVisibilityChanged: () -> Unit = {},
 ) : ViewPager2.OnPageChangeCallback() {
     private data class Visit(val id: Long, val from: Int, val to: Int, val startScroll: Int)
 
@@ -65,6 +66,7 @@ internal class GroupPageTransition(
         }
         val next = Visit(id, origin, target, tabs.scrollX)
         visit = next
+        onThumbVisibilityChanged()
         tabs.manualCentering = true
         restoreInput = pager.isUserInputEnabled
         pager.isUserInputEnabled = false
@@ -84,6 +86,7 @@ internal class GroupPageTransition(
         if (closed || visit !== pending) return
         if (desired != null) {
             clearVisit()
+            onThumbVisibilityChanged()
             postRequest()
         } else if (isPageReady(pending.id) || android.os.SystemClock.uptimeMillis() >= deadline) {
             start(pending, pager.isShown && pager.context.pageMotionEnabled())
@@ -97,6 +100,7 @@ internal class GroupPageTransition(
     private fun start(next: Visit, animate: Boolean) {
         if (ids().getOrNull(next.to) != next.id || ignoreAutomaticCallbacks()) {
             clearVisit()
+            onThumbVisibilityChanged()
             return
         }
         tabs.beginPageSelection(next.from, next.to)
@@ -107,6 +111,7 @@ internal class GroupPageTransition(
     private fun finishVisit() {
         clearVisit()
         if (!ignoreAutomaticCallbacks()) settle(pager.currentItem)
+        onThumbVisibilityChanged()
         if (desired != null) postRequest()
     }
 
@@ -154,11 +159,15 @@ internal class GroupPageTransition(
     override fun onPageSelected(position: Int) {
         if (!closed && visit == null && !ignoreAutomaticCallbacks() && position == pager.currentItem &&
             pager.scrollState == ViewPager2.SCROLL_STATE_IDLE
-        ) settle(position)
+        ) {
+            settle(position)
+            onThumbVisibilityChanged()
+        }
     }
 
     override fun onPageScrollStateChanged(state: Int) {
         if (closed) return
+        if (state != ViewPager2.SCROLL_STATE_IDLE) onThumbVisibilityChanged()
         if (state == ViewPager2.SCROLL_STATE_DRAGGING && visit == null) onDragStarted()
         if (state == ViewPager2.SCROLL_STATE_IDLE && waiting == null) finishVisit()
     }

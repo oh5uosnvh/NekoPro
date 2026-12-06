@@ -665,22 +665,6 @@ class MainActivity : ThemedActivity(),
     }
 
 
-    private fun pageOrder(fragment: ToolbarFragment?): Int {
-        val id = when (fragment) {
-            is ConfigurationFragment -> R.id.nav_configuration
-            is GroupFragment -> R.id.nav_group
-            is RouteFragment -> R.id.nav_route
-            is SettingsFragment -> R.id.nav_settings
-            is LogcatFragment -> R.id.nav_logcat
-            is WebviewFragment -> R.id.nav_traffic
-            is ToolsFragment -> R.id.nav_tools
-            is AboutFragment -> R.id.nav_about
-            is BuiltInTemplatesFragment -> R.id.nav_builtin_templates
-            else -> return -1
-        }
-        return (0 until navigationMenu.size()).firstOrNull { navigationMenu.getItem(it).itemId == id } ?: -1
-    }
-
     private fun updateBottomBarVisibility(fragment: androidx.fragment.app.Fragment) {
         binding.vpnControlBar.isVisible = fragment is ConfigurationFragment && !fragment.isBrowsingDuplicates &&
             duplicateGroupSession.state.value.browse == null
@@ -734,20 +718,15 @@ class MainActivity : ThemedActivity(),
             return
         }
         val outgoingView = outgoing?.view
-        val hasSlide = outgoingView?.isLaidOut == true && outgoingView.isShown &&
-            binding.root.isAttachedToWindow && binding.root.windowVisibility == View.VISIBLE && pageMotionEnabled()
-        if (hasSlide) {
-            val motion = when {
-                keepGroupForDuplicateBrowse -> HorizontalPageMotion.PUSH
-                duplicateGroupSession.pendingResultReturn && incoming is GroupFragment -> HorizontalPageMotion.POP
-                afterSlide != null && incoming is ConfigurationFragment -> HorizontalPageMotion.POP
-                else -> HorizontalPageMotion.between(pageOrder(outgoing), pageOrder(incoming))
-            }
-            val animation = R.animator.page_slide
+        val durationMs = pageTransitionDurationMs()
+        val hasPageMotion = durationMs > 0 && outgoingView?.isLaidOut == true && outgoingView.isShown &&
+            binding.root.isAttachedToWindow && binding.root.windowVisibility == View.VISIBLE
+        if (hasPageMotion) {
+            val animation = R.animator.page_scale_fade
             tx.setCustomAnimations(animation, animation, animation, animation)
-            val commitSlide = pageSlideTransition.prepare(binding.fragmentHolder, motion,
+            val commitMotion = pageSlideTransition.prepare(binding.fragmentHolder, durationMs.toLong(),
                 { it === outgoingView || it === incoming.view }, ::applyWhenCurrent)
-            tx.runOnCommit { commitSlide() }
+            tx.runOnCommit { commitMotion() }
         } else if (afterSlide != null) tx.runOnCommit { applyWhenCurrent() }
         navigationCommitPending = true
         tx.runOnCommit {
@@ -763,7 +742,7 @@ class MainActivity : ThemedActivity(),
                 else tx.remove(existingSecondary)
             }
             val targetConfig = existingConfig ?: fragment
-            if (afterSlide == null || !hasSlide) updateBottomBarVisibility(targetConfig)
+            if (afterSlide == null || !hasPageMotion) updateBottomBarVisibility(targetConfig)
             if (existingConfig != null) {
                 tx.show(existingConfig)
             } else {

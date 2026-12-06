@@ -22,7 +22,8 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
         private set
     init { label.addOnAttachStateChangeListener(this) }
 
-    fun showPending(tint: Int, animate: Boolean = true) {
+    fun showPending(tint: Int, animate: Boolean = true, spin: Boolean = animate) {
+        spinner.setMotionAllowed(spin)
         if (isPending) return
         isPending = true
         spinner.setTint(tint)
@@ -55,6 +56,17 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
         }
         retiringLabel = exit
         exit.start()
+    }
+
+    fun settleMotion() {
+        spinner.setMotionAllowed(false)
+        if (retiringLabel != null || label.alpha != 1f || spinner.alpha != 1f) {
+            finishMotion()
+            if (isPending && spinner.visibility != View.VISIBLE) {
+                label.visibility = View.INVISIBLE
+                spinner.setActive(true)
+            }
+        }
     }
 
     fun showResult(animate: Boolean, update: () -> Unit) {
@@ -108,7 +120,7 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
 
     private fun createSpinner(): LatencySpinnerView {
         val size = (14 * label.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
-        return LatencySpinnerView(label.context, R.drawable.latency_spinner_card).also {
+        return LatencySpinnerView(label.context, R.drawable.latency_spinner_card, R.drawable.latency_dots_card).also {
             (label.parent as FrameLayout).addView(it, FrameLayout.LayoutParams(size, size, Gravity.END or Gravity.CENTER_VERTICAL))
         }
     }

@@ -8,8 +8,14 @@ import android.view.View
 import androidx.annotation.DrawableRes
 
 /** Platform AVDs rotate on RenderThread on hardware-accelerated windows from API 25. */
-internal class LatencySpinnerView(context: Context, @DrawableRes private val animationRes: Int) : View(context) {
+internal class LatencySpinnerView(
+    context: Context,
+    @DrawableRes private val animationRes: Int,
+    @DrawableRes private val staticRes: Int = 0,
+) : View(context) {
     private var animation: AnimatedVectorDrawable? = null
+    private var still: Drawable? = null
+    private var motionAllowed = true
     private var started = false
     private var tint = 0xff888888.toInt()
     private var active = false
@@ -25,6 +31,15 @@ internal class LatencySpinnerView(context: Context, @DrawableRes private val ani
         if (tint == color) return
         tint = color
         animation?.setTint(color)
+        still?.setTint(color)
+        if (!motionAllowed && active) invalidate()
+    }
+
+    fun setMotionAllowed(value: Boolean) {
+        if (motionAllowed == value) return
+        motionAllowed = value
+        syncAnimation()
+        if (active) invalidate()
     }
 
     fun setActive(value: Boolean) {
@@ -55,7 +70,7 @@ internal class LatencySpinnerView(context: Context, @DrawableRes private val ani
     }
 
     private fun syncAnimation() {
-        if (!active || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
+        if (!motionAllowed || !active || !isAttachedToWindow || !isShown || windowVisibility != VISIBLE) {
             stopAnimation()
         } else if (!started) {
             val drawable = animation ?: (context.getDrawable(animationRes)!!.mutate() as AnimatedVectorDrawable).also {
@@ -81,9 +96,19 @@ internal class LatencySpinnerView(context: Context, @DrawableRes private val ani
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         animation?.setBounds(0, 0, w, h)
+        still?.setBounds(0, 0, w, h)
     }
 
     override fun onDraw(canvas: Canvas) {
-        animation?.draw(canvas)
+        if (motionAllowed || staticRes == 0) {
+            animation?.draw(canvas)
+        } else if (active) {
+            val drawable = still ?: context.getDrawable(staticRes)!!.mutate().also {
+                still = it
+                it.setTint(tint)
+                it.setBounds(0, 0, width, height)
+            }
+            drawable.draw(canvas)
+        }
     }
 }

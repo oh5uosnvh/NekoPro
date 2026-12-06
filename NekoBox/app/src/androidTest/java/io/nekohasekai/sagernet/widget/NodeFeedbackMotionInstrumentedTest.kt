@@ -292,6 +292,15 @@ class NodeFeedbackMotionInstrumentedTest {
                 assertEquals(1, contentTouches)
                 list.scrollBy(0, 100)
                 assertTrue(thumbVisible())
+                list.setPageThumbSuppressed(true)
+                assertFalse("Pager motion must hide the thumb immediately", thumbVisible())
+                list.scrollBy(0, 1)
+                assertFalse("Offscreen list updates must not resurrect the thumb", thumbVisible())
+                if (android.os.Build.VERSION.SDK_INT >= 29) assertTrue(list.systemGestureExclusionRects.isEmpty())
+                list.setPageThumbSuppressed(false)
+                assertFalse("Settling on a page must not flash the thumb", thumbVisible())
+                list.scrollBy(0, 1)
+                assertTrue("Vertical scrolling on the settled group should wake the thumb", thumbVisible())
             }
         }
     }

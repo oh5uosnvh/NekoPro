@@ -219,6 +219,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun onGroupPageSettled(position: Int) {
         val id = adapter.groupList.getOrNull(position)?.id ?: return
+        updatePageThumbVisibility()
         syncLatencyQueue()
         coldPageId = null
         adapter.selectedGroupIndex = position
@@ -663,6 +664,18 @@ class ConfigurationFragment @JvmOverloads constructor(
         root.postInvalidateOnAnimation()
     }
 
+    private fun suppressPageThumb(groupId: Long): Boolean =
+        pageTransition?.isActive == true || groupPager.scrollState != ViewPager2.SCROLL_STATE_IDLE ||
+            adapter.groupList.getOrNull(groupPager.currentItem)?.id != groupId
+
+    private fun updatePageThumbVisibility() {
+        for (page in childFragmentManager.fragments.filterIsInstance<GroupFragment>()) {
+            val id = page.arguments?.getLong(GroupFragment.ARG_GROUP_ID) ?: continue
+            page.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
+                ?.setPageThumbSuppressed(suppressPageThumb(id))
+        }
+    }
+
     private fun resetPageTransition() {
         pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
         coldPageId = null
@@ -683,6 +696,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true && !groupPager.isLayoutRequested
             },
             releaseColdTail = { groupFragment(it)?.adapter?.releaseColdTail() },
+            onThumbVisibilityChanged = ::updatePageThumbVisibility,
             onSettled = { position ->
                 if (!restoringPager && groupSelection.acceptsPagerCallback(position, groupPager.currentItem)) {
                     onGroupPageSettled(position)
@@ -722,6 +736,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         cardLatencyResults = null
         cardLatencyRenderQueue.clear()
         cardLatencyRenderQueue.setPaused(false)
+        latencyCardsPaused = false
+        latencyMenuTransitionRunning = false
         attachedLatencyCards.clear()
         duplicateGroupPicker?.cancelImmediately()
         duplicateGroupPicker = null
@@ -1820,63 +1836,8 @@ class ConfigurationFragment @JvmOverloads constructor(
      * When on a basic group (e.g. "My group") while subscription groups exist, lets the user either
      * configure manual DoH for the current group or jump straight into any subscription's DoH detector.
      */
-    private fun openDohManagerFromMainMenu(targetGroupId: Long? = null) {
-        val hostActivity = activity as? androidx.appcompat.app.AppCompatActivity ?: return
-        if (targetGroupId != null && targetGroupId > 0L) {
-            PrivateDnsDialogHelper.showManagerForGroup(
-                activity = hostActivity,
-                groupId = targetGroupId,
-                autoInspectDns = true,
-            )
-            return
-        }
-        runOnDefaultDispatcher {
-            val currentGroup = DataStore.currentGroup()
-            if (currentGroup.type == GroupType.SUBSCRIPTION) {
-                onMainDispatcher {
-                    if (!isAdded || hostActivity.isFinishing || hostActivity.isDestroyed) return@onMainDispatcher
-                    PrivateDnsDialogHelper.showManagerForGroup(
-                        activity = hostActivity,
-                        groupId = currentGroup.id,
-                        autoInspectDns = true,
-                    )
-                }
-                return@runOnDefaultDispatcher
-            }
-            val subscriptionGroups = SagerDatabase.groupDao.allGroups()
-                .filter { it.type == GroupType.SUBSCRIPTION }
-            onMainDispatcher {
-                if (!isAdded || hostActivity.isFinishing || hostActivity.isDestroyed) return@onMainDispatcher
-                if (subscriptionGroups.isEmpty()) {
-                    PrivateDnsDialogHelper.showManagerForGroup(
-                        activity = hostActivity,
-                        groupId = currentGroup.id,
-                        autoInspectDns = false,
-                    )
-                    return@onMainDispatcher
-                }
-                val targets = ArrayList<ProxyGroup>(subscriptionGroups.size + 1).apply {
-                    add(currentGroup)
-                    addAll(subscriptionGroups)
-                }
-                val labels = Array(targets.size) { index ->
-                    val grp = targets[index]
-                    if (index == 0) {
-                        getString(R.string.doh_manager_current_group_item, grp.displayName())
-                    } else {
-                        getString(R.string.doh_manager_subscription_item, grp.displayName())
-                    }
-                }
-                PrivateDnsDialogHelper.showTargetChoices(hostActivity, R.string.doh_manager_pick_target, labels) { which ->
-                    val chosen = targets.getOrNull(which) ?: return@showTargetChoices
-                    PrivateDnsDialogHelper.showManagerForGroup(
-                        activity = hostActivity,
-                        groupId = chosen.id,
-                        autoInspectDns = chosen.type == GroupType.SUBSCRIPTION,
-                    )
-                }
-            }
-        }
+    private fun openDohManagerFromMainMenu(targetGroupId: Long) {
+        PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = targetGroupId)
     }
 
     private fun openSubscriptionConfigFromMainMenu(groupId: Long?) {
@@ -1920,9 +1881,32 @@ class ConfigurationFragment @JvmOverloads constructor(
         traceLatency("NekoPro.latency.card") { holder.refreshLatency(animate = animate, deferPending = false) }
     }
 
+    private var latencyMenuTransitionRunning = false
+    private var latencyCardsPaused = false
+
+    internal fun setLatencyMenuTransitionRunning(running: Boolean) {
+        if (latencyMenuTransitionRunning == running) return
+        latencyMenuTransitionRunning = running
+        syncLatencyQueue()
+        if (!running && view != null) childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
+            it.adapter?.scheduleLatencyOrder()
+        }
+    }
+
     private fun syncLatencyQueue() {
         val list = getCurrentGroupFragment()?.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
-        cardLatencyRenderQueue.setPaused(list?.canAnimateLatencyCards() == false)
+        val pause = latencyMenuTransitionRunning || list?.canAnimateLatencyCards() == false
+        if (latencyCardsPaused == pause) return
+        latencyCardsPaused = pause
+        cardLatencyRenderQueue.setPaused(pause)
+        if (pause && cardLatencyResults != null) {
+            attachedLatencyCards.values.forEach { holders ->
+                holders.forEach { holder ->
+                    holder.settleLatencyMotion()
+                    cardLatencyRenderQueue.enqueue(holder, animate = false)
+                }
+            }
+        }
     }
 
     private fun enqueueAttachedLatencyCards(animate: Boolean) {
@@ -2173,7 +2157,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                 } ?: return@launch else null
                 val url = if (isTcp) null else withContext(Dispatchers.IO) {
-                    UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
+                    UrlTest.forBatch(DataStore.connectionTestUrlForGroup(request.groupId))
                 }
                 if (!test.canPublish()) return@launch
                 val live = traceLatency("NekoPro.latency.showBatch") { test.startCards(targets) }
@@ -2691,11 +2675,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             ViewCompat.requestApplyInsets(list)
             baseCardTopPadding = list.resources.getDimensionPixelSize(R.dimen.configuration_card_top_padding)
             val parent = parentFragment as? ConfigurationFragment
+            (list as ConfigurationNodeList).setPageThumbSuppressed(parent?.suppressPageThumb(proxyGroup.id) == true)
             applyGroupHeader(parent?.groupHeaderHeight ?: 0, parent?.groupCapsuleBottom ?: 0)
             applyLayoutMode()
             val cold = parent?.coldPageId == proxyGroup.id
             adapter = ConfigurationAdapter(cold)
-            (list as ConfigurationNodeList).onLatencyIdleChanged = { idle ->
+            list.onLatencyIdleChanged = { idle ->
                 if (parent != null && parent.getCurrentGroupFragment() === this) parent.syncLatencyQueue()
                 if (idle) adapter?.scheduleLatencyOrder()
             }
@@ -2823,7 +2808,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun latencyListIsIdle(): Boolean =
-                !configurationListView.isComputingLayout &&
+                (parentFragment as? ConfigurationFragment)?.latencyMenuTransitionRunning != true &&
+                    !configurationListView.isComputingLayout &&
                     (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
 
             private var latencyOrderJob: Job? = null
@@ -3575,12 +3561,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (!isWaiting && ::entity.isInitialized) merge(entity)
             }
 
+            internal fun settleLatencyMotion() = cardLatency.settleMotion()
+
             internal fun refreshLatency(force: Boolean = false, animate: Boolean = true, deferPending: Boolean = true) {
                 if (isWaiting || !::entity.isInitialized || entity.id != itemId) return
                 val pf = parentFragment as? ConfigurationFragment ?: return
                 val proxyEntity = entity
                 val live = pf.cardLatencyResults
-                val idle = (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
+                val idle = !pf.latencyMenuTransitionRunning &&
+                    (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
                 val canAnimate = animate && latencyAttached && idle
                 if (live?.isPending(itemId) == true) {
                     if (!idle) {
@@ -3593,7 +3582,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         cardLatency.showResult(false) { bindLatencyResult(pf, proxyEntity, stored) }
                         return
                     }
-                    cardLatency.showPending(defaultStatusColors.defaultColor, canAnimate)
+                    cardLatency.showPending(defaultStatusColors.defaultColor, animate = canAnimate, spin = latencyAttached && idle)
                     return
                 }
                 val measurement = live?.result(itemId) ?: LatencyMeasurement(

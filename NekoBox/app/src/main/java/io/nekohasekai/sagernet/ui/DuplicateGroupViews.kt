@@ -218,12 +218,9 @@ internal class DuplicateGroupReviewViews(
         if (!changed) return
         val fromDepth = depth(from)
         val nextDepth = depth(next)
-        val slide = when {
-            !animate || !rendered || !from.canAnimateContent() || !context.pageMotionEnabled() -> null
-            nextDepth > fromDepth -> HorizontalPageMotion.PUSH
-            nextDepth < fromDepth -> HorizontalPageMotion.POP
-            else -> null // Scan results arriving (or disappearing on delete) stay on the same page.
-        }
+        // A scan status update stays on the same page. Only route changes use page motion.
+        val durationMs = if (animate && rendered && fromDepth != nextDepth && from.canAnimateContent())
+            context.pageTransitionDurationMs() else 0
         rendered = true
         val crossingReview = from === normalPane || next === normalPane
         val normalBar = normalToolbar.takeUnless { searchOpen }
@@ -250,7 +247,7 @@ internal class DuplicateGroupReviewViews(
                 summaries.submitList(emptyList())
             }
         }
-        if (slide == null) settle() else swap(outgoing, entering, slide, settle)
+        if (durationMs == 0) settle() else swap(outgoing, entering, durationMs, settle)
     }
 
     private fun depth(pane: View) = when (pane) {
@@ -313,11 +310,11 @@ internal class DuplicateGroupReviewViews(
         scanningStatus?.let(::settleStatus)
     }
 
-    private fun swap(outgoing: List<View>, entering: List<View>, slide: HorizontalPageMotion, settle: () -> Unit) {
+    private fun swap(outgoing: List<View>, entering: List<View>, durationMs: Int, settle: () -> Unit) {
         val from = outgoing.filter { it.isVisible }
         val to = entering
-        val x = (from + to).associateWith { it.translationX }
-        val top = (if (slide.incomingOnTop) to else from).associateWith { it.translationZ }
+        val original = (from + to).associateWith { UiPageMotion.ViewState(it) }
+        val top = from.associateWith { it.translationZ }
         val accessibility = from.associateWith { it.importantForAccessibility }
         from.forEach {
             val list = if (it === normalPane) normalList else it as? RecyclerView
@@ -328,24 +325,20 @@ internal class DuplicateGroupReviewViews(
         body.blockTouches = true
         toolbarSlot.blockTouches = true
         fun place(fraction: Float) {
-            val progress = slide.progress(fraction)
-            val rtl = body.layoutDirection == View.LAYOUT_DIRECTION_RTL
-            for ((view, origin) in x) {
-                view.translationX = origin + slide.translation(view in to, progress, body.width, rtl)
-            }
+            original.forEach { (view, state) -> state.apply(view, view in to, fraction) }
         }
         place(0f)
         to.forEach { it.isVisible = true }
         settleMotion = {
             settle()
-            x.forEach { (view, origin) -> view.translationX = origin }
+            original.forEach { (view, state) -> state.restore(view) }
             top.forEach { (view, z) -> view.translationZ = z }
             accessibility.forEach { (view, mode) -> view.importantForAccessibility = mode }
             body.blockTouches = false
             toolbarSlot.blockTouches = false
         }
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = slide.durationMs
+            duration = durationMs.toLong()
             interpolator = LinearInterpolator()
             addUpdateListener { place(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {

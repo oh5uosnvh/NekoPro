@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
@@ -37,12 +38,19 @@ import org.junit.runner.RunWith
 class ConfigurationChromeInstrumentedTest {
     @Test fun groupDropdownHitAreaMatchesItsVisibleCircle() = onMain { context ->
         val root = LayoutInflater.from(context).inflate(R.layout.layout_group_list, null)
+        val row = root.findViewById<View>(R.id.group_tab_bar)
+        val strip = root.findViewById<GroupPillTabLayout>(R.id.group_tab)
+        strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group") })
         val button = root.findViewById<View>(R.id.native_topbar_groups)
-        val diameter = (36 * context.resources.displayMetrics.density + .5f).toInt()
-        assertEquals(diameter, button.layoutParams.width)
-        assertEquals(diameter, button.layoutParams.height)
+        row.visibility = View.VISIBLE
+        val density = context.resources.displayMetrics.density
+        layout(row, (360 * density).toInt(), (160 * density).toInt())
+        val diameter = button.height
+        assertTrue(diameter > (36 * density).toInt())
+        assertEquals(strip.getChildAt(0).height, diameter)
+        assertEquals(diameter, button.width)
+        assertEquals(strip.top + strip.getChildAt(0).top, button.top)
         button.setOnClickListener { }
-        layout(button, diameter, diameter)
         val center = diameter / 2f
         fun touch(action: Int, x: Float, y: Float) = MotionEvent.obtain(0L, 0L, action, x, y, 0).let {
             try { button.dispatchTouchEvent(it) } finally { it.recycle() }
@@ -51,6 +59,12 @@ class ConfigurationChromeInstrumentedTest {
         assertTrue(touch(MotionEvent.ACTION_DOWN, center, 1f))
         touch(MotionEvent.ACTION_UP, 1f, 1f)
         assertFalse(button.isPressed)
+    }
+
+    @Test fun groupPickerUsesPhysicalRightEdgeEvenInAnOffsetWindow() {
+        val window = Rect(240, 40, 740, 800)
+        assertEquals(492, TopBarController.rightAlignedPickerLeft(window, 240, 8))
+        assertEquals(248, TopBarController.rightAlignedPickerLeft(window, 484, 8))
     }
 
     @Test fun namesEllipsizeWithoutLosingTheGroupPickerCount() = onMain { context ->

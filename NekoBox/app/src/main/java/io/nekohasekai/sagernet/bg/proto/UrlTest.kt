@@ -2,13 +2,21 @@ package io.nekohasekai.sagernet.bg.proto
 
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
+import io.nekohasekai.sagernet.fmt.ConfigBuildEnvironment
 
-class UrlTest(
+class UrlTest private constructor(
     private val link: String,
-    private val timeout: Int = DataStore.connectionTestTimeoutMs,
+    private val timeout: Int,
+    private val environment: ConfigBuildEnvironment,
 ) {
-    suspend fun doTest(profile: ProxyEntity): Int {
-        return TestInstance(profile, link, timeout).doTest()
-    }
+    constructor(link: String, timeout: Int = DataStore.connectionTestTimeoutMs) :
+        this(link, timeout, AndroidConfigBuildEnvironment)
 
+    suspend fun doTest(profile: ProxyEntity): Int = TestInstance(profile, link, timeout, environment).doTest()
+
+    companion object {
+        internal fun forBatch(link: String): UrlTest =
+            UrlTest(link, DataStore.connectionTestTimeoutMs, UrlTestBuildEnvironment())
+    }
 }

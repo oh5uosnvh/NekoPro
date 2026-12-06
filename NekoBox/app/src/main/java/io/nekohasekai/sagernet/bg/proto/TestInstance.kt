@@ -3,6 +3,8 @@ package io.nekohasekai.sagernet.bg.proto
 import android.os.Trace
 import io.nekohasekai.sagernet.bg.GuardedProcessPool
 import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
+import io.nekohasekai.sagernet.fmt.ConfigBuildEnvironment
 import io.nekohasekai.sagernet.fmt.buildConfig
 import io.nekohasekai.sagernet.ktx.Logs
 import kotlinx.coroutines.CompletableDeferred
@@ -20,7 +22,12 @@ import moe.matsuri.nb4a.net.LocalResolverImpl
 import java.io.IOException
 
 /** A single-worker ephemeral sing-box instance. Teardown completes before the next profile. */
-class TestInstance(profile: ProxyEntity, private val link: String, private val timeout: Int) : BoxInstance(profile) {
+class TestInstance(
+    profile: ProxyEntity,
+    private val link: String,
+    private val timeout: Int,
+    private val environment: ConfigBuildEnvironment = AndroidConfigBuildEnvironment,
+) : BoxInstance(profile) {
 
     private companion object {
         // A probe worker can wait on a network RTT while another sets up its box.
@@ -48,7 +55,7 @@ class TestInstance(profile: ProxyEntity, private val link: String, private val t
                     ensureActive()
                     val cancellation = Libcore.newLatencyCancellation()
                     latencyBlocking(cancellation::cancel) {
-                        Libcore.urlTestCancellable(box, link, timeout, cancellation)
+                        traced("NekoPro.latency.probe") { Libcore.urlTestCancellable(box, link, timeout, cancellation) }
                     }
                 } finally {
                     monitor.cancel()
@@ -56,7 +63,9 @@ class TestInstance(profile: ProxyEntity, private val link: String, private val t
             }
         } finally {
             withContext(NonCancellable) {
-                if (isBoxInitialized) runCatching { box.close() }.onFailure { Logs.w(it) }
+                if (isBoxInitialized) traced("NekoPro.latency.closeBox") {
+                    runCatching { box.close() }.onFailure { Logs.w(it) }
+                }
                 for (instance in externalInstances.values) {
                     runCatching { instance.close() }.onFailure { Logs.w(it) }
                 }
@@ -67,7 +76,7 @@ class TestInstance(profile: ProxyEntity, private val link: String, private val t
     }
 
     override fun buildConfig() {
-        traced("NekoPro.latency.buildConfig") { config = buildConfig(profile, true) }
+        traced("NekoPro.latency.buildConfig") { config = buildConfig(profile, forTest = true, environment = environment) }
     }
 
     override suspend fun loadConfig() {

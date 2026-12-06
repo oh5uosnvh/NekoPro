@@ -293,8 +293,14 @@ internal object ClashDnsCandidates {
             }
         }
         val defaults = rows.filter { it.category == Category.POLICY }.mapNotNull(Row::selectable).distinct()
+        // Preview only complete, winning node rules with a non-public resolver. Keep the
+        // full row list for explicit detection, including portable public/default DNS.
+        val (policy, privatePatterns) = if (truncated || domains.isEmpty()) GroupDnsPolicy.Empty to emptySet()
+            else privatePolicy(dns[GroupDnsPolicy.POLICY], listener, preferH3, scopedEditor = true)
+        val matches = domains.mapNotNull { GroupHosts.bestMatch(policy.rules, it) }.toSet()
+        val scoped = GroupDnsPolicy(rules = policy.rules.filterKeys { it in matches && it in privatePatterns })
         return Profile(rows, emptyList(), hasDns = true, truncated = truncated, smart = defaults,
-            matchesPrivateNode = rows.any { it.category == Category.POLICY && it.matchesNode && it.selectable != null })
+            privatePolicy = scoped, matchesPrivateNode = !scoped.isEmpty)
     }
 
     private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>, fullProfile: Boolean): Profile {
@@ -365,7 +371,7 @@ internal object ClashDnsCandidates {
      * Keep public DoT/DoH fallbacks in a real private chain and keep public-only overrides where they
      * intersect it (e.g. an exact public exception inside a private suffix).
      */
-    private fun privatePolicy(rawPolicy: Any?, listener: String?, preferH3: Boolean):
+    private fun privatePolicy(rawPolicy: Any?, listener: String?, preferH3: Boolean, scopedEditor: Boolean = false):
         Pair<GroupDnsPolicy, Set<String>> {
         val privatePatterns = mutableSetOf<String>()
         val rules = linkedMapOf<String, List<String>>()
@@ -389,7 +395,7 @@ internal object ClashDnsCandidates {
                 if (values.size !in 1..GroupDnsPolicy.MAX_SERVERS) continue
                 val chain = values.map { inspect(it, listener, preferH3) }
                 if (chain.any { it.status != Status.SELECTABLE || it.lossy }) continue
-                if (chain.any { it.privateDoh }) privatePatterns.addAll(keys)
+                if (chain.any { if (scopedEditor) it.privateResolver else it.privateDoh }) privatePatterns.addAll(keys)
                 keys.forEach { rules[it] = chain.map { server -> checkNotNull(server.label) }.distinct() }
             }
             if (privatePatterns.isEmpty()) GroupDnsPolicy.Empty to emptySet()
@@ -593,6 +599,7 @@ internal object ClashDnsCandidates {
         val label: String? = null,
         val privateDoh: Boolean = false,
         val lossy: Boolean = false,
+        val privateResolver: Boolean = false,
     )
 
     private fun safeText(s: String): Boolean = s.length <= MAX_ENDPOINT_LENGTH &&
@@ -698,7 +705,8 @@ internal object ClashDnsCandidates {
         }
         val lossyFlags = input.substringAfter('#', "").split('&').any { it.trim().startsWith("ecs", ignoreCase = true) }
         return Endpoint(Status.SELECTABLE, normalized,
-            privateDoh = options.type in setOf("https", "h3") && !public && !lossyFlags, lossy = lossyFlags)
+            privateDoh = options.type in setOf("https", "h3") && !public && !lossyFlags,
+            lossy = lossyFlags, privateResolver = !public && !lossyFlags)
     }
 
     private fun numericAddress(host: String): InetAddress? =

@@ -60,6 +60,46 @@ class GroupDnsSaveInstrumentedTest {
         }
     }
 
+    @Test fun displaySwapPreservesInheritanceAndSavedChangesStillAffectRuntime() = runBlocking(Dispatchers.IO) {
+        val groups = SagerDatabase.groupDao
+        val id = groups.createGroup(ProxyGroup(name = "Display swap fixture", type = GroupType.SUBSCRIPTION,
+            subscription = SubscriptionBean().applyDefaultValues()))
+        val yaml = """
+            proxies: [{name: fixture, type: socks5, server: entry.example, port: 1080}]
+            hosts: {entry.example: 192.0.2.1}
+        """.trimIndent()
+        try {
+            fun current() = requireNotNull(groups.getById(id))
+            fun bean() = SagerDatabase.proxyDao.getByGroup(id).single().requireBean()
+            fun runtime() = GroupDnsManagement.runtimeState(current(), dns = true, hosts = true)
+            assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(current(), yaml, expectedSnapshotAtMs = 0L))
+            val inherited = runtime()
+            assertTrue(GroupDnsManagement.swapHosts(id))
+            assertEquals("192.0.2.1", bean().serverAddress)
+            assertEquals("entry.example", GroupHostMapping.forBuild(bean()).serverAddress)
+            assertNull(current().hostsOverride)
+            assertEquals(inherited, runtime())
+            assertFalse(GroupDnsManagement.swapHosts(id))
+            assertEquals("entry.example", bean().serverAddress)
+            assertEquals(inherited, runtime())
+
+            GroupDnsManagement.save(id, null, null, "# same answer\nentry.example: 192.0.2.1")
+            assertEquals(inherited, runtime())
+            GroupDnsManagement.save(id, null, null, "entry.example: 192.0.2.2")
+            val changedHosts = runtime()
+            assertNotEquals(inherited, changedHosts)
+            GroupDnsManagement.save(id, "https://resolver.example/dns-query", null, null)
+            val changedDns = runtime()
+            assertNotEquals(changedHosts, changedDns)
+            GroupDnsManagement.save(id, null, false, null)
+            assertEquals(changedHosts, runtime())
+        } finally {
+            SagerDatabase.proxyDao.deleteByGroup(id)
+            groups.deleteById(id)
+            SubscriptionConfigStore.delete(id)
+        }
+    }
+
     @Test fun saveAndReimportPreserveExplicitChoicesAndClear() = runBlocking(Dispatchers.IO) {
         val groups = SagerDatabase.groupDao
         val id = groups.createGroup(ProxyGroup(name = "DNS save fixture", type = GroupType.SUBSCRIPTION,

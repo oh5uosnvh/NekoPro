@@ -127,18 +127,18 @@ class DuplicateGroupNavigationInstrumentedTest {
             await(scenario, "mounted detail card") { review.detailList.childCount == 1 }
             scenario.onActivity { host ->
                 review.render(summaries, searchOpen = false)
-                if (host.pageMotionEnabled()) {
+                if (host.pageTransitionDurationMs() > 0) {
                     assertSame(adapter, review.detailList.adapter)
                     assertTrue(review.detailList.isShown)
                     assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
                         review.detailList.importantForAccessibility)
-                    val rtl = summaryList.layoutDirection == View.LAYOUT_DIRECTION_RTL
-                    assertEquals(HorizontalPageMotion.POP.translation(true, 0f, review.detailList.width, rtl),
-                        summaryList.translationX, .001f)
+                    assertEquals(0f, summaryList.translationX, 0f)
+                    assertEquals(UiPageMotion.MIN_SCALE, summaryList.scaleX, .001f)
+                    assertEquals(0f, summaryList.alpha, .001f)
                 }
             }
-            await(scenario, "detail slide settled and adapter detached") {
-                review.detailList.adapter == null && summaryList.isShown && summaryList.translationX == 0f
+            await(scenario, "detail transition settled and adapter detached") {
+                review.detailList.adapter == null && summaryList.isShown && summaryList.alpha == 1f
             }
             scenario.onActivity {
                 assertFalse(review.detailList.isShown)
@@ -262,7 +262,7 @@ class DuplicateGroupNavigationInstrumentedTest {
                     scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                     await(scenario, "same scan result after round trip $step") { host ->
                         val list = findGroups(host)?.view?.findViewById<RecyclerView>(R.id.duplicate_group_result_list)
-                        if (list?.isShown != true || list.translationX != 0f) return@await false
+                        if (list?.isShown != true || list.alpha != 1f) return@await false
                         assertSame(initial, host.duplicateGroupSession.state.value.result)
                         assertNull(host.duplicateGroupSession.state.value.detail)
                         assertEquals(families.first().primary, DataStore.selectedGroup)
@@ -304,7 +304,7 @@ class DuplicateGroupNavigationInstrumentedTest {
         await(scenario, "detail for ${family.primary}") { host ->
             val page = findGroups(host) ?: return@await false
             val list = page.view?.findViewById<RecyclerView>(R.id.duplicate_group_detail_list) ?: return@await false
-            if (!list.isShown || list.translationX != 0f || host.pageSlideTransition.isRunning) return@await false
+            if (!list.isShown || list.alpha != 1f || host.pageSlideTransition.isRunning) return@await false
             val state = host.duplicateGroupSession.state.value
             if (!state.showResults || host.duplicateGroupSession.pendingResultReturn ||
                 state.detail?.primary?.id != family.primary) return@await false
@@ -373,7 +373,7 @@ class DuplicateGroupNavigationInstrumentedTest {
             observed = "shown=${list.isShown}, size=${list.width}x${list.height}, alpha=${list.alpha}, " +
                 "pending=$pending, sliding=$sliding, translation=${list.translationX}, items=${adapter?.itemCount}, " +
                 "visible=${layout.findFirstVisibleItemPosition()}..${layout.findLastVisibleItemPosition()}"
-            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.translationX != 0f) {
+            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.alpha != 1f) {
                 return@await false
             }
             assertTrue("Review lists must expose stable group IDs", adapter.hasStableIds())

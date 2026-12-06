@@ -33,7 +33,7 @@ class WindowMotionResourceTest {
         return xml(File(res, ref.removePrefix("@") + ".xml"))
     }
 
-    private fun assertFloatingActivityPhase(anim: Element, enter: Boolean) {
+    private fun assertScaleFadePhase(anim: Element, enter: Boolean) {
         assertEquals("set", anim.tagName)
         assertEquals(if (enter) "" else "@android:interpolator/fast_out_slow_in",
             anim.androidAttr("interpolator"))
@@ -58,36 +58,14 @@ class WindowMotionResourceTest {
         }
     }
 
-    @Test fun fullScreenActivityPushesAndPopsHorizontallyAndInheritsTaskMotion() {
+    @Test fun activitiesGrowAndFadeInOrShrinkAndFadeOutAndInheritTaskMotion() {
         val name = "Animation.UiUnified.Activity"
         val style = styles.getValue(name)
         assertEquals("@android:style/Animation.Activity", style.getAttribute("parent"))
-        val endpoints = mapOf(
-            "activityOpenEnterAnimation" to ("100%p" to "0"),
-            "activityOpenExitAnimation" to ("0" to "-30%p"),
-            "activityCloseEnterAnimation" to ("-30%p" to "0"),
-            "activityCloseExitAnimation" to ("0" to "100%p"),
-        )
-        assertEquals(endpoints.keys.map { "android:$it" }.toSet(), style.items().keys)
-        for ((phase, x) in endpoints) {
-            val anim = motion(name, phase)
-            assertEquals("translate", anim.tagName)
-            assertTrue(anim.children().isEmpty())
-            assertEquals("449", anim.androidAttr("duration"))
-            assertEquals("@interpolator/page_route_spring", anim.androidAttr("interpolator"))
-            assertEquals(x, anim.androidAttr("fromXDelta") to anim.androidAttr("toXDelta"))
-            assertEquals("", anim.androidAttr("fromYDelta"))
-            assertEquals("", anim.androidAttr("toYDelta"))
-        }
-    }
-
-    @Test fun floatingActivityKeepsItsOpenAndCloseFade() {
-        val name = "Animation.UiUnified.FloatingActivity"
-        assertEquals("@android:style/Animation.Activity", styles.getValue(name).getAttribute("parent"))
-        for (event in listOf("Open", "Close")) {
-            assertFloatingActivityPhase(motion(name, "activity${event}EnterAnimation"), true)
-            assertFloatingActivityPhase(motion(name, "activity${event}ExitAnimation"), false)
-        }
+        val phases = setOf("activityOpenEnterAnimation", "activityOpenExitAnimation",
+            "activityCloseEnterAnimation", "activityCloseExitAnimation")
+        assertEquals(phases.map { "android:$it" }.toSet(), style.items().keys)
+        for (phase in phases) assertScaleFadePhase(motion(name, phase), phase.contains("Enter"))
     }
 
     @Test fun startingAndRuntimeFullScreenThemesUseTheSameCanvasUnderBothSystemBars() {
@@ -103,7 +81,7 @@ class WindowMotionResourceTest {
         val activity = "@style/Animation.UiUnified.Activity"
         val expected = mapOf(
             "Theme.SagerNet" to activity,
-            "Theme.SagerNet.Dialog" to "@style/Animation.UiUnified.FloatingActivity",
+            "Theme.SagerNet.Dialog" to activity,
             "ThemeOverlay.NekoPro.BottomChoiceSheet" to "@style/Animation.NekoPro.BottomSheet",
             "ThemeOverlay.NekoPro.LargeEditorSheet" to "@style/Animation.UiUnified.LargeEditor",
             "ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet" to "@style/Animation.UiUnified.Dialog",

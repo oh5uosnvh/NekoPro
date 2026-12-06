@@ -20,6 +20,7 @@ import io.nekohasekai.sagernet.ktx.parsePort
 import io.nekohasekai.sagernet.ktx.string
 import io.nekohasekai.sagernet.ktx.stringToInt
 import io.nekohasekai.sagernet.ktx.stringToIntIfExists
+import io.nekohasekai.sagernet.ui.PageTransitionTiming
 import moe.matsuri.nb4a.TempDatabase
 
 object DataStore : OnPreferenceDataStoreChangeListener {
@@ -158,6 +159,16 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var profileLayoutMode by configurationStore.int("profileLayoutMode") { 0 } // 0 = 单列, 1 = 双列
     var hideFailedNodeCards by configurationStore.boolean("hideFailedNodeCards")
     var customNodeFilterEnabled by configurationStore.boolean("customNodeFilterEnabled")
+
+    var pageTransitionDurationMs: Int
+        get() {
+            val saved = configurationStore.getInt(PageTransitionTiming.KEY)
+            return PageTransitionTiming.durationMs(saved) {
+                configurationStore.getString(PageTransitionTiming.LEGACY_KEY)
+            }
+        }
+        set(value) = configurationStore.putInt(PageTransitionTiming.KEY,
+            PageTransitionTiming.durationMs(value) { null })
 
     // Preserve pre26 integer/float settings while writing decimal values consistently.
     var dragScrollSpeed: Float
