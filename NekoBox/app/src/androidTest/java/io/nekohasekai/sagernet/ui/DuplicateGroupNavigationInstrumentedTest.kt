@@ -1,9 +1,11 @@
 package io.nekohasekai.sagernet.ui
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -194,6 +196,7 @@ class DuplicateGroupNavigationInstrumentedTest {
         var positionedAdapter: RecyclerView.Adapter<*>? = null
         var positionedAt = RecyclerView.NO_POSITION
         var observed = "list not mounted"
+        var point: Point? = null
         await(scenario, "$step group $groupId", { observed }) { host ->
             val list = findGroups(host)?.view?.findViewById<RecyclerView>(listId)
             if (list == null) {
@@ -216,13 +219,17 @@ class DuplicateGroupNavigationInstrumentedTest {
             val holder = list.findViewHolderForItemId(groupId)
             val button = holder?.itemView?.findViewById<View>(control)
             val visible = Rect()
-            val inViewport = button?.getGlobalVisibleRect(visible) == true &&
-                visible.width() == button.width && visible.height() == button.height
+            val origin = Point()
+            val inViewport = button?.getGlobalVisibleRect(visible, origin) == true &&
+                visible.width() >= 16 && visible.height() >= 16
             observed += ", position=$position, bound=${holder?.bindingAdapterPosition}, " +
-                "buttonShown=${button?.isShown}, enabled=${button?.isEnabled}, visibleBounds=$visible"
+                "buttonShown=${button?.isShown}, enabled=${button?.isEnabled}, " +
+                "clickable=${button?.isClickable}, size=${button?.width}x${button?.height}, visibleBounds=$visible"
             if (holder?.bindingAdapterPosition == position && button != null && button.isShown &&
-                button.isLaidOut && button.isEnabled && button.isClickable && inViewport) {
-                assertTrue(button.performClick())
+                button.isEnabled && button.isClickable && inViewport && button.hasWindowFocus()) {
+                val screen = IntArray(2).also(button::getLocationOnScreen)
+                point = Point(screen[0] + visible.centerX() - origin.x,
+                    screen[1] + visible.centerY() - origin.y)
                 return@await true
             }
             if (positionedList !== list || positionedAdapter !== adapter || positionedAt != position) {
@@ -235,6 +242,15 @@ class DuplicateGroupNavigationInstrumentedTest {
             }
             false
         }
+        // Verify actual touch delivery, not merely a callable OnClickListener.
+        val target = checkNotNull(point)
+        val now = SystemClock.uptimeMillis()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, target.x.toFloat(), target.y.toFloat(), 0).also {
+                try { instrumentation.sendPointerSync(it) } finally { it.recycle() }
+            }
+        }
     }
 
     private fun await(
@@ -244,7 +260,11 @@ class DuplicateGroupNavigationInstrumentedTest {
         val deadline = SystemClock.uptimeMillis() + 12_000L
         while (true) {
             var ready = false
-            scenario.onActivity { ready = check(it) }
+            val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+            scenario.onActivity { host ->
+                try { ready = check(host) } catch (error: Throwable) { failure.set(error) }
+            }
+            failure.get()?.let { throw it }
             if (ready) return
             if (SystemClock.uptimeMillis() >= deadline) {
                 val diagnostic = details?.invoke()?.let { " ($it)" }.orEmpty()
