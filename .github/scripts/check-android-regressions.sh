@@ -30,6 +30,7 @@ extra+=,io.nekohasekai.sagernet.ui.LargeUiStateInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.RecoveredGroupConfigInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionLinkWarningInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.DuplicateGroupNavigationInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.CardSwipeDeletionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionUserAgentInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.BatchGroupImportInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?

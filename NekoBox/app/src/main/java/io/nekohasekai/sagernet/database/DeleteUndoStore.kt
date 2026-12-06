@@ -132,12 +132,21 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
         "SELECT id FROM undo_proxy_groups WHERE batchId = ? ORDER BY id", batchId,
     )
 
-    fun removeRule(rule: RuleEntity): DeleteUndoBatch = create(DeleteKind.ROUTES, 0, 1).also { batch ->
-        if (rule.builtinKey.isNotBlank()) {
-            db.execSQL("INSERT OR REPLACE INTO deleted_builtin_routes (builtinKey, batchId) VALUES (?, ?)",
-                arrayOf<Any>(rule.builtinKey, batch.id))
+    fun removeRule(rule: RuleEntity): DeleteUndoBatch = checkNotNull(removeRules(listOf(rule)))
+
+    fun removeRules(rules: List<RuleEntity>): DeleteUndoBatch? {
+        if (rules.isEmpty()) return null
+        return create(DeleteKind.ROUTES, 0, rules.size).also { batch ->
+            for (rule in rules) {
+                if (rule.builtinKey.isNotBlank()) {
+                    db.execSQL("INSERT OR REPLACE INTO deleted_builtin_routes (builtinKey, batchId) VALUES (?, ?)",
+                        arrayOf<Any>(rule.builtinKey, batch.id))
+                }
+            }
+            for (chunk in rules.map { it.id }.chunked(CHUNK)) {
+                archive("rules", batch.id, "id IN (${placeholders(chunk.size)})", chunk)
+            }
         }
-        archive("rules", batch.id, "id = ?", listOf(rule.id))
     }
 
     fun deletedBuiltinKeys(): Set<String> = query("SELECT builtinKey FROM deleted_builtin_routes").use { cursor ->

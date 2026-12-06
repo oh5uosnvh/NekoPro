@@ -20,7 +20,7 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
-import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.database.DurableDeleteManager
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.RuleEntity
@@ -29,8 +29,9 @@ import io.nekohasekai.sagernet.databinding.LayoutEmptyRouteBinding
 import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
-import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItemClickListener {
@@ -38,7 +39,28 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     lateinit var activity: MainActivity
     lateinit var ruleListView: RecyclerView
     lateinit var ruleAdapter: RuleAdapter
-    private lateinit var undoManager: DurableUndoSnackbar
+    private val routeWrites = Mutex()
+    private val pendingRuleDeletion = PendingCardDeletion(
+        makeSnackbar = { count -> snackbar(resources.getQuantityString(R.plurals.removed, count, count)) },
+        refresh = { if (hasRuleView()) ruleAdapter.refreshPendingRules() },
+        commit = { ids ->
+            routeWrites.withLock {
+                val removed = DurableDeleteManager.removeStagedRules(ids)
+                if (hasRuleView()) ruleAdapter.forgetArchivedRules(removed)
+                removed
+            }
+        },
+        rejected = { if (hasRuleView()) snackbar(R.string.durable_delete_unavailable).show() },
+    )
+    private var ruleTouchHelper: ItemTouchHelper? = null
+
+    private fun hasRuleView(): Boolean = view != null && ::ruleAdapter.isInitialized &&
+        ruleListView.adapter === ruleAdapter
+
+    private fun notifyRouteChange() {
+        // A reload hint must not replace the still-actionable Undo snackbar.
+        if (pendingRuleDeletion.count == 0) needReload()
+    }
 
     private var outboundPopup: PopupWindow? = null
     private var toolbarPopup: PopupWindow? = null
@@ -116,8 +138,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         toolbarPopup?.dismiss()
         toolbarPopup = null
         if (::ruleAdapter.isInitialized) ProfileManager.removeListener(ruleAdapter)
-        if (::undoManager.isInitialized) undoManager.dismiss()
+        ruleTouchHelper?.attachToRecyclerView(null)
+        ruleTouchHelper = null
         if (::ruleListView.isInitialized) ruleListView.adapter = null
+        pendingRuleDeletion.detach()
         super.onDestroyView()
     }
 
@@ -137,57 +161,42 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ruleAdapter = RuleAdapter()
         ProfileManager.addListener(ruleAdapter)
         ruleListView.adapter = ruleAdapter
-        undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
-
-        ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
+        ruleTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
 
             override fun getSwipeDirs(
                 recyclerView: RecyclerView,
                 viewHolder: RecyclerView.ViewHolder,
-            ) = if (viewHolder is RuleAdapter.DocumentHolder) {
-                0
-            } else {
+            ) = if (viewHolder is RuleAdapter.RuleHolder && ruleAdapter.isCurrentHolder(viewHolder)) {
                 super.getSwipeDirs(recyclerView, viewHolder)
+            } else {
+                0
             }
 
             override fun getDragDirs(
                 recyclerView: RecyclerView,
                 viewHolder: RecyclerView.ViewHolder,
-            ) = if (viewHolder is RuleAdapter.DocumentHolder) {
-                0
-            } else {
+            ) = if (pendingRuleDeletion.hiddenIds.isEmpty() &&
+                viewHolder is RuleAdapter.RuleHolder && ruleAdapter.isCurrentHolder(viewHolder)) {
                 super.getDragDirs(recyclerView, viewHolder)
+            } else {
+                0
             }
 
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
-                val id = (viewHolder as RuleAdapter.RuleHolder).rule.id
-                viewLifecycleOwner.lifecycleScope.launch {
-                    try {
-                        val batch = ProfileManager.deleteRuleUndoable(id)
-                        if (batch != null) undoManager.show(batch)
-                        else snackbar(R.string.durable_delete_unavailable).show()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Logs.w(e)
-                        snackbar(R.string.durable_delete_unavailable).show()
-                    } finally {
-                        ruleAdapter.reload()
-                    }
-                }
+                if (viewHolder is RuleAdapter.RuleHolder && ruleAdapter.containsVisibleRule(viewHolder.rule.id) &&
+                    pendingRuleDeletion.stage(viewHolder.rule.id)) return
+                // ItemTouchHelper retains a successfully swiped view until it is detached.
+                // Recycle the rejected holder so it cannot leave an off-screen/blank row.
+                ruleListView.swapAdapter(ruleAdapter, true)
             }
 
             override fun onMove(
                 recyclerView: RecyclerView,
                 viewHolder: RecyclerView.ViewHolder, target: RecyclerView.ViewHolder,
-            ): Boolean {
-                return if (target is RuleAdapter.DocumentHolder) {
-                    false
-                } else {
-                    ruleAdapter.move(viewHolder.bindingAdapterPosition, target.bindingAdapterPosition)
-                    true
-                }
-            }
+            ): Boolean = pendingRuleDeletion.hiddenIds.isEmpty() &&
+                viewHolder is RuleAdapter.RuleHolder && ruleAdapter.isCurrentHolder(viewHolder) &&
+                target is RuleAdapter.RuleHolder && ruleAdapter.isCurrentHolder(target) &&
+                ruleAdapter.move(viewHolder.bindingAdapterPosition, target.bindingAdapterPosition)
 
             override fun clearView(
                 recyclerView: RecyclerView,
@@ -208,7 +217,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             ): Int {
                 return GroupDragScroll.pixels(recyclerView, viewSizeOutOfBounds)
             }
-        }).attachToRecyclerView(ruleListView)
+        }).also { it.attachToRecyclerView(ruleListView) }
     }
 
     override fun onDestroy() {
@@ -235,12 +244,17 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 MaterialAlertDialogBuilder(activity).setTitle(R.string.route_reset_title)
                     .setMessage(R.string.route_reset_message)
                     .setPositiveButton(R.string.route_reset) { _, _ ->
-                        undoManager.dismiss()
-                        runOnDefaultDispatcher {
-                            // Restore only the catalog entries; custom routes and manual rules survive.
-                            ProfileManager.ensureDefaultRoutes(reset = true)
-                            ruleAdapter.reload()
-                            onMainDispatcher { if (view != null) needReload() }
+                        if (!hasRuleView()) return@setPositiveButton
+                        // Reset restores the catalog; do not later delete those same staged rows.
+                        pendingRuleDeletion.detach()
+                        ruleAdapter.refreshPendingRules()
+                        val adapter = ruleAdapter
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            routeWrites.withLock {
+                                withContext(Dispatchers.IO) { ProfileManager.ensureDefaultRoutes(reset = true) }
+                            }
+                            adapter.reload()
+                            if (hasRuleView()) notifyRouteChange()
                         }
                     }
                     .setNegativeButton(android.R.string.cancel, null)
@@ -256,7 +270,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     withContext(Dispatchers.IO) { ProfileManager.ensureDefaultRoutes() }
                     val result = RemoteRouteUpdater.updateAllDetailed()
                     ruleAdapter.reload()
-                    needReload()
+                    notifyRouteChange()
                     if (isAdded) {
                         val count = result.succeeded.sumOf { it.second }
                         val message = if (result.failed.isEmpty()) {
@@ -281,7 +295,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
     inner class RuleAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>(), ProfileManager.RuleListener {
 
-        val ruleList = ArrayList<RuleEntity>()
+        private val allRules = ArrayList<RuleEntity>()
+        private val ruleList = ArrayList<RuleEntity>()
         private val rowChanged = Any()
         private val rowRevision = AtomicLong()
 
@@ -290,18 +305,56 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             val rules = withContext(Dispatchers.IO) { ProfileManager.getRules() }
             ruleListView.post {
                 if (view == null || ruleListView.adapter !== this) return@post
-                // A saved choice received while this snapshot was loading makes it stale.
+                // Field updates and successful deletes invalidate already-read snapshots.
                 if (rowRevision.get() != revision) {
                     viewLifecycleOwner.lifecycleScope.launch { reload() }
                     return@post
                 }
-                // A resume refresh (including return from the profile picker) must not replace
-                // visible holders before they can animate their old outbound label.
-                val sameRows = rules.size == ruleList.size && rules.indices.all { rules[it].id == ruleList[it].id }
+                allRules.clear()
+                allRules.addAll(rules)
+                val visible = visibleRules()
+                // A resume refresh must keep bound holders so outbound labels can animate.
+                val sameRows = visible.size == ruleList.size && visible.indices.all { visible[it].id == ruleList[it].id }
                 ruleList.clear()
-                ruleList.addAll(rules)
+                ruleList.addAll(visible)
                 if (!sameRows) notifyDataSetChanged()
-                else if (rules.isNotEmpty()) notifyItemRangeChanged(1, rules.size, rowChanged)
+                else if (visible.isNotEmpty()) notifyItemRangeChanged(1, visible.size, rowChanged)
+            }
+        }
+
+        private fun visibleRules(): List<RuleEntity> {
+            val hidden = pendingRuleDeletion.hiddenIds
+            return allRules.filter { it.id !in hidden }
+        }
+
+        fun containsVisibleRule(id: Long): Boolean = ruleList.any { it.id == id }
+
+        fun isCurrentHolder(holder: RuleHolder): Boolean =
+            ruleList.getOrNull(holder.bindingAdapterPosition - 1)?.id == holder.rule.id &&
+                holder.rule.id !in pendingRuleDeletion.hiddenIds
+
+        fun forgetArchivedRules(ids: Set<Long>) {
+            if (ids.isEmpty()) return
+            rowRevision.incrementAndGet()
+            allRules.removeAll { it.id in ids }
+        }
+
+        fun refreshPendingRules() {
+            val visible = visibleRules()
+            val ids = visible.mapTo(hashSetOf()) { it.id }
+            // Only the projection changes. Remove the exact swiped row so ItemTouchHelper
+            // clears its translation, and insert restored rows at their existing order slots.
+            for (index in ruleList.indices.reversed()) {
+                if (ruleList[index].id !in ids) {
+                    ruleList.removeAt(index)
+                    notifyItemRemoved(index + 1)
+                }
+            }
+            for ((index, rule) in visible.withIndex()) {
+                if (ruleList.getOrNull(index)?.id != rule.id) {
+                    ruleList.add(index, rule)
+                    notifyItemInserted(index + 1)
+                }
             }
         }
 
@@ -350,10 +403,12 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
 
         private val updated = HashSet<RuleEntity>()
-        fun move(from: Int, to: Int) {
+        fun move(from: Int, to: Int): Boolean {
+            if (from == to || from !in 1..ruleList.size || to !in 1..ruleList.size) return false
+            rowRevision.incrementAndGet()
             val first = ruleList[from - 1]
             var previousOrder = first.userOrder
-            val (step, range) = if (from < to) Pair(1, from - 1 until to - 1) else Pair(-1, to downTo from - 1)
+            val (step, range) = if (from < to) Pair(1, from - 1 until to - 1) else Pair(-1, (from - 1) downTo to)
             for (i in range) {
                 val next = ruleList[i + step]
                 val order = next.userOrder
@@ -365,7 +420,11 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             first.userOrder = previousOrder
             ruleList[to - 1] = first
             updated.add(first)
+            // Drag is disabled while any row is staged, so both lists have the same order.
+            allRules.clear()
+            allRules.addAll(ruleList)
             notifyItemMoved(from, to)
+            return true
         }
 
         fun commitMove() {
@@ -378,21 +437,20 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                         changes.forEach { (id, order) -> SagerDatabase.rulesDao.updateOrder(id, order) }
                     }
                 }
-                needReload()
+                notifyRouteChange()
             }
         }
 
         override suspend fun onAdd(rule: RuleEntity) {
+            rowRevision.incrementAndGet()
             ruleListView.post {
                 if (view == null || ruleListView.adapter !== this) return@post
                 // A concurrent reload may already include this newly persisted row.
-                if (ruleList.any { it.id == rule.id }) {
-                    needReload()
-                    return@post
+                if (allRules.none { it.id == rule.id }) {
+                    allRules.add(rule)
+                    refreshPendingRules()
                 }
-                ruleList.add(rule)
-                ruleAdapter.notifyItemInserted(ruleList.size)
-                needReload()
+                notifyRouteChange()
             }
         }
 
@@ -400,34 +458,36 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             rowRevision.incrementAndGet()
             ruleListView.post {
                 if (view == null || ruleListView.adapter !== this) return@post
-                val index = ruleList.indexOfFirst { it.id == rule.id }
-                if (index < 0) return@post
+                val fullIndex = allRules.indexOfFirst { it.id == rule.id }
+                if (fullIndex < 0) return@post
                 // Quick outbound changes must not undo an in-progress reorder or switch interaction.
-                val updated = rule.copy(userOrder = ruleList[index].userOrder)
-                if (ruleList[index] != updated) {
+                val updated = rule.copy(userOrder = allRules[fullIndex].userOrder)
+                allRules[fullIndex] = updated
+                val index = ruleList.indexOfFirst { it.id == rule.id }
+                if (index >= 0 && ruleList[index] != updated) {
                     ruleList[index] = updated
                     // A non-null payload keeps this a same-holder update, not a card crossfade.
                     notifyItemChanged(index + 1, rowChanged)
                 }
-                needReload()
+                notifyRouteChange()
             }
         }
 
-        override suspend fun onRemoved(ruleId: Long) {
-            reload()
-            onMainDispatcher { if (view != null) needReload() }
-        }
+        override suspend fun onRemoved(ruleId: Long) = onRestored()
 
         override suspend fun onRestored() {
+            rowRevision.incrementAndGet()
             reload()
-            onMainDispatcher { if (view != null) needReload() }
+            onMainDispatcher { if (hasRuleView() && ruleAdapter === this@RuleAdapter) notifyRouteChange() }
         }
 
         override suspend fun onCleared() {
+            rowRevision.incrementAndGet()
             ruleListView.post {
-                ruleList.clear()
-                ruleAdapter.notifyDataSetChanged()
-                needReload()
+                if (view == null || ruleListView.adapter !== this) return@post
+                allRules.clear()
+                refreshPendingRules()
+                notifyRouteChange()
             }
         }
 
@@ -485,7 +545,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                         SagerDatabase.rulesDao.updateEnabled(ruleId, isChecked)
                         postFreshRule(ruleId)
                         onMainDispatcher {
-                            needReload()
+                            if (hasRuleView()) notifyRouteChange()
                         }
                     }
                 }

@@ -34,7 +34,7 @@ internal class GroupExportSelection(
             !(hideFailed && NodeNameSearch.isFailed(status)) &&
             (blockedKeywords.isEmpty() || !NodeNameSearch.hidden(name(), blockedKeywords))
 
-    fun <T> rows(
+    fun <T : Any> rows(
         byGroup: (Long) -> List<T>,
         byIds: (List<Long>) -> List<T>,
         idOf: (T) -> Long,

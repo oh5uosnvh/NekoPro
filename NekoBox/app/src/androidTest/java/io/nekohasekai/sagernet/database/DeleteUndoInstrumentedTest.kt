@@ -89,6 +89,43 @@ class DeleteUndoInstrumentedTest {
         }
     }
 
+    @Test fun stagedGroupsRecheckLiveNodesAndReferencesAtTheCommitBoundary() {
+        open().use { db ->
+            for (id in 1L..4L) {
+                db.groupDao().createGroup(ProxyGroup(id = id, userOrder = id, name = "group-$id",
+                    frontProxy = if (id == 2L) 3L else -1L))
+                db.proxyDao().addProxy(profile(id, 1L).copy(id = id))
+            }
+            db.undo {
+                val requested = setOf(2L, 3L, 4L)
+                assertEquals(requested, DurableDeleteManager.removableStagedGroups(db, this, requested, emptySet()))
+                assertEquals(listOf(1L, 2L, 3L, 4L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+                val removable = DurableDeleteManager.removableStagedGroups(db, this, requested, setOf(2L))
+                assertEquals(setOf(4L), removable)
+                removable.forEach(::removeGroup)
+                assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+            }
+        }
+    }
+
+    @Test fun batchedRoutesKeepBuiltinSuppressionAndRestoreExactOrder() {
+        open().use { db ->
+            val first = RuleEntity(id = 7, userOrder = 8, builtinKey = "fixture-rule")
+            val second = RuleEntity(id = 9, userOrder = 3)
+            db.rulesDao().createRule(first)
+            db.rulesDao().createRule(second)
+            db.undo {
+                val batch = checkNotNull(removeRules(listOf(first, second)))
+                assertEquals(2, batch.count)
+                assertEquals(setOf("fixture-rule"), deletedBuiltinKeys())
+                assertTrue(ids("SELECT id FROM rules").isEmpty())
+                assertTrue(restore(batch, DeleteKind.ROUTES))
+                assertEquals(listOf(9L, 7L), ids("SELECT id FROM rules ORDER BY userOrder"))
+                assertTrue(deletedBuiltinKeys().isEmpty())
+            }
+        }
+    }
+
     @Test fun migrationValidatesAndPreservesLegacyColumnsAndOpaqueSnapshotBytes() {
         migration.createDatabase(databaseName, 16).use { old ->
             old.execSQL("""INSERT INTO proxy_groups (id, userOrder, ungrouped, name, type, subscription, `order`,

@@ -5,6 +5,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -65,6 +66,25 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     lateinit var layoutManager: LinearLayoutManager
     lateinit var groupAdapter: GroupAdapter
     private lateinit var undoManager: DurableUndoSnackbar
+    private val pendingGroupDeletion = PendingCardDeletion(
+        makeSnackbar = { count -> snackbar(resources.getQuantityString(R.plurals.removed, count, count)) },
+        refresh = { if (view != null && ::groupAdapter.isInitialized) groupAdapter.refreshPendingDeletion() },
+        commit = { ids ->
+            val removed = DurableDeleteManager.removeStagedGroups(ids)
+            if (view != null && ::groupAdapter.isInitialized) {
+                // Prune committed rows before the coordinator stops masking them, even if a
+                // listener's reload was skipped while dragging or saving the group order.
+                groupAdapter.forgetRemovedGroups(removed)
+                groupAdapter.reload()
+            }
+            removed
+        },
+        rejected = {
+            if (isResumed && !isHidden && !activity.duplicateGroupSession.state.value.showResults) {
+                snackbar(R.string.durable_delete_unavailable).show()
+            }
+        },
+    )
 
     private var preparedGroupId = 0L
     private var preparedGroups: GroupSnapshot? = null
@@ -189,6 +209,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         if (::groupAnimator.isInitialized) groupAnimator.endAnimations()
         jump?.close()
         jump = null
+        pendingGroupDeletion.detach()
         if (::undoManager.isInitialized) undoManager.dismiss()
         if (::groupAdapter.isInitialized) GroupManager.removeListener(groupAdapter)
         if (::groupListView.isInitialized) groupListView.adapter = null
@@ -276,6 +297,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         touchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START
         ) {
+            private val awaitingSwipe = mutableMapOf<RecyclerView.ViewHolder, Any>()
+            private var draggingHolder: RecyclerView.ViewHolder? = null
+
             override fun interpolateOutOfBoundsScroll(
                 recyclerView: RecyclerView, viewSize: Int, viewSizeOutOfBounds: Int,
                 totalSize: Int, msSinceStartScroll: Long,
@@ -285,8 +309,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
                 val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
-                if (activity.duplicateGroupSession.state.value.showResults ||
-                    groupAdapter.savingOrder || proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating) {
+                if (activity.duplicateGroupSession.state.value.showResults || viewHolder in awaitingSwipe ||
+                    groupAdapter.savingOrder || proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating ||
+                    proxyGroup.id in pendingGroupDeletion.hiddenIds) {
                     return 0
                 }
                 return super.getSwipeDirs(recyclerView, viewHolder)
@@ -297,7 +322,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             ): Int {
                 val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
                 if (activity.duplicateGroupSession.state.value.showResults || searchState.isOpen || groupAdapter.savingOrder ||
-                    proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating) {
+                    proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating ||
+                    awaitingSwipe.isNotEmpty() || pendingGroupDeletion.hiddenIds.isNotEmpty()) {
                     return 0
                 }
                 return super.getDragDirs(recyclerView, viewHolder)
@@ -305,14 +331,58 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
             override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
                 if (viewHolder != null && actionState != ItemTouchHelper.ACTION_STATE_IDLE) {
+                    if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) draggingHolder = viewHolder
                     groupAnimator.takeForTouch(viewHolder)
                 }
                 super.onSelectedChanged(viewHolder, actionState)
             }
 
+            override fun onChildDraw(
+                c: Canvas, recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder,
+                dX: Float, dY: Float, actionState: Int, isCurrentlyActive: Boolean,
+            ) {
+                // Keep part of the card visible while the asynchronous preview runs. The
+                // normal swipe threshold/velocity still uses ItemTouchHelper's raw distance.
+                val limit = viewHolder.itemView.width * .66f
+                val offset = if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE) dX.coerceIn(-limit, limit) else dX
+                super.onChildDraw(c, recyclerView, viewHolder, offset, dY, actionState, isCurrentlyActive)
+            }
+
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
-                val group = (viewHolder as GroupHolder).proxyGroup
-                removeFromGroup(group.id, deleteGroup = true)
+                val holder = viewHolder as? GroupHolder ?: return
+                val id = holder.proxyGroup.id
+                val adapter = groupAdapter
+                val swipe = Any()
+                awaitingSwipe[holder] = swipe
+                // A successful swipe recovery remains in ItemTouchHelper until the view detaches.
+                // Use its public detach callback to remove that recovery, then force a real bind.
+                fun restore() {
+                    if (awaitingSwipe[holder] !== swipe || holder.proxyGroup.id != id) return
+                    if (holder.itemView.parent === groupListView) {
+                        touchHelper?.onChildViewDetachedFromWindow(holder.itemView)
+                    }
+                    awaitingSwipe.remove(holder)
+                    adapter.rebindGroup(id)
+                }
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val allowed = try {
+                        DurableDeleteManager.previewGroupDeletion(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logs.w(e)
+                        false
+                    }
+                    if (!adapter.isAttached() || activity.duplicateGroupSession.state.value.showResults) {
+                        if (adapter.isAttached()) restore()
+                        return@launch
+                    }
+                    if (allowed && pendingGroupDeletion.stage(id)) return@launch
+                    restore()
+                    if (!allowed && pendingGroupDeletion.count == 0) {
+                        snackbar(R.string.durable_delete_unavailable).show()
+                    }
+                }
             }
 
             override fun onMove(
@@ -327,8 +397,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 viewHolder: RecyclerView.ViewHolder,
             ) {
                 super.clearView(recyclerView, viewHolder)
+                awaitingSwipe.remove(viewHolder)
                 groupAnimator.releaseFromTouch(viewHolder)
-                groupAdapter.commitMove()
+                if (draggingHolder === viewHolder) {
+                    draggingHolder = null
+                    groupAdapter.commitMove()
+                }
             }
         }).also { it.attachToRecyclerView(groupListView) }
 
@@ -812,11 +886,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         snackbar(getString(message)).show()
     }
 
-    private fun removeFromGroup(groupId: Long, deleteGroup: Boolean) {
+    private fun clearGroup(groupId: Long) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val batch = if (deleteGroup) GroupManager.deleteGroupUndoable(groupId)
-                    else GroupManager.clearGroupUndoable(groupId)
+                val batch = GroupManager.clearGroupUndoable(groupId)
                 if (batch != null) undoManager.show(batch)
                 else snackbar(getString(R.string.durable_delete_unavailable)).show()
             } catch (e: CancellationException) {
@@ -841,14 +914,17 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         fun clearSearchHeadings() = headingIds.clear()
         val groupList: List<ProxyGroup> get() = rows.mapNotNull { (it as? GroupRow.Card)?.group }
         fun groupAt(position: Int): ProxyGroup? = (rows.getOrNull(position) as? GroupRow.Card)?.group
-        fun classificationCandidates(): List<ProxyGroup> = allGroups.filter {
-            snapshot?.normallyVisible(it) == true
+        fun classificationCandidates(): List<ProxyGroup> {
+            val hidden = pendingGroupDeletion.hiddenIds
+            return allGroups.filter { it.id !in hidden && snapshot?.normallyVisible(it) == true }
         }
         var savingOrder = false
             private set
         private var moving = false
         private var reloadRevision = 0L
         private var searchJob: Job? = null
+        // Keep the last completed (unmasked) query projection so swipe/undo never waits for regex work.
+        private var displayedSections: List<GroupNameOrder.Cluster<ProxyGroup>>? = null
         private var needsReveal = false
         val isSearching: Boolean get() = searchJob?.isActive == true
 
@@ -882,13 +958,55 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
         }
 
-        private fun isAttached(): Boolean = view != null && groupListView.adapter === this
+        internal fun isAttached(): Boolean = view != null && groupListView.adapter === this
+
+        internal fun rebindGroup(id: Long) {
+            val index = rows.indexOfFirst { it.id == id }
+            if (index >= 0) notifyItemChanged(index)
+        }
+
+        internal fun forgetRemovedGroups(ids: Set<Long>) {
+            if (ids.isEmpty()) return
+            reloadRevision++
+            snapshot = snapshot?.let { it.copy(all = it.all.filterNot { group -> group.id in ids }, counts = it.counts - ids) }
+            displayedSections = withoutGroups(displayedSections, ids)
+            // Do not let a stale search job reintroduce a committed row (or leave isSearching set).
+            updateDisplayedGroups()
+        }
+
+        internal fun refreshPendingDeletion() {
+            if (!isAttached() || moving) return
+            val next = if (searchState.query.isBlank()) displayedRows()
+                else displayedSections?.let(::displayedSearchRows) ?: displayedRows()
+            applyRows(next, false)
+        }
 
         private fun displayedRows(): List<GroupRow> {
             val current = snapshot ?: return emptyList()
-            val visible = current.all.filter { searchState.isOpen || current.normallyVisible(it) }
+            val hidden = pendingGroupDeletion.hiddenIds
+            val visible = current.all.filter { it.id !in hidden && (searchState.isOpen || current.normallyVisible(it)) }
             return visible.map { GroupRow.Card(it, current.counts[it.id]) }
         }
+
+        private fun displayedSearchRows(sections: List<GroupNameOrder.Cluster<ProxyGroup>>): List<GroupRow> {
+            val visible = withoutGroups(sections, pendingGroupDeletion.hiddenIds).orEmpty()
+            val counts = snapshot?.counts.orEmpty()
+            return buildList {
+                for (section in visible) {
+                    if (visible.size > 1) {
+                        val id = headingIds.getOrPut(section.label) { nextHeadingId-- }
+                        add(GroupRow.Heading(id, section.label, section.members.size))
+                    }
+                    section.members.mapTo(this) { GroupRow.Card(it, counts[it.id]) }
+                }
+            }
+        }
+
+        private fun withoutGroups(sections: List<GroupNameOrder.Cluster<ProxyGroup>>?, ids: Set<Long>) =
+            if (ids.isEmpty()) sections else sections?.mapNotNull { section ->
+                val members = section.members.filterNot { it.id in ids }
+                section.copy(members = members).takeIf { members.isNotEmpty() }
+            }
 
         fun updateDisplayedGroups(revealMatches: Boolean = false) {
             if (moving) return
@@ -897,6 +1015,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             val current = snapshot
             val query = searchState.query
             if (query.isBlank() || current == null) {
+                displayedSections = null
                 needsReveal = false
                 applyRows(displayedRows(), false)
                 return
@@ -909,15 +1028,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     GroupNameOrder.searchClusters(current.all, query, ProxyGroup::displayName, context::ensureActive)
                 }
                 if (!isAttached() || snapshot !== current || searchState.query != query) return@launch
-                val next = buildList<GroupRow> {
-                    for (section in sections) {
-                        if (sections.size > 1) {
-                            val id = headingIds.getOrPut(section.label) { nextHeadingId-- }
-                            add(GroupRow.Heading(id, section.label, section.members.size))
-                        }
-                        section.members.mapTo(this) { GroupRow.Card(it, current.counts[it.id]) }
-                    }
-                }
+                displayedSections = sections
+                val next = displayedSearchRows(sections)
                 searchJob = null
                 needsReveal = false
                 val keepTop = reveal || !groupListView.canScrollVertically(-1)
@@ -1197,7 +1309,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                         .setMessage(R.string.clear_profiles_message)
                         .setPositiveButton(R.string.yes) { _, _ ->
-                            removeFromGroup(menuGroup.id, deleteGroup = false)
+                            clearGroup(menuGroup.id)
                         }
                         .setNegativeButton(android.R.string.cancel, null)
                         .show()

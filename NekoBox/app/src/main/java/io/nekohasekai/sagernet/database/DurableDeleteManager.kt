@@ -215,6 +215,52 @@ object DurableDeleteManager {
         }
     }
 
+    internal suspend fun previewGroupDeletion(id: Long): Boolean = withContext(Dispatchers.IO) {
+        if (id <= 0 || id in GroupUpdater.updating) return@withContext false
+        transaction { db, store ->
+            removableStagedGroups(db, store, setOf(id), activeIds()).isNotEmpty()
+        }
+    }
+
+    internal fun removableStagedGroups(
+        db: SagerDatabase, store: DeleteUndoStore, requested: Set<Long>, active: Set<Long>,
+    ): Set<Long> {
+        val candidates = requested.filter { db.groupDao().getById(it)?.ungrouped == false }
+            .associateWith { store.ids("SELECT id FROM proxy_entities WHERE groupId = ?", it) }
+            .toMutableMap()
+        // Once a group is rejected, its references become live dependencies again.
+        while (candidates.isNotEmpty()) {
+            val allowed = eligible(db, store, candidates.values.flatten(), active, candidates.keys)
+            if (!candidates.entries.removeAll { (_, ids) -> ids.any { it !in allowed } }) break
+        }
+        return candidates.keys.toSet()
+    }
+
+    internal suspend fun removeStagedGroups(ids: Set<Long>): Set<Long> = withContext(Dispatchers.IO + NonCancellable) {
+        val candidates = ids.filterTo(linkedSetOf()) { it > 0 && it !in GroupUpdater.updating }
+        val (removed, oldOrder) = lockGroups(candidates) {
+            transaction { db, store ->
+                prune(store)
+                val removed = removableStagedGroups(db, store, candidates, activeIds())
+                val oldOrder = db.groupDao().allGroups().map { it.id }
+                removed.forEach(store::removeGroup)
+                removed to oldOrder
+            }
+        } ?: return@withContext emptySet()
+        if (removed.isEmpty()) return@withContext removed
+        afterGroupCommit {
+            val selected = DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
+            if (selected in removed) {
+                val order = oldOrder.filter { it == selected || it !in removed }
+                val fallback = groupAfterRemoval(order, selected, selected)
+                if (fallback == null) DataStore.currentGroup() else DataStore.selectedGroup = fallback
+            }
+        }
+        for (id in removed) GroupManager.iterator { afterGroupCommit { groupRemoved(id) } }
+        afterGroupCommit { SubscriptionUpdater.reconfigureUpdater() }
+        removed
+    }
+
     private data class DuplicateGroupRequest(
         val matches: List<DuplicateGroupScanner.Match>, val primaryIds: Set<Long>, val duplicateIds: Set<Long>,
     ) {
@@ -308,6 +354,17 @@ object DurableDeleteManager {
             db.rulesDao().getById(ruleId)?.let(store::removeRule)
         }
         batch?.also { ProfileManager.ruleIterator { onRemoved(ruleId) } }
+    }
+
+    internal suspend fun removeStagedRules(ids: Set<Long>): Set<Long> = withContext(Dispatchers.IO + NonCancellable) {
+        if (ids.isEmpty()) return@withContext emptySet()
+        val removed = transaction { db, store ->
+            prune(store)
+            val rules = ids.mapNotNull(db.rulesDao()::getById)
+            if (store.removeRules(rules) == null) emptySet() else rules.mapTo(linkedSetOf()) { it.id }
+        }
+        if (removed.isNotEmpty()) ProfileManager.ruleIterator { afterGroupCommit { onRestored() } }
+        removed
     }
 
     suspend fun undo(batchId: Long): Boolean = withContext(Dispatchers.IO + NonCancellable) {
