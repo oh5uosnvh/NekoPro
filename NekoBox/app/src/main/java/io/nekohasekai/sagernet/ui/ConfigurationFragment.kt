@@ -1889,11 +1889,6 @@ class ConfigurationFragment @JvmOverloads constructor(
         childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.applyLayoutMode() }
     }
 
-    private inline fun <T> traceLatency(section: String, block: () -> T): T {
-        android.os.Trace.beginSection(section)
-        return try { block() } finally { android.os.Trace.endSection() }
-    }
-
     private fun updateLatencyOverlay() {
         if (select) {
             latencyOverlay?.release()
@@ -2224,6 +2219,11 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private companion object {
+        inline fun <T> traceLatency(section: String, block: () -> T): T {
+            android.os.Trace.beginSection(section)
+            return try { block() } finally { android.os.Trace.endSection() }
+        }
+
         const val STATE_PENDING_GROUP = "pending_configuration_group"
     }
 
