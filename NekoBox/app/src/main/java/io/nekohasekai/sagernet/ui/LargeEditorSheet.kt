@@ -48,6 +48,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.useCardSurface
+import io.nekohasekai.sagernet.widget.motionEnabled
 import io.nekohasekai.sagernet.widget.withDialogBackdrop
 import kotlin.math.roundToInt
 
@@ -60,6 +61,7 @@ internal open class RoundedBottomSheet(
     private val parentSheet: RoundedBottomSheet? = null,
     @StyleRes theme: Int = R.style.ThemeOverlay_NekoPro_BottomChoiceSheet,
     private val editorDetents: Boolean = false,
+    private val alwaysExpanded: Boolean = false,
 ) : AppCompatDialog(activity, theme) {
     private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
     private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
@@ -69,8 +71,8 @@ internal open class RoundedBottomSheet(
     private var allowDismiss = true
     private var manualExpansion = false
     private var editingWithIme = false
-    private var expansion = 0f
-    private var detentTarget = 0f
+    private var expansion = if (alwaysExpanded) 1f else 0f
+    private var detentTarget = expansion
     private var detentAnimator: ValueAnimator? = null
     private var animatedIme: WindowInsetsCompat? = null
     private var imeAnimation: WindowInsetsAnimationCompat? = null
@@ -86,14 +88,17 @@ internal open class RoundedBottomSheet(
         isClickable = true
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val parentScrim = parentSheet?.let { parent ->
+    private val parentScrimAlpha = parentSheet?.let { parent ->
         val percent = parent.context.resources.getInteger(R.integer.dialog_backdrop_dim_percent)
-        ColorDrawable(Color.BLACK).apply { alpha = (255 * percent / 100f).roundToInt() }
-    }
+        (255 * percent / 100f).roundToInt()
+    } ?: 0
+    private val parentScrim = parentSheet?.let { ColorDrawable(Color.BLACK).apply { alpha = 0 } }
     private val resizeScrim = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
         parentScrim?.setBounds(0, 0, view.width, view.height)
     }
     private var parentScrimShown = false
+    private var parentScrimAttached = false
+    private var parentScrimAnimator: ValueAnimator? = null
     private var parentLift = 0
     private val backdrop: FrameLayout = object : FrameLayout(activity) {
         private val anchorLayout = ViewTreeObserver.OnGlobalLayoutListener { requestLayout() }
@@ -121,8 +126,8 @@ internal open class RoundedBottomSheet(
             imeAnimation = null
             editingWithIme = false
             manualExpansion = false
-            expansion = 0f
-            detentTarget = 0f
+            expansion = if (alwaysExpanded) 1f else 0f
+            detentTarget = expansion
             sheetInsets = WindowInsetsCompat.CONSUMED
             super.onDetachedFromWindow()
         }
@@ -184,6 +189,10 @@ internal open class RoundedBottomSheet(
     protected fun onEditorHeaderFling(velocity: Float) {
         if (!allowDismiss) return
         val threshold = context.editorDp(LargeEditorDetents.HEADER_FLING_DP_PER_SECOND)
+        if (alwaysExpanded) {
+            if (velocity > threshold && !editingWithIme) cancel()
+            return
+        }
         if (velocity < -threshold) {
             if (!editingWithIme) {
                 manualExpansion = true
@@ -209,7 +218,7 @@ internal open class RoundedBottomSheet(
     }
 
     private fun animateEditorDetent() {
-        val target = if (editingWithIme || manualExpansion) 1f else 0f
+        val target = if (alwaysExpanded || editingWithIme || manualExpansion) 1f else 0f
         if (target == detentTarget) return
         detentTarget = target
         detentAnimator?.cancel()
@@ -265,14 +274,41 @@ internal open class RoundedBottomSheet(
         val scrim = parentScrim ?: return
         if (parentScrimShown == show) return
         parentScrimShown = show
-        if (show) {
+        parentScrimAnimator?.cancel()
+        if (show && !parentScrimAttached) {
+            parentScrimAttached = true
+            scrim.alpha = 0
             scrim.setBounds(0, 0, parentPanel.width, parentPanel.height)
             parentPanel.overlay.add(scrim)
             parentPanel.addOnLayoutChangeListener(resizeScrim)
-        } else {
-            liftParent(0)
+        }
+        fun remove() {
+            parentScrimAttached = false
             parentPanel.removeOnLayoutChangeListener(resizeScrim)
             parentPanel.overlay.remove(scrim)
+        }
+        if (!show) liftParent(0)
+        if (!parentPanel.isAttachedToWindow) { remove(); return }
+        val target = if (show) parentScrimAlpha else 0
+        if (!parentPanel.context.motionEnabled()) {
+            scrim.alpha = target
+            if (!show) remove()
+            return
+        }
+        if (scrim.alpha == target) {
+            if (!show) remove()
+            return
+        }
+        parentScrimAnimator = ValueAnimator.ofInt(scrim.alpha, target).apply {
+            duration = 180L
+            addUpdateListener { scrim.alpha = it.animatedValue as Int }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (parentScrimAnimator === animation) parentScrimAnimator = null
+                    if (!parentScrimShown && scrim.alpha == 0) remove()
+                }
+            })
+            start()
         }
     }
 
@@ -464,8 +500,9 @@ internal class LargeEditorSheet(
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
     centerTitle: Boolean = false,
+    alwaysExpanded: Boolean = false,
 ) : RoundedBottomSheet(activity, title, anchor, theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet,
-    editorDetents = true,
+    editorDetents = true, alwaysExpanded = alwaysExpanded,
 ) {
     private val ink = activity.editorColor(R.color.surge_text_primary)
     private val inset = activity.editorDp(16)

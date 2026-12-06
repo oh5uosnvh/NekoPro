@@ -145,6 +145,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 requireParentFragment().view?.findViewById(R.id.appbar),
                 R.drawable.ic_action_settings,
                 R.string.built_in_templates_actions,
+                alwaysExpanded = true,
             ).apply {
                 draft.text?.let { replaceDraft(it, draft.cursor) }
                 if (kind == Kind.FILTER) input.setHint(R.string.node_custom_filter_hint)

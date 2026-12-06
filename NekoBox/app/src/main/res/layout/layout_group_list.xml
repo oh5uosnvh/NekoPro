@@ -31,16 +31,24 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-    <io.nekohasekai.sagernet.widget.GroupPillTabLayout
-        android:id="@+id/group_tab"
+    <LinearLayout
+        android:id="@+id/group_tab_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
         android:layout_marginEnd="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+    <io.nekohasekai.sagernet.widget.GroupPillTabLayout
+        android:id="@+id/group_tab"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
         android:background="@android:color/transparent"
         android:elevation="0dp"
         android:overScrollMode="never"
-        android:visibility="gone"
         app:tabBackground="@android:color/transparent"
         app:tabIndicatorColor="@android:color/transparent"
         app:tabIndicatorFullWidth="false"
@@ -54,6 +62,20 @@
         app:tabPaddingBottom="4dp"
         app:tabRippleColor="@android:color/transparent"
         app:tabUnboundedRipple="false" />
+
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@id/native_topbar_groups"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/group_dropdown_surface"
+            android:contentDescription="@string/topbar_group_desc"
+            android:elevation="2dp"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            app:srcCompat="@drawable/ic_group_dropdown"
+            app:tint="@color/surge_text_primary" />
+    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/group_list_foreground"

@@ -34,6 +34,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
+import io.nekohasekai.sagernet.widget.ContentMotion
 import io.nekohasekai.sagernet.widget.canAnimateContent
 
 internal fun duplicateGroupInk(context: Context): Int =
@@ -190,7 +191,7 @@ internal class DuplicateGroupReviewViews(
             else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
         val entering = if (showReview) listOfNotNull(next, toolbar.takeIf { chrome != true })
             else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
-        val animate = chrome != null && outgoing.any { it.canAnimateContent() }
+        val animate = chrome != null && outgoing.any { it.canAnimateContent() } && UiPageMotion.enabled(context)
         chrome = showReview
         content = next
         swap(outgoing, entering, animate) {
@@ -216,17 +217,18 @@ internal class DuplicateGroupReviewViews(
         }
         val outgoing = if (previous) scanningContent else message
         val incoming = if (scanning) scanningContent else message
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = UiPageMotion.TOTAL_MS
+        val animator = ValueAnimator.ofFloat(0f, (ContentMotion.EXIT_MS + ContentMotion.ENTER_MS).toFloat()).apply {
+            // Scan status is an inline indicator, not a page change.
+            duration = ContentMotion.EXIT_MS + ContentMotion.ENTER_MS
             interpolator = LinearInterpolator()
             addUpdateListener {
-                val fraction = it.animatedValue as Float
-                val visible = 1f - UiPageMotion.phase(fraction, enter = false)
-                if (visible > 0f) {
-                    UiPageMotion.apply(outgoing, visible)
+                val elapsed = it.animatedValue as Float
+                if (elapsed < ContentMotion.EXIT_MS) {
+                    val remaining = 1f - UiPageMotion.progress(elapsed / ContentMotion.EXIT_MS)
+                    UiPageMotion.apply(outgoing, remaining, remaining)
                 } else {
                     if (outgoing.visibility != View.INVISIBLE) outgoing.visibility = View.INVISIBLE
-                    val revealed = UiPageMotion.phase(fraction, enter = true)
+                    val revealed = UiPageMotion.progress((elapsed - ContentMotion.EXIT_MS) / ContentMotion.ENTER_MS)
                     UiPageMotion.apply(incoming, revealed)
                     if (incoming.visibility != View.VISIBLE) incoming.visibility = View.VISIBLE
                 }
@@ -262,42 +264,25 @@ internal class DuplicateGroupReviewViews(
         finishMotion()
         val from = outgoing.filter { it.isVisible && it !in entering }
         val to = entering.filterNot { it in outgoing }
-        if (!animate || from.isEmpty()) {
-            update()
-            return
-        }
-        // Suppress the outgoing accessibility tree while its final pixels are still fading.
-        val accessibility = from.map { it.importantForAccessibility }
-        from.forEach { it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
-        var applied = false
-        fun reveal() {
-            if (applied) return
-            applied = true
-            update()
-            from.forEachIndexed { i, view ->
-                view.importantForAccessibility = accessibility[i]
-                UiPageMotion.apply(view, 1f)
-            }
-        }
+        // The real outgoing widgets can now leave layout/accessibility immediately. Keep
+        // only their final pixels over the replacement, including when leaving review mode.
+        val layers = if (animate && to.isNotEmpty()) from.mapNotNull(OutgoingPageLayer::capture) else emptyList()
+        update()
+        if (layers.isEmpty()) return
+        to.forEach { UiPageMotion.apply(it, 0f) }
         settleMotion = {
-            reveal()
             to.forEach { UiPageMotion.apply(it, 1f) }
+            layers.forEach { it.remove() }
         }
-        val exit = UiPageMotion.EXIT_MS
-        val enter = UiPageMotion.ENTER_MS
-        val animator = ValueAnimator.ofFloat(0f, (exit + enter).toFloat()).apply {
-            duration = exit + enter
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = UiPageMotion.durationMs()
             interpolator = LinearInterpolator()
             addUpdateListener {
-                val elapsed = it.animatedValue as Float
-                if (elapsed < exit) {
-                    val remaining = 1f - UiPageMotion.easing.getInterpolation(elapsed / exit)
-                    from.forEach { view -> UiPageMotion.apply(view, remaining) }
-                } else {
-                    reveal()
-                    val fraction = ((elapsed - exit) / enter).coerceIn(0f, 1f)
-                    to.forEach { view -> UiPageMotion.apply(view, UiPageMotion.easing.getInterpolation(fraction)) }
-                }
+                val fraction = it.animatedFraction
+                val progress = UiPageMotion.progress(fraction)
+                val alpha = UiPageMotion.incomingAlpha(fraction)
+                to.forEach { view -> UiPageMotion.apply(view, alpha, progress) }
+                layers.forEach { it.render(1f - progress) }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {

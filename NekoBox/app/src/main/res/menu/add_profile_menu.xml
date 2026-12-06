@@ -7,8 +7,8 @@
             <item android:id="@+id/action_import_file" android:title="@string/action_import_file" />
             <item android:id="@+id/action_batch_operations" android:title="@string/batch_operations">
                 <menu>
-                    <item android:id="@+id/action_batch_import_links" android:title="@string/batch_links_title" />
-                    <item android:id="@+id/action_batch_import_files" android:title="@string/batch_import_local_files" />
+                    <item android:id="@+id/action_batch_import_links" android:title="@string/batch_menu_links" />
+                    <item android:id="@+id/action_batch_import_files" android:title="@string/batch_menu_files" />
                 </menu>
             </item>
             <item android:id="@+id/action_new_group" android:title="@string/native_new_group" />

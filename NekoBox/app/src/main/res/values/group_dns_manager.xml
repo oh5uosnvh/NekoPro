@@ -9,7 +9,8 @@
     <string name="group_dns_manager_current">Current group · %1$s</string>
     <string name="group_dns_manager_pick">Choose a group</string>
     <string name="group_dns_manager_searching_groups">Checking local group configurations…</string>
-    <string name="group_dns_manager_no_groups">No groups have a local Clash or Mihomo YAML configuration.</string>
+    <string name="group_dns_manager_no_groups">No groups have a private DNS policy or Hosts mapping that matches a node, or a manual configuration.</string>
+    <string name="group_dns_manager_no_private_policy">No usable nameserver-policy entries were found. General DNS servers and fallback resolvers are not private DNS policies.</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">Enable group DoH</string>

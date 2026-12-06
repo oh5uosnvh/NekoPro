@@ -267,6 +267,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         toolbar.inflateMenu(R.menu.add_profile_menu)
         toolbar.setOnMenuItemClickListener(this)
         updateDisplayMenuItems()
+        requireView().findViewById<View>(R.id.native_topbar_groups).setOnClickListener(topBar::showGroupPicker)
         topBar.attach(toolbar, object : TopBarController.Callbacks {
                 override fun onOpenDrawer() {
                     (activity as? MainActivity)?.binding?.drawerLayout?.openDrawer(androidx.core.view.GravityCompat.START)
@@ -460,9 +461,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
         tabLayout.fillShortGroupRow = true
+        tabLayout.fadeAtDropdown = true
         groupPillMotion = GroupPillMotion(tabLayout)
+        val capsule = view.findViewById<View>(R.id.group_tab_bar)
         fun updateGroupHeader() {
-            val capsuleBottom = if (tabLayout.isGone) 0 else tabLayout.bottom
+            val capsuleBottom = if (capsule.isGone) 0 else capsule.bottom
             val height = capsuleBottom
             if (groupHeaderHeight != height || groupCapsuleBottom != capsuleBottom) {
                 groupHeaderHeight = height
@@ -473,8 +476,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
         updateLatencyOverlay()
+        capsule.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateGroupHeader() }
         tabLayout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            updateGroupHeader()
             if (!restoringPager && groupSelection.pendingId == null && !tabLayout.isViewportLocked &&
                 pageTransition?.isActive != true && groupPager.scrollState == ViewPager2.SCROLL_STATE_IDLE
             ) tabLayout.scrollTo(tabLayout.selectionScrollX(groupPager.currentItem), 0)
@@ -2332,7 +2335,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             groupFragments.keys.retainAll(ids)
             val tabs = syncGroupTabs()
             notifyDataSetChanged()
-            tabLayout.isGone = groups.isEmpty()
+            view?.findViewById<View>(R.id.group_tab_bar)?.isGone = groups.isEmpty()
+            view?.findViewById<View>(R.id.native_topbar_groups)?.isGone = select
             toolbar.elevation = 0F
             return tabs
         }

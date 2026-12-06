@@ -70,7 +70,7 @@ object PrivateDnsDialogHelper {
             }
             showGroupChoices(activity, owner) { group ->
                 if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false,
-                    onSaved = { _, _ -> onSaved?.invoke() }, requireClash = true)
+                    onSaved = { _, _ -> onSaved?.invoke() })
             }
         }
     }
@@ -101,7 +101,13 @@ object PrivateDnsDialogHelper {
                 SagerDatabase.groupDao.allGroups().filter { group ->
                     ensureActive()
                     GroupDnsTargetPolicy.eligible(group) && try {
-                        GroupDnsTargetPolicy.canPick(group, LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id)))
+                        val source = LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id))
+                        if (source == null) GroupDnsTargetPolicy.canPick(group, null, false) else {
+                            val addresses by lazy { source.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) } }
+                            val policy = source.matchingDnsPolicy { addresses }
+                            val matchingHosts = group.hostsOverride == null && source.matchingHosts { addresses }
+                            GroupDnsTargetPolicy.canPick(group, policy, matchingHosts)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -225,8 +231,8 @@ object PrivateDnsDialogHelper {
     ): EditorTarget? {
         // The active editor view (including a link-only/empty draft) is authoritative.
         val source = if (fromEditor) editorSource else LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id))
-        if (requireClash && !GroupDnsTargetPolicy.canPick(group, source)) return null
-        val profile = source?.let { it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }) }
+        if (requireClash && source == null && !GroupDnsTargetPolicy.canPick(group, null, false)) return null
+        val profile = source?.let { it.managerDnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }) }
         val override = group.dohOverride ?: group.manualNodeDns()
         val readHosts = {
             val inherited = GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))
@@ -551,6 +557,7 @@ object PrivateDnsDialogHelper {
             R.string.group_dns_manager_title,
             activity.dnsSheetAnchor(),
             centerTitle = true,
+            alwaysExpanded = true,
         )
         val input = dialog.input.apply {
             typeface = Typeface.MONOSPACE
@@ -751,8 +758,10 @@ object PrivateDnsDialogHelper {
                     showTab(hostsTab)
                 }
             } else {
-                val profile = editorTarget.dns ?: run {
-                    dialog.showNotice(R.string.group_dns_manager_empty_candidates)
+                val profile = editorTarget.dns?.takeIf { source ->
+                    source.rows.any { it.category == ClashDnsCandidates.Category.POLICY && it.selectable != null }
+                } ?: run {
+                    dialog.showNotice(R.string.group_dns_manager_no_private_policy)
                     return
                 }
                 val local = runCatching { LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies) }

@@ -99,7 +99,8 @@ internal class GroupPickerAdapter(
     }
 
     class Holder(val row: LinearLayout, val nameCard: LinearLayout,
-                 val label: TextView, val count: TextView, val handle: TextView) : RecyclerView.ViewHolder(row) {
+                 val label: TextView, val count: TextView, val handle: TextView,
+                 val check: TextView) : RecyclerView.ViewHolder(row) {
         var groupId = RecyclerView.NO_ID
     }
 
@@ -149,6 +150,14 @@ internal class GroupPickerAdapter(
             isFocusable = true
             isLongClickable = false
         }
+        val check = TextView(context).apply {
+            text = "\u2713"
+            gravity = Gravity.CENTER
+            textSize = 17f
+            setTextColor(textColor)
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        nameCard.addView(check, LinearLayout.LayoutParams(dp(22), dp(48)))
         // The handle belongs INSIDE the rounded rectangle, flush with its right edge.
         nameCard.addView(handle, LinearLayout.LayoutParams(dp(48), dp(48)))
         val row = LinearLayout(context).apply {
@@ -162,7 +171,7 @@ internal class GroupPickerAdapter(
             isFocusable = true
             isLongClickable = false
         }
-        val holder = Holder(row, nameCard, label, count, handle)
+        val holder = Holder(row, nameCard, label, count, handle, check)
         row.setOnClickListener {
             // A holder can move without rebinding. Never capture an adapter position here.
             if (!dragging && rows.any { it.id == holder.groupId }) onClick(holder.groupId)
@@ -187,6 +196,7 @@ internal class GroupPickerAdapter(
         val selected = group.id == selectedId()
         holder.row.isSelected = selected
         holder.nameCard.isSelected = selected
+        holder.check.visibility = if (selected) android.view.View.VISIBLE else android.view.View.INVISIBLE
         holder.nameCard.background = card(selected)
         bindLabel(holder, group)
     }

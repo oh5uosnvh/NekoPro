@@ -717,13 +717,12 @@ class MainActivity : ThemedActivity(),
             return
         }
         val outgoingView = outgoing?.view
-        val hasSlide = outgoingView != null && binding.root.isAttachedToWindow
+        val hasSlide = outgoingView?.isLaidOut == true && outgoingView.isShown &&
+            binding.root.isAttachedToWindow && binding.root.windowVisibility == View.VISIBLE && UiPageMotion.enabled(this)
         if (hasSlide) {
             val animation = R.animator.page_fade
             tx.setCustomAnimations(animation, animation, animation, animation)
-        }
-        if (afterSlide != null && hasSlide) {
-            val commitSlide = pageSlideTransition.prepare(binding.root,
+            val commitSlide = pageSlideTransition.prepare(binding.root, UiPageMotion.durationMs(),
                 { it === outgoingView || it === incoming.view }, ::applyWhenCurrent)
             tx.runOnCommit { commitSlide() }
         } else if (afterSlide != null) tx.runOnCommit { applyWhenCurrent() }

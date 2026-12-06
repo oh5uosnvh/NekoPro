@@ -60,6 +60,7 @@ import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.ktx.getColour
 import io.nekohasekai.sagernet.widget.ListListener
 import io.nekohasekai.sagernet.widget.FlMenu
+import io.nekohasekai.sagernet.widget.showConfigSavedToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -896,12 +897,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 if (committedCount > 0 && DataStore.serviceState.connected) {
                     SagerNet.reloadService()
                 }
-                Toast.makeText(
-                    this@SubscriptionConfigActivity,
+                showConfigSavedToast(
                     if (committedCount == 0) getString(R.string.subscription_config_source_saved)
                     else getString(R.string.subscription_config_applied_toast, committedCount),
-                    Toast.LENGTH_SHORT,
-                ).show()
+                )
                 finish()
             } catch (e: CancellationException) {
                 throw e

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_page_transition_setting">界面过渡调节</string>
+    <string name="ui_page_transition_summary">%1$s / 10 · 数值越大，过渡稍慢</string>
+    <string name="ui_page_transition_help">请输入 1.0 至 10.0，最多保留一位小数。</string>
+</resources>

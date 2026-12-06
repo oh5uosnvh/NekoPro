@@ -35,26 +35,26 @@ class WindowMotionResourceTest {
 
     private fun assertActivityPhase(anim: Element, enter: Boolean) {
         assertEquals("set", anim.tagName)
-        assertEquals(if (enter) "@android:interpolator/fast_out_slow_in" else "@interpolator/ui_page_exit_progress",
+        assertEquals(if (enter) "" else "@android:interpolator/fast_out_slow_in",
             anim.androidAttr("interpolator"))
-        assertEquals("true", anim.androidAttr("shareInterpolator"))
+        assertEquals((!enter).toString(), anim.androidAttr("shareInterpolator"))
         assertEquals("true", anim.androidAttr("showBackdrop"))
         assertEquals("@color/surge_canvas", anim.androidAttr("backdropColor"))
         val parts = anim.children()
         assertEquals(listOf("alpha", "scale"), parts.map { it.tagName }.sorted())
         parts.forEach {
-            assertEquals(if (enter) "150" else "240", it.androidAttr("duration"))
-            assertEquals(if (enter) "90" else "", it.androidAttr("startOffset"))
-            if (enter) assertEquals("true", it.androidAttr("fillBefore"))
+            assertEquals("300", it.androidAttr("duration"))
+            assertEquals("", it.androidAttr("startOffset"))
         }
         val alpha = parts.single { it.tagName == "alpha" }
+        if (enter) assertEquals("@interpolator/ui_page_enter_progress", alpha.androidAttr("interpolator"))
         assertEquals(if (enter) 0.0 else 1.0, alpha.androidAttr("fromAlpha").toDouble(), 0.0)
         assertEquals(if (enter) 1.0 else 0.0, alpha.androidAttr("toAlpha").toDouble(), 0.0)
         val scale = parts.single { it.tagName == "scale" }
         for (axis in listOf("X", "Y")) {
             assertEquals("50%", scale.androidAttr("pivot$axis"))
-            assertEquals(if (enter) 0.96 else 1.0, scale.androidAttr("from${axis}Scale").toDouble(), 0.0)
-            assertEquals(if (enter) 1.0 else 0.96, scale.androidAttr("to${axis}Scale").toDouble(), 0.0)
+            assertEquals(if (enter) 0.982 else 1.0, scale.androidAttr("from${axis}Scale").toDouble(), 0.0)
+            assertEquals(if (enter) 1.0 else 0.982, scale.androidAttr("to${axis}Scale").toDouble(), 0.0)
         }
     }
 

@@ -6,7 +6,9 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
+import io.nekohasekai.sagernet.group.GroupHosts
 import io.nekohasekai.sagernet.group.GroupYamlDocument
+import io.nekohasekai.sagernet.group.GroupYamlSidebands
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import java.io.StringReader
@@ -32,10 +34,23 @@ internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
 
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
 internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>,
-                                                       private val dns: Map<*, *>?) {
+                                                       private val dns: Map<*, *>?, private val sidebands: GroupYamlSidebands) {
+    fun matchingHosts(nodeAddresses: () -> Collection<String>): Boolean {
+        val mappings = sidebands.hostsProjection(forRuntime = true)
+        return mappings.isNotEmpty() && GroupHosts.nodeRelevantHosts(mappings, nodeAddresses()).isNotEmpty()
+    }
     fun dnsCandidates(nodeAddresses: Collection<String> = inlineNodes): ClashDnsCandidates.Profile? = dns?.let {
         ClashDnsCandidates.inspectLocalDns(it, nodeAddresses).takeIf { profile -> profile.rows.isNotEmpty() }
     }
+
+    fun matchingDnsPolicy(nodeAddresses: () -> Collection<String>): ClashDnsCandidates.Profile? {
+        val policies = dns?.get(ClashDnsCandidates.Category.POLICY.key) as? Map<*, *> ?: return null
+        if (policies.isEmpty() || dns["enable"] == false) return null
+        return dnsCandidates(nodeAddresses())
+    }
+
+    fun managerDnsCandidates(nodeAddresses: Collection<String>): ClashDnsCandidates.Profile? =
+        dnsCandidates(nodeAddresses)?.let(::managerDnsProfile)
 
     companion object {
         /** Prefer the real retained YAML view, not a DNS/Hosts sideband extracted from it. */
@@ -71,7 +86,7 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
             if (!hasProxy && !hasProvider) return null
             val addresses = rows.mapNotNull { (it["server"] as? String)?.takeIf(String::isNotBlank) }
             val dns = (root["dns"] as? Map<*, *>)?.takeUnless { GroupYamlDocument.hasTemplateDns(text, it) }
-            return LocalGroupDnsSource(source, addresses, dns)
+            return LocalGroupDnsSource(source, addresses, dns, GroupYamlSidebands.fromDocument(text, root))
         }
 
         private fun isJsonObject(text: String): Boolean = try {
@@ -85,4 +100,16 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
             false
         }
     }
+}
+
+/** The private DNS manager shows general resolvers for context, never as import choices. */
+internal fun managerDnsProfile(profile: ClashDnsCandidates.Profile): ClashDnsCandidates.Profile {
+    val rows = profile.rows.map { row ->
+        if (row.category != ClashDnsCandidates.Category.POLICY && row.selectable != null) {
+            ClashDnsCandidates.Row(row.category, row.policy, row.label, ClashDnsCandidates.Status.DISPLAY_ONLY,
+                row.patterns, row.matchesNode)
+        } else row
+    }
+    return ClashDnsCandidates.Profile(rows, emptyList(), profile.hasDns, profile.truncated,
+        smart = rows.mapNotNull { it.selectable }.distinct(), matchesPrivateNode = profile.matchesPrivateNode)
 }

@@ -2,20 +2,21 @@ package io.nekohasekai.sagernet.ui
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.view.View
+import android.view.animation.LinearInterpolator
 import io.nekohasekai.sagernet.R
-import io.nekohasekai.sagernet.widget.motionEnabled
 
 /** FragmentManager owns the effects; each navigation owns its own completion. */
 internal class PageSlideTransition {
     private data class Batch(val accepts: (View) -> Boolean, val handoff: PageSlideHandoff)
     private val running = linkedSetOf<Animator>()
     private var batch: Batch? = null
+    private var durationMs = 0L
     val isRunning: Boolean get() = running.isNotEmpty()
 
-    fun prepare(host: View, accepts: (View) -> Boolean, action: () -> Unit): () -> Unit {
+    fun prepare(host: View, length: Long, accepts: (View) -> Boolean, action: () -> Unit): () -> Unit {
+        durationMs = length
         val handoff = PageSlideHandoff {
             val finished = batch
             // Let FragmentManager remove/reset its outgoing view before handing over the screen.
@@ -36,24 +37,28 @@ internal class PageSlideTransition {
 
     fun create(view: View, enter: Boolean, nextAnim: Int): Animator? {
         if (nextAnim != R.animator.page_fade) return null
-        val enabled = view.context.motionEnabled()
-        val start = if (enabled && enter) 0f else 1f
-        val end = if (enabled && !enter) 0f else 1f
-        val report = batch?.takeIf { it.accepts(view) }?.handoff?.register()
-        return ObjectAnimator.ofPropertyValuesHolder(view,
-            PropertyValuesHolder.ofFloat(View.ALPHA, start, end),
-            PropertyValuesHolder.ofFloat(View.SCALE_X, UiPageMotion.scale(start), UiPageMotion.scale(end)),
-            PropertyValuesHolder.ofFloat(View.SCALE_Y, UiPageMotion.scale(start), UiPageMotion.scale(end)),
-        ).apply {
-            duration = if (enabled) UiPageMotion.TOTAL_MS else 0L
-            // Keep both effects on the same clock, but never draw both page contents together.
-            interpolator = android.animation.TimeInterpolator { fraction -> UiPageMotion.phase(fraction, enter) }
+        val current = batch?.takeIf { it.accepts(view) } ?: return null
+        val report = current.handoff.register()
+        val length = durationMs
+        val originalZ = view.translationZ
+        fun apply(fraction: Float) {
+            val progress = UiPageMotion.progress(fraction)
+            if (enter) UiPageMotion.apply(view, UiPageMotion.incomingAlpha(fraction), progress)
+            else UiPageMotion.apply(view, 1f - progress)
+        }
+        return ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = length
+            interpolator = LinearInterpolator()
+            addUpdateListener { apply(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
 
                 override fun onAnimationStart(animation: Animator) {
                     running.add(animation)
-                    if (enter && enabled) UiPageMotion.apply(view, 0f)
+                    // A hidden-but-retained view is normally drawn in child order; a removed
+                    // view is drawn as a disappearing child. Keep the same layering for both.
+                    if (!enter) view.translationZ = originalZ + 1f
+                    apply(0f)
                 }
 
                 override fun onAnimationCancel(animation: Animator) {
@@ -62,8 +67,9 @@ internal class PageSlideTransition {
 
                 override fun onAnimationEnd(animation: Animator) {
                     running.remove(animation)
+                    view.translationZ = originalZ
                     UiPageMotion.apply(view, 1f)
-                    report?.invoke(!cancelled)
+                    report(!cancelled)
                     animation.removeListener(this)
                 }
             })

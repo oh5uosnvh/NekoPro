@@ -191,7 +191,8 @@ class GroupDnsManagerSheetInstrumentedTest {
             assertEquals(listOf(endpoint), profile.smart)
 
             scenario.onActivity { host ->
-                editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true)
+                editor = LargeEditorSheet(host, R.string.group_dns_manager_title, null, centerTitle = true,
+                    alwaysExpanded = true)
                 actions = LinearLayout(host).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(PrivateDnsDialogHelper.managerTabs(host), LinearLayout.LayoutParams(-2, host.editorDp(48)))
@@ -239,7 +240,7 @@ class GroupDnsManagerSheetInstrumentedTest {
                         }
                     }
                     val candidateCard = { picker.findViewById<View>(R.id.large_editor_candidate_list)?.parent as? LinearLayout }
-                    await(scenario) { candidateCard()?.height ?: 0 > 0 }
+                    await(scenario) { (candidateCard()?.height ?: 0) > 0 && color(editorCard()) != original }
                     scenario.onActivity { host ->
                         val card = requireNotNull(candidateCard())
                         val gap = host.resources.getDimensionPixelSize(R.dimen.settings_card_gap)

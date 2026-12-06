@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="batch_operations">Batch operations</string>
+    <string name="batch_menu_links">Import subscription links</string>
+    <string name="batch_menu_files">Import local files</string>
     <string name="batch_links_title">Import subscription links in bulk</string>
     <string name="batch_import_local_files">Import multiple local files</string>
     <string name="batch_links_hint">One link per line</string>

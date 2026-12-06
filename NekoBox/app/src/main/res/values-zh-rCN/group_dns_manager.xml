@@ -9,7 +9,8 @@
     <string name="group_dns_manager_current">当前分组·%1$s</string>
     <string name="group_dns_manager_pick">选择分组</string>
     <string name="group_dns_manager_searching_groups">正在检查本地分组配置…</string>
-    <string name="group_dns_manager_no_groups">没有保存 Clash 或 Mihomo YAML 配置的本地分组。</string>
+    <string name="group_dns_manager_no_groups">没有分组存在匹配节点的私有 DNS 策略、Hosts 映射或手动配置。</string>
+    <string name="group_dns_manager_no_private_policy">未找到可用的 nameserver-policy。普通 DNS 和 fallback 不是私有 DNS 策略。</string>
     <string name="group_dns_manager_doh">DoH</string>
     <string name="group_dns_manager_hosts">Hosts</string>
     <string name="group_dns_manager_doh_enabled">启用分组 DoH</string>

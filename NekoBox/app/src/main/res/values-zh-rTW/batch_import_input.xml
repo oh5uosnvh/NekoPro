@@ -2,6 +2,8 @@
 <resources>
     <string name="batch_operations">批次操作</string>
     <string name="batch_links_title">批次匯入訂閱連結</string>
+    <string name="batch_menu_links">匯入訂閱連結</string>
+    <string name="batch_menu_files">匯入本機檔案</string>
     <string name="batch_import_local_files">批次匯入本機檔案</string>
     <string name="batch_links_hint">一行一個連結</string>
     <string name="batch_links_paste">貼上</string>

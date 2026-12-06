@@ -14,7 +14,8 @@
         <androidx.coordinatorlayout.widget.CoordinatorLayout
             android:id="@+id/fragment_holder"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:background="@color/surge_canvas" />
 
         <io.nekohasekai.sagernet.widget.VpnControlBar
             android:id="@+id/vpn_control_bar"

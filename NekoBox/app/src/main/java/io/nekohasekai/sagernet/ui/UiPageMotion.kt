@@ -1,26 +1,32 @@
 package io.nekohasekai.sagernet.ui
 
+import android.content.Context
+import android.provider.Settings
 import android.view.View
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
+import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.widget.motionEnabled
 
 internal object UiPageMotion {
-    const val EXIT_MS = 90L
-    const val ENTER_MS = 150L
-    const val TOTAL_MS = EXIT_MS + ENTER_MS
-    const val MIN_SCALE = .96f
+    const val MIN_SCALE = .982f
+    const val INCOMING_FADE_FRACTION = .42f
     val easing = FastOutSlowInInterpolator()
 
-    fun phase(fraction: Float, enter: Boolean): Float {
-        val elapsed = fraction * TOTAL_MS
-        val progress = if (enter) (elapsed - EXIT_MS) / ENTER_MS else elapsed / EXIT_MS
-        return easing.getInterpolation(progress.coerceIn(0f, 1f))
-    }
+    fun durationMs(): Long = PageTransitionTiming.durationMs(DataStore.pageTransitionSpeed)
+
+    fun enabled(context: Context): Boolean = context.motionEnabled() &&
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.TRANSITION_ANIMATION_SCALE, 1f) > 0f
+
+    fun progress(fraction: Float) = easing.getInterpolation(fraction.coerceIn(0f, 1f))
+
+    // Let the incoming page become the backing early, while the top outgoing page is still visible.
+    fun incomingAlpha(fraction: Float) = progress(fraction / INCOMING_FADE_FRACTION)
 
     fun scale(visibility: Float): Float = MIN_SCALE + (1f - MIN_SCALE) * visibility
 
-    fun apply(view: View, visibility: Float) {
-        val scale = scale(visibility)
-        view.alpha = visibility
+    fun apply(view: View, alpha: Float, size: Float = alpha) {
+        val scale = scale(size)
+        view.alpha = alpha
         view.scaleX = scale
         view.scaleY = scale
     }

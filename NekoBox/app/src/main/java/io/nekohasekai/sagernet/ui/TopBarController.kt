@@ -99,7 +99,6 @@ internal class TopBarController(
     private var drawerView: View? = null
     private var titleView: TextView? = null
     private var jumpView: View? = null
-    private var groupView: View? = null
     private var searchIcon: View? = null
     private var addIcon: View? = null
     private var moreIcon: View? = null
@@ -125,7 +124,6 @@ internal class TopBarController(
         longPressFired = true
         when (v) {
             jumpView -> v.performLongClick()
-            groupView -> showGroupPicker(v)
             titleView -> v.performLongClick()
         }
     }
@@ -255,7 +253,6 @@ internal class TopBarController(
         drawerView = null
         titleView = null
         jumpView = null
-        groupView = null
         searchIcon = null
         addIcon = null
         moreIcon = null
@@ -320,10 +317,6 @@ internal class TopBarController(
                 setOnTouchListener(this@TopBarController)
             }
 
-        // ☴ 分组快速列表
-        groupView = iconView(R.drawable.ic_topbar_group, R.string.topbar_group_desc)
-            .apply { id = R.id.native_topbar_groups; setOnTouchListener(this@TopBarController) }
-
         // 🔍 搜索
         searchIcon = iconView(R.drawable.ic_topbar_search, R.string.topbar_search_desc)
             .apply { id = R.id.native_topbar_search; setOnClickListener { expandSearch() } }
@@ -339,7 +332,7 @@ internal class TopBarController(
         order.clear()
         order.addAll(
             listOfNotNull(
-                drawerView, titleView, jumpView, groupView,
+                drawerView, titleView, jumpView,
                 searchIcon, addIcon, moreIcon,
             )
         )
@@ -563,7 +556,6 @@ internal class TopBarController(
                 if (!longPressFired && pressedView === v) {
                     when (v) {
                         jumpView -> v.performClick()
-                        groupView -> showGroupPicker(v)
                         titleView -> v.performClick()
                     }
                 }
@@ -1002,9 +994,11 @@ internal class TopBarController(
         val screen = context.resources.displayMetrics.widthPixels
         val loc = IntArray(2)
         anchor.getLocationOnScreen(loc)
-        // ProfileSelectActivity（链式代理手动选配置）里的 ☴ 在右侧，
-        // 弹层右边缘对齐按钮右边缘；普通配置页仍沿用原来的屏幕边距算法。
-        var x = if (host.select) loc[0] + anchor.width - width else loc[0]
+        // Align the popup with the button's trailing edge, then respect screen margins.
+        var x = when {
+            anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL -> loc[0]
+            else -> loc[0] + anchor.width - width
+        }
         // 右边顶出去 → 左移，让右边缘正好留出 margin
         if (x + width > screen - margin) x = screen - margin - width
         // 左移过头 → 再夹回左边界
