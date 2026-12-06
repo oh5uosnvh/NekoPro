@@ -2,6 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+source .github/scripts/ci-emulator-ui.sh
+prepare_ci_ui_emulator "${ANDROID_SERIAL:-}"
 evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
 mkdir -p "$evidence"
 log="$evidence/editor-perf.log"
@@ -18,6 +20,9 @@ adb logcat -d -T "$start" -v raw -s 'EditorPerf:I' '*:S' > "$log" || {
 cat "$log"
 if (( status != 0 )); then
     adb logcat -d -T "$start" -v threadtime -s 'NekoCrashTrace:E' '*:S' > "$evidence/debug-crash-traces.log" || :
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        capture_ui_focus "$ANDROID_SERIAL" > "$evidence/failure-focus.txt" || :
+    fi
     exit "$status"
 fi
 

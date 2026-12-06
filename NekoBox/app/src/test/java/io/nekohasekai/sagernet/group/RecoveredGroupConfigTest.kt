@@ -6,6 +6,7 @@ import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import kotlinx.coroutines.runBlocking
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
+import moe.matsuri.nb4a.proxy.config.ConfigBean
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -30,6 +31,31 @@ class RecoveredGroupConfigTest {
         assertTrue(lines.take(21).all { it.startsWith("hy2://") })
         assertTrue(rows.drop(21).all { it.toStdLink(compact = true).isEmpty() })
         assertTrue(lines.drop(21).all { it.startsWith("sn://vmess?") })
+    }
+
+    @Test fun nativeGraphWithRowOnlyMetadataFallsBackToAnExactLocalEnvelope() = runBlocking {
+        val source = """{
+            "outbounds": [
+                {"type":"socks","tag":"proxy","server":"fixture.example","server_port":1080,"detour":"hop"},
+                {"type":"direct","tag":"hop"}
+            ]
+        }""".trimIndent()
+        val bean = ConfigBean().apply {
+            type = 0
+            config = source
+            initializeDefaultValues()
+        }
+        val row = row(1, bean)
+        assertEquals(source, requireNotNull(RecoveredGroupConfig.from(listOf(row), preserveNativeGraph = true)).content)
+
+        // A raw document cannot carry row-only metadata; the fallback must preserve the whole bean.
+        bean.customConfigJson = """{"log":{"level":"debug"}}"""
+        val recovered = requireNotNull(RecoveredGroupConfig.from(listOf(row), preserveNativeGraph = true))
+        assertEquals(listOf(row.id), recovered.profileIds)
+        assertTrue(recovered.content.startsWith("sn://config?"))
+        val parsed = parseConfigNodeLinks(recovered.content).single() as ConfigBean
+        assertEquals(source, parsed.config)
+        assertArrayEquals(KryoConverters.serialize(bean), KryoConverters.serialize(parsed))
     }
 
     private suspend fun verifyRoundTrip(rows: List<ProxyEntity>): List<String> {

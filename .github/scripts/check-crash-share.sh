@@ -11,6 +11,14 @@ shell() { timeout 12s "${adb[@]}" shell "$@" | tr -d '\r'; }
 [[ $(shell getprop ro.kernel.qemu) == 1 && $(shell getprop ro.build.version.sdk) == 35 &&
    $(shell getprop sys.boot_completed) == 1 && $(shell am get-current-user) == 0 ]] ||
     fail 'Requires a booted API 35 Android Emulator running user 0.'
+# shellcheck source=.github/scripts/ci-emulator-ui.sh
+source "$(dirname "$0")/ci-emulator-ui.sh"
+prepare_ci_ui_emulator "$ANDROID_SERIAL"
+
+fail_focus() {
+    capture_ui_focus "$ANDROID_SERIAL" >&2
+    fail "$@"
+}
 
 pkg=moe.nb4a.oh5uosnvh.mg.debug
 namespace=io.nekohasekai.sagernet
@@ -77,11 +85,11 @@ start_main() {
         if main_foreground; then return; fi
         sleep .25
     done
-    fail 'MainActivity did not reach the foreground (AVD must be unlocked).'
+    fail_focus 'MainActivity did not reach the resumed and focused foreground.'
 }
 check_history() {
     for ((i=0; i<12; i++)); do
-        main_foreground || fail 'Normal launch lost foreground with a historical report present.'
+        main_foreground || fail_focus 'Normal launch lost foreground with a historical report present.'
         sleep .25
     done
     [[ $(app cat "$report_dir/$old") == "$fixture" ]] || fail 'Historical report was changed.'
@@ -102,7 +110,7 @@ for ((i=0; i<40; i++)); do
     sleep .25
 done
 [[ -z $(shell pidof "$pkg" || :) ]] || fail 'Main UI PID did not exit or main was restarted by sharing.'
-sharesheet_foreground || fail 'No system chooser/resolver in foreground after crash.'
+sharesheet_foreground || fail_focus 'No system chooser/resolver in foreground after crash.'
 [[ $(shell pidof "$pkg:crash_report") =~ ^[0-9]+$ ]] || fail 'Crash report process not running.'
 reports=$(app ls -1 "$report_dir")
 mapfile -t fresh < <(grep -E "^crash-[0-9]+-$pid-java\\.log$" <<< "$reports")

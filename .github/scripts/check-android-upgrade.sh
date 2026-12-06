@@ -2,9 +2,12 @@
 set -euo pipefail
 
 # Never use an attached personal device for this regression test.
-serial=emulator-5554
+serial='emulator-5554'
 adb_cmd=(adb -s "$serial")
 [[ $("${adb_cmd[@]}" shell getprop ro.kernel.qemu | tr -d '\r') == 1 ]]
+# shellcheck source=.github/scripts/ci-emulator-ui.sh
+source "$(dirname "$0")/ci-emulator-ui.sh"
+prepare_ci_ui_emulator "$serial"
 expected_version=${3:-$(grep -E '^VERSION_NAME=' NekoBox/nb4a.properties | head -n1 | cut -d= -f2- | tr -d '\r\n ')}
 new_apk=${2:-NekoBox/app/build/outputs/apk/oss/release/NekoBox-${expected_version}-x86_64.apk}
 # A fresh fork has no old APK signed with its key. Verify reinstall data retention;
@@ -48,6 +51,7 @@ else:
     sleep 1
   done
   mkdir -p "$RUNNER_TEMP/native-ui-evidence"
+  capture_ui_focus "$serial" > "$RUNNER_TEMP/native-ui-evidence/failure-focus.txt" || true
   "${adb_cmd[@]}" exec-out screencap -p > "$RUNNER_TEMP/native-ui-evidence/failure.png" || true
   ui_dump > "$RUNNER_TEMP/native-ui-evidence/failure.xml" || true
   "${adb_cmd[@]}" logcat -d -b all -t 8000 > "$RUNNER_TEMP/native-ui-evidence/logcat.txt" || true

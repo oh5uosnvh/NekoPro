@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.group
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.KryoConverters
@@ -79,32 +80,38 @@ class RecoveredGroupConfigInstrumentedTest {
         val draft = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
         assertEquals(1, draft.excludedProfiles)
         val lines = draft.draft.text.lines().filter(String::isNotEmpty)
-        assertEquals("socks5://remove.example:1080#remove", lines[0])
+        assertEquals(3, lines.size)
+        assertEquals("socks5://remove.example:1080/#remove", lines[0])
         assertTrue(lines[1].startsWith("sn://socks?"))
-        assertEquals("socks5://keep.example:1080#keep", lines[2])
+        assertEquals("socks5://keep.example:1080/#keep", lines[2])
         assertFalse(SubscriptionConfigStore.exists(group.id))
 
+        val revision = requireNotNull(draft.recoveredRevision)
+        val changed = lines[1] + "\n" + lines[2].replace("#keep", "#renamed") + "\n"
         // A reference blocks the whole save, preserving both the rows and the absence of a source.
         val rule = SagerDatabase.rulesDao.createRule(RuleEntity(outbound = removed))
-        val changed = lines[1] + "\nsocks5://keep.example:1080#renamed\n"
         try {
-            assertTrue(runCatching {
-                RawUpdater.applyEditedSubscriptionConfig(group, changed, expectedSnapshotAtMs = draft.stored?.updatedAtMs ?: 0L,
-                expectedRecoveredRevision = draft.recoveredRevision)
-            }.isFailure)
-            assertNotNull(profiles.getById(removed))
+            val failure = runCatching {
+                RawUpdater.applyEditedSubscriptionConfig(group, changed, expectedSnapshotAtMs = 0L,
+                    expectedRecoveredRevision = revision)
+            }.exceptionOrNull()
+            assertEquals("This edit would remove an active or referenced profile", failure?.message)
+            assertEquals(setOf(removed, lossy, kept, chain), profiles.getIdsByGroup(group.id).toSet())
             assertEquals("keep", profiles.getById(kept)?.displayName())
             assertFalse(SubscriptionConfigStore.exists(group.id))
         } finally {
             SagerDatabase.rulesDao.deleteById(rule)
         }
 
-        assertEquals(2, RawUpdater.applyEditedSubscriptionConfig(group, changed, expectedSnapshotAtMs = draft.stored?.updatedAtMs ?: 0L,
-                expectedRecoveredRevision = draft.recoveredRevision))
+        assertEquals(2, RawUpdater.applyEditedSubscriptionConfig(group, changed, expectedSnapshotAtMs = 0L,
+            expectedRecoveredRevision = revision))
         assertEquals(setOf(lossy, kept, chain), profiles.getIdsByGroup(group.id).toSet())
         assertEquals("renamed", profiles.getById(kept)?.displayName())
+        assertEquals(listOf(kept), profiles.getById(chain)?.chainBean?.proxies)
         assertTrue(profiles.getById(lossy)?.socksBean?.sUoT == true)
-        assertEquals(listOf(lossy, kept), SubscriptionConfigStore.read(group.id)?.ownedProfileIds)
+        val saved = requireNotNull(SubscriptionConfigStore.read(group.id))
+        assertEquals(changed, saved.content)
+        assertEquals(listOf(lossy, kept), saved.ownedProfileIds)
     }
 
     @Test fun rejectsStaleRecoveredAndStoredDrafts() = withGroup { group ->
@@ -146,12 +153,30 @@ class RecoveredGroupConfigInstrumentedTest {
         }))
         val draft = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
         assertEquals(source, draft.sourceText)
-        assertEquals(source, (parseConfigNodeLinks(draft.draft.text).single() as ConfigBean).config)
+        assertNativeGraph(draft, source)
         val edited = source.replace("upstream.example", "edited.example")
-        assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(group, edited, expectedSnapshotAtMs = draft.stored?.updatedAtMs ?: 0L,
-                expectedRecoveredRevision = draft.recoveredRevision))
-        assertTrue(profiles.getById(id)?.configBean?.config.orEmpty().contains("edited.example"))
-        assertEquals(edited, SubscriptionConfigStore.read(group.id)?.content)
+        assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(group, edited, expectedSnapshotAtMs = 0L,
+            expectedRecoveredRevision = requireNotNull(draft.recoveredRevision)))
+        assertEquals(listOf(id), profiles.getIdsByGroup(group.id))
+        val savedGraph = requireNotNull(profiles.getById(id)?.configBean)
+        assertEquals(0, savedGraph.type)
+        assertEquals(JsonParser.parseString(edited), JsonParser.parseString(requireNotNull(savedGraph.config)))
+        val stored = requireNotNull(SubscriptionConfigStore.read(group.id))
+        assertEquals(edited, stored.content)
+        assertEquals(listOf(id), stored.ownedProfileIds)
+        val reopened = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
+        assertEquals(edited, reopened.sourceText)
+        assertNull(reopened.recoveredRevision)
+        assertNativeGraph(reopened, edited)
+    }
+
+    private suspend fun assertNativeGraph(draft: RawUpdater.EditableGroupConfig, source: String) {
+        assertEquals(SubscriptionEditorFormat.Format.LINKS, draft.draft.format)
+        assertTrue(draft.draft.text.startsWith("sn://config?"))
+        val graph = parseConfigNodeLinks(draft.draft.text).single() as ConfigBean
+        assertEquals(0, graph.type)
+        // The editor envelope serializes the parsed graph, not the original document's whitespace.
+        assertEquals(JsonParser.parseString(source), JsonParser.parseString(requireNotNull(graph.config)))
     }
 
     @Test fun retainedYamlWinsOverLinksButLegacyFragmentIsReadOnly() = withGroup { group ->
@@ -163,12 +188,16 @@ class RecoveredGroupConfigInstrumentedTest {
         val stored = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
         assertEquals(SubscriptionEditorFormat.Format.YAML, stored.draft.format)
         assertEquals(yaml, stored.draft.text)
+        assertEquals(yaml, stored.sourceText)
+        assertEquals(links, stored.stored?.content)
         assertNull(stored.recoveredRevision)
 
         val fragment = "dns: {nameserver-policy: {local.example: tcp://192.0.2.53}}\n"
         SubscriptionConfigStore.save(group.id, fragment, SubscriptionConfigStore.IMPORT_USER_AGENT)
         val recovered = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
-        assertEquals(links, recovered.draft.text)
+        val canonical = "socks5://local.example:1080/#local\n"
+        assertEquals(canonical, recovered.sourceText)
+        assertEquals(canonical, recovered.draft.text)
         assertEquals(SubscriptionEditorFormat.Format.LINKS, recovered.draft.format)
         assertTrue(recovered.recovered)
         assertFalse(recovered.canSave)

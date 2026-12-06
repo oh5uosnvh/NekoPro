@@ -1,11 +1,12 @@
 package io.nekohasekai.sagernet.ui
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,7 +24,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DuplicateGroupNavigationInstrumentedTest {
-    private data class Family(val primary: Long, val copies: List<Long>, val primaryName: String, val copyNames: List<String>) {
+    private data class Family(val primary: Long, val copies: List<Long>) {
         val all get() = listOf(primary) + copies
     }
 
@@ -58,7 +59,7 @@ class DuplicateGroupNavigationInstrumentedTest {
                 val name = "$prefix/$family/main"
                 val primary = group(name, family, count)
                 val copies = List(5 + family % 2) { "$prefix/$family/copy-$it" }
-                Family(primary, copies.map { group(it, family, count - 1) }, name, copies)
+                Family(primary, copies.map { group(it, family, count - 1) })
             }
             assertEquals(65, created.size)
             val nodeCounts = created.associateWith(profiles::countByGroup)
@@ -88,11 +89,12 @@ class DuplicateGroupNavigationInstrumentedTest {
                 val route = listOf(9, 0, 8, 1, 7, 2, 6, 3, 5, 4, 9, 2)
                 route.forEachIndexed { step, familyIndex ->
                     val family = families[familyIndex]
-                    val position = initial.matches.indexOfFirst { it.primary.id == family.primary }
-                    clickRowControl(scenario, R.id.duplicate_group_result_list, position, R.id.duplicate_group_edit)
+                    clickRowControl(scenario, R.id.duplicate_group_result_list, family.primary,
+                        R.id.duplicate_group_edit, "round $step result")
                     awaitDetail(scenario, family, initial)
                     val copy = (step * 3 + 1) % family.copies.size
-                    openDetailGroup(scenario, family.copyNames[copy])
+                    clickRowControl(scenario, R.id.duplicate_group_detail_list, family.copies[copy],
+                        R.id.group_jump, "round $step detail")
                     awaitBrowse(scenario, family, family.copies[copy], initial)
                     scenario.onActivity { host ->
                         assertTrue(findConfig(host)!!.requireView().findViewById<View>(R.id.native_topbar_jump).performClick())
@@ -185,48 +187,69 @@ class DuplicateGroupNavigationInstrumentedTest {
         }
     }
 
-    private fun openDetailGroup(scenario: ActivityScenario<MainActivity>, name: String) {
-        var next = 0
-        await(scenario, "detail card $name") { host ->
-            val list = findGroups(host)?.view?.findViewById<RecyclerView>(R.id.duplicate_group_detail_list)
+    private fun clickRowControl(
+        scenario: ActivityScenario<MainActivity>, listId: Int, groupId: Long, control: Int, step: String,
+    ) {
+        var positionedList: RecyclerView? = null
+        var positionedAdapter: RecyclerView.Adapter<*>? = null
+        var positionedAt = RecyclerView.NO_POSITION
+        var observed = "list not mounted"
+        await(scenario, "$step group $groupId", { observed }) { host ->
+            val list = findGroups(host)?.view?.findViewById<RecyclerView>(listId)
+            if (list == null) {
+                observed = "list not mounted"
+                return@await false
+            }
+            val adapter = list.adapter
+            val layout = list.layoutManager as LinearLayoutManager
+            val pending = list.isLayoutRequested || list.hasPendingAdapterUpdates()
+            val sliding = host.pageSlideTransition.isRunning
+            observed = "shown=${list.isShown}, size=${list.width}x${list.height}, alpha=${list.alpha}, " +
+                "pending=$pending, sliding=$sliding, items=${adapter?.itemCount}, " +
+                "visible=${layout.findFirstVisibleItemPosition()}..${layout.findLastVisibleItemPosition()}"
+            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.alpha < 1f) {
+                return@await false
+            }
+            assertTrue("Review lists must expose stable group IDs", adapter.hasStableIds())
+            val position = (0 until adapter.itemCount).firstOrNull { adapter.getItemId(it) == groupId }
                 ?: return@await false
-            if (!list.isShown || list.isLayoutRequested) return@await false
-            for (i in 0 until list.childCount) {
-                val row = list.getChildAt(i)
-                if (row.findViewById<TextView>(R.id.group_name)?.text?.toString() != name) continue
-                val jump = row.findViewById<View>(R.id.group_jump) ?: continue
-                if (!jump.isShown) continue
-                assertTrue(jump.performClick())
+            val holder = list.findViewHolderForItemId(groupId)
+            val button = holder?.itemView?.findViewById<View>(control)
+            val visible = Rect()
+            val inViewport = button?.getGlobalVisibleRect(visible) == true &&
+                visible.width() == button.width && visible.height() == button.height
+            observed += ", position=$position, bound=${holder?.bindingAdapterPosition}, " +
+                "buttonShown=${button?.isShown}, enabled=${button?.isEnabled}, visibleBounds=$visible"
+            if (holder?.bindingAdapterPosition == position && button != null && button.isShown &&
+                button.isLaidOut && button.isEnabled && button.isClickable && inViewport) {
+                assertTrue(button.performClick())
                 return@await true
             }
-            val count = list.adapter?.itemCount ?: 0
-            if (next < count) list.scrollToPosition(next++)
+            if (positionedList !== list || positionedAdapter !== adapter || positionedAt != position) {
+                // A backward scrollToPosition can put the bottom of a long card at the top
+                // of a small viewport. Align the header actions instead and let layout finish.
+                layout.scrollToPositionWithOffset(position, 0)
+                positionedList = list
+                positionedAdapter = adapter
+                positionedAt = position
+            }
             false
         }
     }
 
-    private fun clickRowControl(scenario: ActivityScenario<MainActivity>, listId: Int, position: Int, control: Int) {
-        assertTrue(position >= 0)
-        await(scenario, "result row $position") { host ->
-            val list = findGroups(host)?.view?.findViewById<RecyclerView>(listId) ?: return@await false
-            if (!list.isShown) return@await false
-            val view = list.findViewHolderForAdapterPosition(position)?.itemView?.findViewById<View>(control)
-            if (view?.isShown != true || !view.isLaidOut) {
-                list.scrollToPosition(position)
-                return@await false
-            }
-            assertTrue(view.performClick())
-            true
-        }
-    }
-
-    private fun await(scenario: ActivityScenario<MainActivity>, step: String, check: (MainActivity) -> Boolean) {
+    private fun await(
+        scenario: ActivityScenario<MainActivity>, step: String, details: (() -> String)? = null,
+        check: (MainActivity) -> Boolean,
+    ) {
         val deadline = SystemClock.uptimeMillis() + 12_000L
         while (true) {
             var ready = false
             scenario.onActivity { ready = check(it) }
             if (ready) return
-            assertTrue("Timed out waiting for $step", SystemClock.uptimeMillis() < deadline)
+            if (SystemClock.uptimeMillis() >= deadline) {
+                val diagnostic = details?.invoke()?.let { " ($it)" }.orEmpty()
+                throw AssertionError("Timed out waiting for $step$diagnostic")
+            }
             SystemClock.sleep(25)
         }
     }

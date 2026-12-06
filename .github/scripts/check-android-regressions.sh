@@ -7,6 +7,11 @@ if [[ ${ANDROID_SERIAL:-} != emulator-5554 ]] ||
   exit 1
 fi
 
+# Isolate the emulator before the debug build/install leaves it idle for minutes.
+# shellcheck source=.github/scripts/ci-emulator-ui.sh
+source "$(dirname "$0")/ci-emulator-ui.sh"
+prepare_ci_ui_emulator "$ANDROID_SERIAL"
+
 # The crash probe needs a fresh debug install and runs before any other UI tests.
 crash_status=0
 bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroidTest --no-daemon \
