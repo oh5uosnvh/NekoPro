@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.bg.proto
 
+import android.os.Trace
 import io.nekohasekai.sagernet.bg.GuardedProcessPool
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.fmt.buildConfig
@@ -11,6 +12,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import libcore.Libcore
 import moe.matsuri.nb4a.net.LocalResolverImpl
@@ -19,6 +22,12 @@ import java.io.IOException
 /** A single-worker ephemeral sing-box instance. Teardown completes before the next profile. */
 class TestInstance(profile: ProxyEntity, private val link: String, private val timeout: Int) : BoxInstance(profile) {
 
+    private companion object {
+        // A probe worker can wait on a network RTT while another sets up its box.
+        // Limit the CPU/DB-heavy setup wave without reducing configured dial concurrency.
+        val setupSlots = Semaphore((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4))
+    }
+
     suspend fun doTest(): Int = withContext(Dispatchers.IO) {
         val fatal = CompletableDeferred<IOException>()
         processes = GuardedProcessPool { fatal.complete(it) }
@@ -26,9 +35,12 @@ class TestInstance(profile: ProxyEntity, private val link: String, private val t
             coroutineScope {
                 val monitor = launch { throw fatal.await() }
                 try {
-                    init()
-                    ensureActive()
-                    launch()
+                    setupSlots.withPermit {
+                        ensureActive()
+                        init()
+                        ensureActive()
+                        traced("NekoPro.latency.startBox") { launch() }
+                    }
                     if (processes.processCount > 0) {
                         // Allow an external plugin to bind its local port before dialing it.
                         delay(500)
@@ -55,10 +67,17 @@ class TestInstance(profile: ProxyEntity, private val link: String, private val t
     }
 
     override fun buildConfig() {
-        config = buildConfig(profile, true)
+        traced("NekoPro.latency.buildConfig") { config = buildConfig(profile, true) }
     }
 
     override suspend fun loadConfig() {
-        box = Libcore.newTestSingBoxInstance(config.config, LocalResolverImpl)
+        traced("NekoPro.latency.createBox") {
+            box = Libcore.newTestSingBoxInstance(config.config, LocalResolverImpl)
+        }
+    }
+
+    private inline fun <T> traced(section: String, block: () -> T): T {
+        Trace.beginSection(section)
+        return try { block() } finally { Trace.endSection() }
     }
 }

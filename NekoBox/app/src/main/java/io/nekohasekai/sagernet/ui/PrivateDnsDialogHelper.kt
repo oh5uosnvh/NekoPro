@@ -232,7 +232,7 @@ object PrivateDnsDialogHelper {
         // The active editor view (including a link-only/empty draft) is authoritative.
         val source = if (fromEditor) editorSource else LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id))
         if (requireClash && source == null && !GroupDnsTargetPolicy.canPick(group, null, false)) return null
-        val profile = source?.let { it.managerDnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }) }
+        val profile = source?.let { it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }) }
         val override = group.dohOverride ?: group.manualNodeDns()
         val readHosts = {
             val inherited = GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))
@@ -375,9 +375,7 @@ object PrivateDnsDialogHelper {
                 setPadding(0, pad / 4, 0, pad / 4)
             }.also(container::addView)
 
-        addParagraph(context.getText(
-            if (manager) R.string.group_dns_manager_candidates_help else R.string.group_dns_candidates_help,
-        ))
+        if (!manager) addParagraph(context.getText(R.string.group_dns_candidates_help))
         if (profile.truncated) {
             addParagraph(context.getString(R.string.group_dns_candidates_truncated, ClashDnsCandidates.MAX_ROWS))
         }
@@ -411,6 +409,7 @@ object PrivateDnsDialogHelper {
 
         var previousCategory: ClashDnsCandidates.Category? = null
         for ((index, row) in profile.rows.withIndex()) {
+            if (row.status == ClashDnsCandidates.Status.DISPLAY_ONLY) continue
             if (row.category != previousCategory) {
                 addParagraph(row.category.key, isBold = true)
                 previousCategory = row.category
@@ -435,7 +434,6 @@ object PrivateDnsDialogHelper {
                 val reasonRes = when (row.status) {
                     ClashDnsCandidates.Status.SELF_REFERENCE -> R.string.group_dns_candidates_self
                     ClashDnsCandidates.Status.LOCAL -> R.string.group_dns_candidates_local
-                    ClashDnsCandidates.Status.DISPLAY_ONLY -> R.string.group_dns_candidates_display_only
                     ClashDnsCandidates.Status.UNSUPPORTED -> R.string.group_dns_candidates_unsupported
                     ClashDnsCandidates.Status.UNSAFE -> R.string.group_dns_candidates_unsafe
                     else -> R.string.group_dns_candidates_invalid
@@ -759,9 +757,9 @@ object PrivateDnsDialogHelper {
                 }
             } else {
                 val profile = editorTarget.dns?.takeIf { source ->
-                    source.rows.any { it.category == ClashDnsCandidates.Category.POLICY && it.selectable != null }
+                    source.rows.any { it.selectable != null }
                 } ?: run {
-                    dialog.showNotice(R.string.group_dns_manager_no_private_policy)
+                    dialog.showNotice(R.string.group_dns_manager_empty_candidates)
                     return
                 }
                 val local = runCatching { LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies) }

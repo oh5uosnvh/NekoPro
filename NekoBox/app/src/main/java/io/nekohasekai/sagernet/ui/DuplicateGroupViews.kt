@@ -10,9 +10,10 @@ import android.graphics.Typeface
 import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.animation.LinearInterpolator
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -67,9 +68,11 @@ internal class DuplicateGroupReviewViews(
     private val normalList: RecyclerView,
     private val normalToolbar: Toolbar,
     private val session: DuplicateGroupSession,
+    private val createDetailAdapter: (Match) -> RecyclerView.Adapter<*>,
     delete: (Match) -> Unit,
 ) {
     private val context = normalList.context
+    private val canvasColor = ContextCompat.getColor(context, R.color.surge_canvas)
     private val summaries = SummaryAdapter(session::openDetail, delete)
     private val summaryList = makeList(R.id.duplicate_group_result_list).apply { adapter = summaries }
     val detailList = makeList(R.id.duplicate_group_detail_list)
@@ -107,55 +110,85 @@ internal class DuplicateGroupReviewViews(
         addView(statusText, WRAP_CONTENT, WRAP_CONTENT)
         addView(retry, WRAP_CONTENT, WRAP_CONTENT)
     }
-    private val panel = FrameLayout(context).apply {
-        visibility = View.GONE
-        addView(summaryList, MATCH_PARENT, MATCH_PARENT)
-        addView(detailList, MATCH_PARENT, MATCH_PARENT)
-        addView(status, MATCH_PARENT, MATCH_PARENT)
-        // Consume blank-area touches rather than letting them hit the ordinary list during a swap.
-        isClickable = true
-        (normalList.parent as ViewGroup).addView(this, MATCH_PARENT, MATCH_PARENT)
+    private val listHost = normalList.parent as FrameLayout
+    private val normalPane = FrameLayout(context).apply {
+        // Keep the normal list and its search-empty label together, with their layout params.
+        while (listHost.childCount > 0) {
+            val child = listHost.getChildAt(0)
+            listHost.removeViewAt(0)
+            addView(child)
+        }
     }
+    private val body = MotionViewport(context).apply {
+        for (pane in listOf(normalPane, summaryList, detailList, status)) {
+            pane.setBackgroundColor(canvasColor)
+            addView(pane, MATCH_PARENT, MATCH_PARENT)
+        }
+    }
+    init { listHost.addView(body, MATCH_PARENT, MATCH_PARENT) }
+
+    private val toolbarSlot = MotionViewport(context)
     val toolbar: Toolbar = (normalToolbar.parent as ViewGroup).let { appBar ->
         // Inflate under the same toolbar theme as the app bar; preserve the normal instance and menu.
         val wrapper = android.view.LayoutInflater.from(context).inflate(R.layout.layout_appbar, appBar, false) as ViewGroup
         val reviewBar = wrapper.findViewById<Toolbar>(R.id.toolbar)
         wrapper.removeView(reviewBar)
         reviewBar.id = R.id.duplicate_group_toolbar
-        reviewBar.visibility = View.GONE
-        appBar.addView(reviewBar)
+        val index = appBar.indexOfChild(normalToolbar)
+        val params = normalToolbar.layoutParams
+        val normalHeight = params.height
+        val reviewHeight = reviewBar.layoutParams.height
+        appBar.removeViewAt(index)
+        toolbarSlot.addView(normalToolbar, MATCH_PARENT, normalHeight)
+        toolbarSlot.addView(reviewBar, MATCH_PARENT, reviewHeight)
+        // The search row is a sibling. Collapse this slot when both toolbars are gone.
+        appBar.addView(toolbarSlot, index, params.apply { height = WRAP_CONTENT })
         reviewBar
     }
-    private var content: View? = null
-    private var chrome: Boolean? = null
-    private var previousDetail: Match? = null
+    private var content: View = normalPane
+    private var rendered = false
+    private var adapterMatch: Match? = null
     private var lastMatches: List<Match>? = null
     private var motion: ValueAnimator? = null
     private var settleMotion: (() -> Unit)? = null
+    private var pendingRender: (() -> Unit)? = null
     private var scanningStatus: Boolean? = null
     private var statusMotion: ValueAnimator? = null
     private var summaryAnchor: DuplicateGroupSession.Anchor? = null
 
-    fun render(state: DuplicateGroupSession.State, searchOpen: Boolean) {
+    fun render(state: DuplicateGroupSession.State, searchOpen: Boolean, animate: Boolean = true) {
         // While Configuration owns the screen, keep detail mounted in the retained fragment.
         val showReview = state.showResults || state.detail != null
         val detail = state.detail
         val result = state.result
         val matches = (result as? DuplicateGroupSession.Result.Ready)?.matches.orEmpty()
         val next = when {
-            !showReview -> null
+            !showReview -> normalPane
             detail != null -> detailList
             matches.isNotEmpty() -> summaryList
             else -> status
         }
-        if (summaryList === content && next === detailList) saveSummaryAnchor()
-        if (lastMatches !== matches) {
+        val from = content
+        if (motion != null && from !== next && depth(from) == depth(next)) {
+            // A fast scan can finish before the review pane arrives. Let that slide finish.
+            pendingRender = { render(state, searchOpen, animate = false) }
+            return
+        }
+        pendingRender = null
+        val changed = !rendered || from !== next
+        if (changed) finishMotion()
+        if (from === summaryList && next === detailList) saveSummaryAnchor()
+        content = next
+        if (showReview && lastMatches !== matches) {
             lastMatches = matches
-            if (result == DuplicateGroupSession.Result.Scanning || !showReview) summaryAnchor = null
+            if (result == DuplicateGroupSession.Result.Scanning) summaryAnchor = null
             summaries.submitList(matches) { restoreSummaryAnchor() }
         }
-        if (detail !== previousDetail && detail != null) detailList.scrollToPosition(0)
-        previousDetail = detail
+        if (detail != null && adapterMatch !== detail) {
+            adapterMatch = detail
+            detailList.adapter = createDetailAdapter(detail)
+            detailList.scrollToPosition(0)
+        }
         summaries.setDeleting(state.deleting)
         if (next === status) {
             val scanning = result == DuplicateGroupSession.Result.Scanning
@@ -165,11 +198,10 @@ internal class DuplicateGroupReviewViews(
             val empty = result is DuplicateGroupSession.Result.Ready
             retry.isVisible = empty || (scanning && state.keepRescanCapsule)
             retry.isClickable = empty
-            showScanningStatus(scanning, content === status && motion == null && status.canAnimateContent())
+            showScanningStatus(scanning, animate && from === status && motion == null && status.canAnimateContent())
         } else {
             stopStatusMotion()
             scanningStatus = null
-            retry.isVisible = false
         }
         if (showReview) {
             toolbar.setTitle(if (detail == null) R.string.duplicate_group_title else R.string.duplicate_group_detail_title)
@@ -183,27 +215,48 @@ internal class DuplicateGroupReviewViews(
                 isEnabled = !state.deleting
             }
         }
-        if (!showReview) summaryAnchor = null
-        val modeChanged = showReview != chrome
-        val contentChanged = next !== content
-        if (!modeChanged && !contentChanged) return
-        val outgoing = if (chrome == true) listOfNotNull(content, toolbar.takeIf { !showReview })
-            else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
-        val entering = if (showReview) listOfNotNull(next, toolbar.takeIf { chrome != true })
-            else listOfNotNull(normalList, normalToolbar.takeUnless { searchOpen })
-        val animate = chrome != null && outgoing.any { it.canAnimateContent() } && UiPageMotion.enabled(context)
-        chrome = showReview
-        content = next
-        swap(outgoing, entering, animate) {
-            normalList.visibility = if (showReview) View.INVISIBLE else View.VISIBLE
+        if (!changed) return
+        val fromDepth = depth(from)
+        val nextDepth = depth(next)
+        val slide = when {
+            !animate || !rendered || !from.canAnimateContent() || !context.pageMotionEnabled() -> null
+            nextDepth > fromDepth -> HorizontalPageMotion.PUSH
+            nextDepth < fromDepth -> HorizontalPageMotion.POP
+            else -> null // Scan results arriving (or disappearing on delete) stay on the same page.
+        }
+        rendered = true
+        val crossingReview = from === normalPane || next === normalPane
+        val normalBar = normalToolbar.takeUnless { searchOpen }
+        val outgoing = listOfNotNull(from, if (crossingReview) {
+            if (showReview) normalBar else toolbar
+        } else null)
+        val entering = listOfNotNull(next, if (crossingReview) {
+            if (showReview) toolbar else normalBar
+        } else null)
+        next.isVisible = true
+        if (next === summaryList) restoreSummaryAnchor()
+        val settle = {
+            for (pane in listOf(normalPane, summaryList, detailList, status)) pane.isVisible = pane === next
             normalToolbar.isVisible = !showReview && !searchOpen
             toolbar.isVisible = showReview
-            panel.isVisible = showReview
-            status.isVisible = next === status
-            detailList.isVisible = next === detailList
-            summaryList.isVisible = next === summaryList
-            if (next === summaryList) restoreSummaryAnchor()
+            if (detail == null && adapterMatch != null) {
+                // The live exiting RecyclerView must keep its cards until it is offscreen.
+                detailList.adapter = null
+                adapterMatch = null
+            }
+            if (!showReview) {
+                summaryAnchor = null
+                lastMatches = null
+                summaries.submitList(emptyList())
+            }
         }
+        if (slide == null) settle() else swap(outgoing, entering, slide, settle)
+    }
+
+    private fun depth(pane: View) = when (pane) {
+        normalPane -> 0
+        detailList -> 2
+        else -> 1
     }
 
     private fun showScanningStatus(scanning: Boolean, animate: Boolean) {
@@ -224,12 +277,12 @@ internal class DuplicateGroupReviewViews(
             addUpdateListener {
                 val elapsed = it.animatedValue as Float
                 if (elapsed < ContentMotion.EXIT_MS) {
-                    val remaining = 1f - UiPageMotion.progress(elapsed / ContentMotion.EXIT_MS)
-                    UiPageMotion.apply(outgoing, remaining, remaining)
+                    val remaining = 1f - ContentMotion.easing.getInterpolation(elapsed / ContentMotion.EXIT_MS)
+                    ContentMotion.apply(outgoing, remaining)
                 } else {
                     if (outgoing.visibility != View.INVISIBLE) outgoing.visibility = View.INVISIBLE
-                    val revealed = UiPageMotion.progress((elapsed - ContentMotion.EXIT_MS) / ContentMotion.ENTER_MS)
-                    UiPageMotion.apply(incoming, revealed)
+                    val revealed = ContentMotion.easing.getInterpolation((elapsed - ContentMotion.EXIT_MS) / ContentMotion.ENTER_MS)
+                    ContentMotion.apply(incoming, revealed)
                     if (incoming.visibility != View.VISIBLE) incoming.visibility = View.VISIBLE
                 }
             }
@@ -247,8 +300,8 @@ internal class DuplicateGroupReviewViews(
     }
 
     private fun settleStatus(scanning: Boolean) {
-        UiPageMotion.apply(message, 1f)
-        UiPageMotion.apply(scanningContent, 1f)
+        ContentMotion.apply(message, 1f)
+        ContentMotion.apply(scanningContent, 1f)
         message.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
         scanningContent.visibility = if (scanning) View.VISIBLE else View.INVISIBLE
     }
@@ -260,30 +313,41 @@ internal class DuplicateGroupReviewViews(
         scanningStatus?.let(::settleStatus)
     }
 
-    private fun swap(outgoing: List<View>, entering: List<View>, animate: Boolean, update: () -> Unit) {
-        finishMotion()
-        val from = outgoing.filter { it.isVisible && it !in entering }
-        val to = entering.filterNot { it in outgoing }
-        // The real outgoing widgets can now leave layout/accessibility immediately. Keep
-        // only their final pixels over the replacement, including when leaving review mode.
-        val layers = if (animate && to.isNotEmpty()) from.mapNotNull(OutgoingPageLayer::capture) else emptyList()
-        update()
-        if (layers.isEmpty()) return
-        to.forEach { UiPageMotion.apply(it, 0f) }
+    private fun swap(outgoing: List<View>, entering: List<View>, slide: HorizontalPageMotion, settle: () -> Unit) {
+        val from = outgoing.filter { it.isVisible }
+        val to = entering
+        val x = (from + to).associateWith { it.translationX }
+        val top = (if (slide.incomingOnTop) to else from).associateWith { it.translationZ }
+        val accessibility = from.associateWith { it.importantForAccessibility }
+        from.forEach {
+            val list = if (it === normalPane) normalList else it as? RecyclerView
+            list?.stopScroll()
+            it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        top.forEach { (view, z) -> view.translationZ = z + 1f }
+        body.blockTouches = true
+        toolbarSlot.blockTouches = true
+        fun place(fraction: Float) {
+            val progress = slide.progress(fraction)
+            val rtl = body.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            for ((view, origin) in x) {
+                view.translationX = origin + slide.translation(view in to, progress, body.width, rtl)
+            }
+        }
+        place(0f)
+        to.forEach { it.isVisible = true }
         settleMotion = {
-            to.forEach { UiPageMotion.apply(it, 1f) }
-            layers.forEach { it.remove() }
+            settle()
+            x.forEach { (view, origin) -> view.translationX = origin }
+            top.forEach { (view, z) -> view.translationZ = z }
+            accessibility.forEach { (view, mode) -> view.importantForAccessibility = mode }
+            body.blockTouches = false
+            toolbarSlot.blockTouches = false
         }
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = UiPageMotion.durationMs()
+            duration = slide.durationMs
             interpolator = LinearInterpolator()
-            addUpdateListener {
-                val fraction = it.animatedFraction
-                val progress = UiPageMotion.progress(fraction)
-                val alpha = UiPageMotion.incomingAlpha(fraction)
-                to.forEach { view -> UiPageMotion.apply(view, alpha, progress) }
-                layers.forEach { it.render(1f - progress) }
-            }
+            addUpdateListener { place(it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (motion === animation) finishMotion()
@@ -294,22 +358,34 @@ internal class DuplicateGroupReviewViews(
         animator.start()
     }
 
-    private fun finishMotion() {
+    fun finishMotion() {
         val previous = motion
         motion = null
         previous?.cancel()
-        settleMotion?.invoke()
+        val settle = settleMotion
         settleMotion = null
+        settle?.invoke()
+        val pending = pendingRender
+        pendingRender = null
+        pending?.invoke()
     }
 
     fun close() {
         stopStatusMotion()
-        if (content === summaryList) saveSummaryAnchor()
         finishMotion()
+        if (content === summaryList) saveSummaryAnchor()
         summaryList.adapter = null
         detailList.adapter = null
-        (panel.parent as? ViewGroup)?.removeView(panel)
-        (toolbar.parent as? ViewGroup)?.removeView(toolbar)
+        body.removeView(summaryList)
+        body.removeView(detailList)
+        body.removeView(status)
+        toolbarSlot.removeView(toolbar)
+    }
+
+    private class MotionViewport(context: Context) : FrameLayout(context) {
+        var blockTouches = false
+        override fun onInterceptTouchEvent(ev: MotionEvent) = blockTouches || super.onInterceptTouchEvent(ev)
+        override fun onTouchEvent(event: MotionEvent) = blockTouches || super.onTouchEvent(event)
     }
 
     private fun makeList(id: Int) = RecyclerView(context).apply {

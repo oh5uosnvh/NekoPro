@@ -3,8 +3,6 @@ package io.nekohasekai.sagernet.widget
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Shader
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -24,7 +22,6 @@ class GroupPillTabLayout @JvmOverloads constructor(
 ) : TabLayout(context, attrs, defStyleAttr) {
     var manualCentering = false
     internal var fillShortGroupRow = false
-    internal var fadeAtDropdown = false
     internal var onGroupTap: ((Int) -> Unit)? = null
     internal var drawLeavingPills: ((Canvas) -> Unit)? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -233,24 +230,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
             canvas.restoreToCount(labelsSave)
         }
         canvas.restoreToCount(stripSave)
-        if (fadeAtDropdown) drawDropdownEdge(canvas)
     }
-
-    private fun drawDropdownEdge(canvas: Canvas) {
-        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
-        val extent = resources.displayMetrics.density * 32f
-        val remaining = if (rtl) scrollX else scrollRange() - scrollX
-        if (remaining <= 0) return
-        val strength = (remaining / extent).coerceIn(0f, 1f)
-        val page = ContextCompat.getColor(context, R.color.surge_canvas)
-        val edge = if (rtl) track.left else track.right
-        val inner = edge + (if (rtl) extent else -extent).coerceIn(-track.width(), track.width())
-        paint.shader = LinearGradient(inner, 0f, edge, 0f, page and 0x00FFFFFF,
-            (page and 0x00FFFFFF) or ((strength * 255).roundToInt() shl 24), Shader.TileMode.CLAMP)
-        canvas.drawRect(minOf(inner, edge), track.top, maxOf(inner, edge), track.bottom, paint)
-        paint.shader = null
-    }
-
     override fun onDetachedFromWindow() {
         stopSelectionAnimation()
         super.onDetachedFromWindow()

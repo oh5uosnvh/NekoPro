@@ -61,6 +61,8 @@ internal class LocalDnsRowSelection(
         else -> GroupDnsPolicy(servers = current.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList())
     }
     private val selected = linkedSetOf<Int>()
+    private val nodeDefaults = setOf(ClashDnsCandidates.Category.PROXY, ClashDnsCandidates.Category.NAMESERVER,
+        ClashDnsCandidates.Category.FALLBACK, ClashDnsCandidates.Category.DIRECT)
     private val defaultRows = profile.rows.indices.filter {
         val row = profile.rows[it]
         row.category == ClashDnsCandidates.Category.POLICY && row.selectable != null
@@ -73,9 +75,8 @@ internal class LocalDnsRowSelection(
             val saved = when (row.category) {
                 ClashDnsCandidates.Category.POLICY -> row.patterns.any { endpoint in existing.rules[it].orEmpty() }
                 ClashDnsCandidates.Category.PROXY_POLICY -> row.patterns.any { endpoint in existing.serverRules[it].orEmpty() }
-                ClashDnsCandidates.Category.PROXY -> endpoint in existing.servers
                 ClashDnsCandidates.Category.BOOTSTRAP -> endpoint in existing.bootstrap
-                else -> false
+                else -> row.category in nodeDefaults && endpoint in existing.servers
             }
             if (saved) selected.add(index)
         }
@@ -110,15 +111,16 @@ internal class LocalDnsRowSelection(
                 saved.forEach { (pattern, chain) -> if (pattern !in source) put(pattern, chain) }
             }
         }
-        fun mergeList(saved: List<String>, category: ClashDnsCandidates.Category): List<String> {
-            val source = profile.rows.withIndex().filter { it.value.category == category && it.value.selectable != null }
+        fun mergeList(saved: List<String>, categories: Set<ClashDnsCandidates.Category>): List<String> {
+            val source = profile.rows.withIndex().filter { it.value.category in categories && it.value.selectable != null }
             val candidates = source.mapNotNull { it.value.selectable }.toSet()
-            return source.filter { it.index in selected }.mapNotNull { it.value.selectable } + saved.filterNot { it in candidates }
+            return (source.filter { it.index in selected }.mapNotNull { it.value.selectable } +
+                saved.filterNot { it in candidates }).distinct()
         }
         return GroupDnsPolicy(mergeRules(existing.rules, ClashDnsCandidates.Category.POLICY),
             mergeRules(existing.serverRules, ClashDnsCandidates.Category.PROXY_POLICY),
-            mergeList(existing.servers, ClashDnsCandidates.Category.PROXY),
-            mergeList(existing.bootstrap, ClashDnsCandidates.Category.BOOTSTRAP)).toEditorText().also { text ->
+            mergeList(existing.servers, nodeDefaults),
+            mergeList(existing.bootstrap, setOf(ClashDnsCandidates.Category.BOOTSTRAP))).toEditorText().also { text ->
                 if (text.isNotEmpty()) GroupDnsPolicy.parse(text)
             }
     }

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sampled critical spring matching HorizontalPageMotion, for platform window animations. -->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:pathData="M 0,0 L 0.05,0.207560 L 0.1,0.400115 L 0.15,0.559715 L 0.2,0.683989 L 0.25,0.776982 L 0.3,0.844676 L 0.35,0.892965 L 0.4,0.926882 L 0.45,0.950414 L 0.5,0.966581 L 0.55,0.977596 L 0.6,0.985049 L 0.65,0.990064 L 0.7,0.993420 L 0.75,0.995656 L 0.8,0.997141 L 0.85,0.998123 L 0.9,0.998770 L 0.95,0.999196 L 1,1.000000" />

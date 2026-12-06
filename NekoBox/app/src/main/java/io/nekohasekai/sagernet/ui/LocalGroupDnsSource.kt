@@ -31,7 +31,6 @@ internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
     return ClashDnsCandidates.Profile(rows, emptyList(), hasDns = true, truncated = false,
         smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = GroupDnsPolicy(rules = selectableRules))
 }
-
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
 internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>,
                                                        private val dns: Map<*, *>?, private val sidebands: GroupYamlSidebands) {
@@ -48,9 +47,6 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
         if (policies.isEmpty() || dns["enable"] == false) return null
         return dnsCandidates(nodeAddresses())
     }
-
-    fun managerDnsCandidates(nodeAddresses: Collection<String>): ClashDnsCandidates.Profile? =
-        dnsCandidates(nodeAddresses)?.let(::managerDnsProfile)
 
     companion object {
         /** Prefer the real retained YAML view, not a DNS/Hosts sideband extracted from it. */
@@ -100,16 +96,4 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
             false
         }
     }
-}
-
-/** The private DNS manager shows general resolvers for context, never as import choices. */
-internal fun managerDnsProfile(profile: ClashDnsCandidates.Profile): ClashDnsCandidates.Profile {
-    val rows = profile.rows.map { row ->
-        if (row.category != ClashDnsCandidates.Category.POLICY && row.selectable != null) {
-            ClashDnsCandidates.Row(row.category, row.policy, row.label, ClashDnsCandidates.Status.DISPLAY_ONLY,
-                row.patterns, row.matchesNode)
-        } else row
-    }
-    return ClashDnsCandidates.Profile(rows, emptyList(), profile.hasDns, profile.truncated,
-        smart = rows.mapNotNull { it.selectable }.distinct(), matchesPrivateNode = profile.matchesPrivateNode)
 }

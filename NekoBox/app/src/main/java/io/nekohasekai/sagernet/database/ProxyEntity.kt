@@ -676,6 +676,11 @@ data class ProxyEntity(
 
     @androidx.room.Dao
     interface Dao {
+        data class LatencyTarget(val id: Long, val status: Int)
+
+        @Query("SELECT id, status FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder, id")
+        fun getLatencyTargets(groupId: Long): List<LatencyTarget>
+
         data class UserOrder(val id: Long, val userOrder: Long)
 
         @Query("SELECT id, userOrder FROM proxy_entities WHERE groupId = :groupId ORDER BY userOrder, id")
@@ -704,6 +709,11 @@ data class ProxyEntity(
 
         @Query("SELECT COUNT(*) FROM proxy_entities WHERE groupId = :groupId")
         fun countByGroup(groupId: Long): Long
+
+        data class GroupCount(val groupId: Long, val total: Long)
+
+        @Query("SELECT groupId, COUNT(*) AS total FROM proxy_entities GROUP BY groupId")
+        fun countAllGroups(): List<GroupCount>
 
         @Query("SELECT  MAX(userOrder) + 1 FROM proxy_entities WHERE groupId = :groupId")
         fun nextOrder(groupId: Long): Long?
@@ -738,13 +748,6 @@ data class ProxyEntity(
             tx: Long,
             rx: Long,
         ): Int
-
-        @Query(
-            """UPDATE proxy_entities SET status = :status, ping = :ping, error = :error
-                WHERE id = :id AND groupId = :groupId
-                AND (status != :status OR ping != :ping OR error IS NOT :error)"""
-        )
-        fun updateLatency(id: Long, groupId: Long, status: Int, ping: Int, error: String?): Int
 
         @Query(
             """UPDATE proxy_entities SET

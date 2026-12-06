@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -34,6 +35,24 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationChromeInstrumentedTest {
+    @Test fun groupDropdownHitAreaMatchesItsVisibleCircle() = onMain { context ->
+        val root = LayoutInflater.from(context).inflate(R.layout.layout_group_list, null)
+        val button = root.findViewById<View>(R.id.native_topbar_groups)
+        val diameter = (36 * context.resources.displayMetrics.density + .5f).toInt()
+        assertEquals(diameter, button.layoutParams.width)
+        assertEquals(diameter, button.layoutParams.height)
+        button.setOnClickListener { }
+        layout(button, diameter, diameter)
+        val center = diameter / 2f
+        fun touch(action: Int, x: Float, y: Float) = MotionEvent.obtain(0L, 0L, action, x, y, 0).let {
+            try { button.dispatchTouchEvent(it) } finally { it.recycle() }
+        }
+        assertFalse(touch(MotionEvent.ACTION_DOWN, 1f, 1f))
+        assertTrue(touch(MotionEvent.ACTION_DOWN, center, 1f))
+        touch(MotionEvent.ACTION_UP, 1f, 1f)
+        assertFalse(button.isPressed)
+    }
+
     @Test fun namesEllipsizeWithoutLosingTheGroupPickerCount() = onMain { context ->
         val exact = "\u897f".repeat(7)
         val name = exact.repeat(8)

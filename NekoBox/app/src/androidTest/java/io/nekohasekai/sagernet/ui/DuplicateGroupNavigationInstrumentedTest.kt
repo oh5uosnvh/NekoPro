@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -19,6 +20,7 @@ import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,14 +43,14 @@ class DuplicateGroupNavigationInstrumentedTest {
                 root = android.widget.LinearLayout(host).apply { orientation = android.widget.LinearLayout.VERTICAL }
                 val appBar = android.widget.FrameLayout(host)
                 val toolbar = androidx.appcompat.widget.Toolbar(host)
-                appBar.addView(toolbar)
+                appBar.addView(toolbar, -1, 56)
                 root.addView(appBar, -1, 56)
                 val listPanel = android.widget.FrameLayout(host)
                 val list = RecyclerView(host)
                 listPanel.addView(list)
                 root.addView(listPanel, -1, 360)
                 host.findViewById<android.widget.FrameLayout>(android.R.id.content).addView(root)
-                review = DuplicateGroupReviewViews(list, toolbar, host.duplicateGroupSession) {}
+                review = DuplicateGroupReviewViews(list, toolbar, host.duplicateGroupSession, { error("No detail in this fixture") }) {}
                 render(DuplicateGroupSession.Result.Scanning)
                 assertEquals(View.GONE, root.findViewById<View>(R.id.duplicate_group_rescan).visibility)
             }
@@ -77,6 +79,85 @@ class DuplicateGroupNavigationInstrumentedTest {
                 true
             }
             scenario.onActivity { review.close() }
+        }
+    }
+
+    @Test fun poppingDetailRetainsItsLiveAdapterUntilThePaneSettles() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val match = DuplicateGroupScanner.Match(
+                DuplicateGroupScanner.Member(1, "Primary", 2),
+                listOf(DuplicateGroupScanner.Member(2, "Duplicate", 1)),
+            )
+            val summaries = DuplicateGroupSession.State(
+                result = DuplicateGroupSession.Result.Ready(listOf(match)), showResults = true,
+            )
+            val detail = summaries.copy(detail = match)
+            lateinit var review: DuplicateGroupReviewViews
+            lateinit var summaryList: RecyclerView
+            lateinit var adapter: RecyclerView.Adapter<*>
+            scenario.onActivity { host ->
+                val root = android.widget.LinearLayout(host).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                val appBar = android.widget.FrameLayout(host)
+                val toolbar = androidx.appcompat.widget.Toolbar(host)
+                appBar.addView(toolbar, -1, 56)
+                root.addView(appBar, -1, 56)
+                val listPane = android.widget.FrameLayout(host)
+                val list = RecyclerView(host)
+                listPane.addView(list, -1, -1)
+                root.addView(listPane, -1, 360)
+                host.findViewById<ViewGroup>(android.R.id.content).addView(root)
+                review = DuplicateGroupReviewViews(list, toolbar, host.duplicateGroupSession, {
+                    object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                        override fun getItemCount() = 1
+                        override fun onCreateViewHolder(parent: ViewGroup, type: Int): RecyclerView.ViewHolder =
+                            object : RecyclerView.ViewHolder(TextView(parent.context)) {}
+                        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                            (holder.itemView as TextView).text = "Detail row"
+                        }
+                    }
+                }) {}
+                review.render(detail, searchOpen = false)
+                adapter = requireNotNull(review.detailList.adapter)
+                summaryList = root.findViewById(R.id.duplicate_group_result_list)
+            }
+            await(scenario, "mounted detail card") { review.detailList.childCount == 1 }
+            scenario.onActivity { host ->
+                review.render(summaries, searchOpen = false)
+                if (host.pageMotionEnabled()) {
+                    assertSame(adapter, review.detailList.adapter)
+                    assertTrue(review.detailList.isShown)
+                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                        review.detailList.importantForAccessibility)
+                    val rtl = summaryList.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                    assertEquals(HorizontalPageMotion.POP.translation(true, 0f, review.detailList.width, rtl),
+                        summaryList.translationX, .001f)
+                }
+            }
+            await(scenario, "detail slide settled and adapter detached") {
+                review.detailList.adapter == null && summaryList.isShown && summaryList.translationX == 0f
+            }
+            scenario.onActivity {
+                assertFalse(review.detailList.isShown)
+                assertEquals(0f, review.detailList.translationX, 0f)
+                assertEquals(1f, summaryList.alpha, 0f)
+                assertEquals(1f, summaryList.scaleX, 0f)
+                // Settle an interrupted exit before opening detail again. A stale end callback
+                // must never detach the newly installed adapter.
+                review.render(detail, searchOpen = false)
+                review.finishMotion()
+                review.render(summaries, searchOpen = false)
+                review.render(detail, searchOpen = false)
+                review.finishMotion()
+                assertTrue(review.detailList.isShown)
+                assertNotSame(adapter, review.detailList.adapter)
+                assertNotNull(review.detailList.adapter)
+                review.close()
+                assertNull(review.detailList.adapter)
+            }
         }
     }
 
@@ -181,7 +262,7 @@ class DuplicateGroupNavigationInstrumentedTest {
                     scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                     await(scenario, "same scan result after round trip $step") { host ->
                         val list = findGroups(host)?.view?.findViewById<RecyclerView>(R.id.duplicate_group_result_list)
-                        if (list?.isShown != true) return@await false
+                        if (list?.isShown != true || list.translationX != 0f) return@await false
                         assertSame(initial, host.duplicateGroupSession.state.value.result)
                         assertNull(host.duplicateGroupSession.state.value.detail)
                         assertEquals(families.first().primary, DataStore.selectedGroup)
@@ -223,7 +304,7 @@ class DuplicateGroupNavigationInstrumentedTest {
         await(scenario, "detail for ${family.primary}") { host ->
             val page = findGroups(host) ?: return@await false
             val list = page.view?.findViewById<RecyclerView>(R.id.duplicate_group_detail_list) ?: return@await false
-            if (!list.isShown || host.pageSlideTransition.isRunning) return@await false
+            if (!list.isShown || list.translationX != 0f || host.pageSlideTransition.isRunning) return@await false
             val state = host.duplicateGroupSession.state.value
             if (!state.showResults || host.duplicateGroupSession.pendingResultReturn ||
                 state.detail?.primary?.id != family.primary) return@await false
@@ -290,9 +371,9 @@ class DuplicateGroupNavigationInstrumentedTest {
             val pending = list.isLayoutRequested || list.hasPendingAdapterUpdates()
             val sliding = host.pageSlideTransition.isRunning
             observed = "shown=${list.isShown}, size=${list.width}x${list.height}, alpha=${list.alpha}, " +
-                "pending=$pending, sliding=$sliding, items=${adapter?.itemCount}, " +
+                "pending=$pending, sliding=$sliding, translation=${list.translationX}, items=${adapter?.itemCount}, " +
                 "visible=${layout.findFirstVisibleItemPosition()}..${layout.findLastVisibleItemPosition()}"
-            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.alpha < 1f) {
+            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.translationX != 0f) {
                 return@await false
             }
             assertTrue("Review lists must expose stable group IDs", adapter.hasStableIds())

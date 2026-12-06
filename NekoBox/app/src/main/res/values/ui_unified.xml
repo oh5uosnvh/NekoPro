@@ -1,7 +1,4 @@
 <resources>
-    <string name="ui_page_transition_setting">Page transition adjustment</string>
-    <string name="ui_page_transition_summary">%1$s / 10 · Higher values are slightly slower</string>
-    <string name="ui_page_transition_help">Enter a value from 1.0 to 10.0, with up to one decimal place.</string>
     <string name="clear">Clear</string>
     <dimen name="ui_unified_popup_radius">22dp</dimen>
     <dimen name="ui_unified_card_radius">22dp</dimen>
@@ -12,6 +9,13 @@
     <string name="ui_unified_drag_speed_error">Enter a number from 1.0 to 10.0</string>
     <!-- Keep the platform's task/launcher animations; only replace the app's activity pair. -->
     <style name="Animation.UiUnified.Activity" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/page_push_enter</item>
+        <item name="android:activityOpenExitAnimation">@anim/page_push_exit</item>
+        <item name="android:activityCloseEnterAnimation">@anim/page_pop_enter</item>
+        <item name="android:activityCloseExitAnimation">@anim/page_pop_exit</item>
+    </style>
+    <!-- Floating SwitchActivity keeps its existing dialog-window motion. -->
+    <style name="Animation.UiUnified.FloatingActivity" parent="@android:style/Animation.Activity">
         <item name="android:activityOpenEnterAnimation">@anim/ui_unified_activity_enter</item>
         <item name="android:activityOpenExitAnimation">@anim/ui_unified_activity_exit</item>
         <item name="android:activityCloseEnterAnimation">@anim/ui_unified_activity_enter</item>

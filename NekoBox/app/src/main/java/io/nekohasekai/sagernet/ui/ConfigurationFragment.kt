@@ -79,6 +79,7 @@ import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.database.withLatencyWriter
 import io.nekohasekai.sagernet.database.groupAfterRemoval
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
@@ -461,7 +462,6 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
         tabLayout.fillShortGroupRow = true
-        tabLayout.fadeAtDropdown = true
         groupPillMotion = GroupPillMotion(tabLayout)
         val capsule = view.findViewById<View>(R.id.group_tab_bar)
         fun updateGroupHeader() {
@@ -1780,18 +1780,22 @@ class ConfigurationFragment @JvmOverloads constructor(
         val live = test.cards ?: return
         if (live.counts().finished == 0 || !test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) return
         val saved = withContext(Dispatchers.IO) {
-            val results = HashMap<Long, LatencyMeasurement>()
-            SagerDatabase.instance.runInTransaction(java.util.concurrent.Callable {
-                val dao = SagerDatabase.proxyDao
-                for (measured in live.measurements()) {
-                    if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
-                    if (dao.updateLatency(measured.id, groupId, measured.status, measured.ping, measured.error) > 0) {
-                        results[measured.id] = measured
+            traceLatency("NekoPro.latency.persist") {
+                // Snapshot before taking the write lock. A single prepared UPDATE inside
+                // the Room transaction avoids per-row DAO transactions and invalidations.
+                val measurements = live.measurements()
+                val results = HashMap<Long, LatencyMeasurement>()
+                SagerDatabase.instance.withLatencyWriter { write ->
+                    for (measured in measurements) {
+                        if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
+                        if (write(measured.id, groupId, measured.status, measured.ping, measured.error)) {
+                            results[measured.id] = measured
+                        }
                     }
+                    if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
                 }
-                if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
                 results
-            })
+            }
         }
         withContext(Dispatchers.Main.immediate) {
             if (view == null || saved.isEmpty() || !test.scopeIsCurrent()) return@withContext
@@ -2086,7 +2090,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val failure = if (status > 1) LatencyFailure.fromSavedError(error) else null
     }
 
-    private suspend fun finishLatencyTest(test: TestDialog, groupId: Long, completed: Boolean) {
+    private suspend fun finishLatencyTest(test: TestDialog, groupId: Long, completed: Boolean, recording: Boolean) {
         withContext(NonCancellable) {
             try {
                 test.end(showSummary = true, interrupted = !completed)
@@ -2102,7 +2106,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 try {
                     test.releaseCards()
                 } finally {
-                    DataStore.releaseTestToken(test.token)
+                    try {
+                        if (recording) withContext(Dispatchers.IO) { CrashReports.setLatencyDiagnostic(app, null) }
+                    } finally {
+                        DataStore.releaseTestToken(test.token)
+                    }
                 }
             }
         }
@@ -2132,28 +2140,38 @@ class ConfigurationFragment @JvmOverloads constructor(
             try {
                 ensureActive()
                 val isTcp = request.method == LatencyTestMethod.TCP
-                CrashReports.setLatencyDiagnostic(app, isTcp)
                 recording = true
-                val ids = withContext(Dispatchers.IO) {
+                val (ids, targets) = withContext(Dispatchers.IO) {
+                    CrashReports.setLatencyDiagnostic(app, isTcp)
                     val dao = SagerDatabase.proxyDao
                     val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
                         nodeFilterKeywords(SagerNet.application)
                     }
-                    // Room materializes every protocol blob returned by getByGroup. Keep
-                    // immutable IDs, not an entire group's decoded beans, across the batch.
-                    LatencyTargetSnapshot.collect(dao.getIdsByGroup(request.groupId), dao::getEntities) { page ->
-                        LatencyTestSelector.select(page, request) {
-                            (blocked.isEmpty() || !NodeNameSearch.hidden(it.displayName(), blocked)) &&
-                                (!isTcp || it.requireBean().canTCPing())
-                        }.map { it.id }
+                    val eligible = if (!isTcp && blocked.isEmpty()) {
+                        // The URL test accepts every protocol. Skip the second decode of
+                        // every bean when eligibility can be decided from the ID/status alone.
+                        traceLatency("NekoPro.latency.targets") {
+                            if (request.scope == LatencyTestScope.ALL) dao.getIdsByGroup(request.groupId)
+                            else dao.getLatencyTargets(request.groupId).mapNotNull { target ->
+                                target.id.takeIf { LatencyTestStatus.matches(target.status, request.scope) }
+                            }
+                        }
+                    } else {
+                        LatencyTargetSnapshot.collect(dao.getIdsByGroup(request.groupId), dao::getEntities) { page ->
+                            LatencyTestSelector.select(page, request) {
+                                (blocked.isEmpty() || !NodeNameSearch.hidden(it.displayName(), blocked)) &&
+                                    (!isTcp || it.requireBean().canTCPing())
+                            }.map { it.id }
+                        }
                     }
+                    eligible to eligible.toHashSet()
                 }
                 if (!test.canPublish()) return@launch
                 if (ids.isEmpty()) {
                     latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
                     return@launch
                 }
-                val concurrency = DataStore.connectionTestConcurrent
+                val concurrency = withContext(Dispatchers.IO) { DataStore.connectionTestConcurrent }
                 val tcp = if (isTcp) withContext(Dispatchers.IO) {
                     SagerDatabase.groupDao.getById(request.groupId)?.let {
                         TcpLatencyTest(it, DataStore.connectionTestTimeoutMs)
@@ -2163,7 +2181,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     UrlTest(DataStore.connectionTestUrlForGroup(request.groupId))
                 }
                 if (!test.canPublish()) return@launch
-                val live = traceLatency("NekoPro.latency.showBatch") { test.startCards(ids.toHashSet()) }
+                val live = traceLatency("NekoPro.latency.showBatch") { test.startCards(targets) }
                 // Give attached cards a traversal before probe fan-out. A paused or
                 // throttled window cannot indefinitely block the batch.
                 if (test.isVisible() && view?.isShown == true) {
@@ -2198,8 +2216,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 completed = true
             } finally {
-                if (recording) CrashReports.setLatencyDiagnostic(app, null)
-                finishLatencyTest(test, request.groupId, completed)
+                finishLatencyTest(test, request.groupId, completed, recording)
             }
         }
         // Take over the summary before target selection/probe setup suspends off main.
@@ -2859,7 +2876,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var rows: List<ProxyEntity>
                         do {
                             revision = latencyRevision
-                            rows = withContext(Dispatchers.IO) { ProfileManager.getProfiles(pageIds) }
+                            rows = withContext(Dispatchers.IO) {
+                                traceLatency("NekoPro.cards.loadPage") { ProfileManager.getProfiles(pageIds) }
+                            }
                         } while (revision != latencyRevision)
                         if (isDuplicateBrowse && rows.any { !includesGroup(it.groupId) }) {
                             reloadProfiles()
@@ -2867,10 +2886,16 @@ class ConfigurationFragment @JvmOverloads constructor(
                         }
                         if (end > configurationIdList.size || configurationIdList.subList(start, end) != pageIds) return@launch
                         for (row in rows) if (row.id !in configurationList) configurationList[row.id] = row
-                        // Rebind only visible holders that were actually waiting for the page.
-                        for (index in start until end) {
-                            val holder = configurationListView.findViewHolderForAdapterPosition(index) as? ConfigurationHolder
-                            if (holder?.isWaiting == true) notifyItemChanged(index)
+                        // Walk the attached holders once. Looking up each of the 30 adapter
+                        // positions scans the children even for offscreen prefetch pages.
+                        for (childIndex in 0 until configurationListView.childCount) {
+                            val holder = configurationListView.getChildViewHolder(configurationListView.getChildAt(childIndex))
+                                as? ConfigurationHolder ?: continue
+                            val index = holder.bindingAdapterPosition
+                            if (holder.isWaiting && holder.bindingAdapter === this@ConfigurationAdapter &&
+                                index in start until end && holder.itemId == configurationIdList[index] &&
+                                holder.itemId in configurationList
+                            ) notifyItemChanged(index)
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -2940,6 +2965,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onViewAttachedToWindow(holder: ConfigurationHolder) {
+                // A waiting holder can leave the viewport before its page returns. If
+                // RecyclerView kept it in the cache, attaching it may skip onBind.
+                val index = holder.bindingAdapterPosition
+                if (holder.isWaiting && configurationIdList.getOrNull(index) == holder.itemId) {
+                    val row = configurationList[holder.itemId]
+                    if (row != null) holder.bind(row) else loadCards(index)
+                }
                 holder.attachLatency()
             }
 
@@ -3011,11 +3043,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                         (hasCurrentSearchResult() || membershipReloadPending) &&
                         configurationListView.canAnimateContent() && configurationListView.itemAnimator is NodeCardAnimator
                 }
+                // If a latency-only refresh leaves the IDs in place, retain the cache,
+                // holder bindings and page loads.
+                val retainLatencyIds = latencyRefresh && !coldStart && !membershipReloadPending && appliedSearch?.query == query
                 val oldIds = base?.toList()
                 val request = searchGeneration.begin(query)
                 val staged = coldStart && name.isBlank()
                 membershipReloadPending = base != null
-                if (!membershipReloadPending) appliedSearch = null
+                if (!membershipReloadPending && !retainLatencyIds) appliedSearch = null
                 searchLoading?.cancel()
                 val owner = viewLifecycleOwnerLiveData.value ?: return
                 val templateContext = requireContext().applicationContext
@@ -3121,6 +3156,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     latencyOrderPending = true
                                     scheduleLatencyOrder()
                                 } else filter(name, global, membershipChanged)
+                                return@onMainDispatcher false
+                            }
+                            if (retainLatencyIds && optimisticOrder == order &&
+                                hasCustomFilter == blocked.isNotEmpty() && configurationIdList == ordered
+                            ) {
+                                appliedSearch = request
+                                (parentFragment as? ConfigurationFragment)?.onSearchResultsChanged(this@ConfigurationAdapter)
                                 return@onMainDispatcher false
                             }
                             val membership = changes?.takeIf { start == 0 && base === configurationIdList &&
@@ -3627,8 +3669,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun isRunningProfile(profile: ProxyEntity): Boolean =
-                DataStore.currentProfile == profile.id &&
-                    (DataStore.serviceState.started || DataStore.serviceState == BaseService.State.Stopping)
+                (DataStore.serviceState.started || DataStore.serviceState == BaseService.State.Stopping) &&
+                    DataStore.currentProfile == profile.id
 
             private fun editNode(profile: ProxyEntity, target: ReviewTarget?) {
                 if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
@@ -3711,8 +3753,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun bindTraffic(profile: ProxyEntity, data: TrafficData? = null) {
                 val tx = data?.tx ?: profile.tx
                 val rx = data?.rx ?: profile.rx
-                val show = DataStore.profileTrafficStatistics && layoutManager !is GridLayoutManager &&
-                    (tx != 0L || rx != 0L)
+                val show = (tx != 0L || rx != 0L) && layoutManager !is GridLayoutManager &&
+                    DataStore.profileTrafficStatistics
                 trafficText.isVisible = show
                 val ctx = view.context
                 trafficText.text = if (show) ctx.getString(

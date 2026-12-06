@@ -38,6 +38,7 @@
         android:layout_marginStart="8dp"
         android:layout_marginEnd="8dp"
         android:gravity="center_vertical"
+        android:minHeight="48dp"
         android:orientation="horizontal"
         android:visibility="gone">
 
@@ -63,15 +64,15 @@
         app:tabRippleColor="@android:color/transparent"
         app:tabUnboundedRipple="false" />
 
-        <androidx.appcompat.widget.AppCompatImageButton
+        <io.nekohasekai.sagernet.widget.CircularImageButton
             android:id="@id/native_topbar_groups"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginStart="6dp"
             android:background="@drawable/group_dropdown_surface"
             android:contentDescription="@string/topbar_group_desc"
             android:elevation="2dp"
-            android:padding="12dp"
+            android:padding="8dp"
             android:scaleType="centerInside"
             app:srcCompat="@drawable/ic_group_dropdown"
             app:tint="@color/surge_text_primary" />

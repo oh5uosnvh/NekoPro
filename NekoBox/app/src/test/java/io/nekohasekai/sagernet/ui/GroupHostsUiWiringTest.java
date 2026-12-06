@@ -27,12 +27,11 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));
         assertTrue(helper.contains("loadTarget(group, includeHosts = hosts, requireClash = true)"));
         assertTrue(helper.contains("GroupDnsTargetPolicy.canPick(group, policy, matchingHosts)"));
-        assertTrue(helper.contains("group_dns_manager_no_private_policy"));
         assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(inherited, addresses)"));
         assertTrue(helper.contains("draft.doh.autofill(target.detectedDoh)"));
         assertTrue(helper.contains("LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies)"));
         assertTrue(helper.contains("local.editorText()"));
-        assertTrue(helper.contains("it.managerDnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) })"));
+        assertTrue(helper.contains("it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) })"));
         assertTrue(helper.contains("detect.visibility = if (target.hasClashSource) View.VISIBLE else View.GONE"));
         assertTrue(helper.contains("dialog.showNotice(R.string.group_dns_manager_empty_candidates)"));
         assertTrue(helper.contains("preserveSourceOrder = true"));

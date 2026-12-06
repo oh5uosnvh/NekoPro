@@ -638,7 +638,7 @@ internal class TopBarController(
 
     fun showGroupPicker(anchor: View) {
         groupPopup?.let { old ->
-            old.dismissAnimated { if (anchor.isAttachedToWindow) showGroupPicker(anchor) }
+            old.dismiss()
             return
         }
         val list = groups().toList()
@@ -671,7 +671,6 @@ internal class TopBarController(
         private var refreshGeneration = 0L
         private var refreshNeeded = false
         private var refreshing: Job? = null
-        private var counting: Job? = null
         private var deferredResult: Pair<Long, GroupOrderWriter.Result>? = null
         private var confirmed = initial
         private var settlePosted = false
@@ -757,13 +756,18 @@ internal class TopBarController(
             val gap = dp(4)
             val visible = Rect().also { anchor.getWindowVisibleDisplayFrame(it) }
             val location = IntArray(2).also { anchor.getLocationOnScreen(it) }
+            val capsule = if (anchor.id == R.id.native_topbar_groups) {
+                (anchor.parent as? View)?.findViewById<View>(R.id.group_tab)
+            } else null
+            val capsuleTop = capsule?.let { IntArray(2).also(it::getLocationOnScreen)[1] }
+                ?.coerceAtLeast(visible.top)
             val below = (visible.bottom - location[1] - anchor.height - gap - dp(8)).coerceAtLeast(0)
             val above = (location[1] - visible.top - gap - dp(8)).coerceAtLeast(0)
-            val available = maxOf(below, above).coerceAtLeast(1)
+            val available = (capsuleTop?.let { visible.bottom - it - dp(3) }
+                ?: maxOf(below, above)).coerceAtLeast(1)
             // Measure a real row so large font sizes are included; the viewport itself has
             // an explicit cap, rather than asking a WRAP_CONTENT scrolling child to cap it.
             val probe = adapter.onCreateViewHolder(list, 0)
-            adapter.onBindViewHolder(probe, 0)
             probe.itemView.measure(
                 View.MeasureSpec.makeMeasureSpec(popup.width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
@@ -777,7 +781,15 @@ internal class TopBarController(
                 // Seed the first layout before attachment so the selected row is visible immediately.
                 val position = adapter.ids.indexOf(selectedItemGroupId())
                 if (position >= 0) layout.scrollToPositionWithOffset(position, 0)
-                popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
+                if (capsule != null && capsuleTop != null) {
+                    // Cover the capsule and leave the toggle exposed for repeated taps.
+                    val capsuleLocation = IntArray(2).also(capsule::getLocationOnScreen)
+                    androidx.core.widget.PopupWindowCompat.setOverlapAnchor(popup, true)
+                    popup.showAsDropDown(capsule, pickerOffsetX(capsule, popup.width),
+                        capsuleTop - capsuleLocation[1], Gravity.LEFT)
+                } else {
+                    popup.showAsDropDown(anchor, pickerOffsetX(anchor, popup.width), gap)
+                }
                 io.nekohasekai.sagernet.widget.PopupEntrance.animate(container,
                     popup.isAboveAnchor, anchor)
                 // Reopening before a previous write's notification must not revive old order.
@@ -884,7 +896,7 @@ internal class TopBarController(
             refreshing?.cancel()
             refreshing = runOnDefaultDispatcher {
                 try {
-                    val counts = SagerDatabase.groupDao.allGroups().associate { it.id to SagerDatabase.proxyDao.countByGroup(it.id) }
+                    val counts = SagerDatabase.proxyDao.countAllGroups().associate { it.groupId to it.total }
                     val fresh = SagerDatabase.groupDao.allGroups().filter {
                         !it.ungrouped || (counts[it.id] ?: 0L) > 0L
                     }
@@ -915,21 +927,6 @@ internal class TopBarController(
             adapter.updateCounts(visible)
         }
 
-        private fun loadCounts() {
-            if (closed) return
-            counting?.cancel()
-            counting = runOnDefaultDispatcher {
-                try {
-                    val counts = SagerDatabase.groupDao.allGroups().associate { it.id to SagerDatabase.proxyDao.countByGroup(it.id) }
-                    onMainDispatcher { if (!closed) applyCounts(counts) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logs.w(e)
-                }
-            }
-        }
-
         private fun showFailure() {
             Toast.makeText(appContext, R.string.group_reorder_failed, Toast.LENGTH_SHORT).show()
         }
@@ -940,7 +937,6 @@ internal class TopBarController(
             GroupManager.removeListener(this)
             list.removeCallbacks(settleRefresh)
             refreshing?.cancel()
-            counting?.cancel()
             deferredResult?.second?.error?.let { showFailure() }
             deferredResult = null
             list.cancelDrag = null

@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.database
 
-import io.nekohasekai.sagernet.ui.PageTransitionTiming
 
 import android.os.Binder
 import androidx.preference.PreferenceDataStore
@@ -159,11 +158,6 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var profileLayoutMode by configurationStore.int("profileLayoutMode") { 0 } // 0 = 单列, 1 = 双列
     var hideFailedNodeCards by configurationStore.boolean("hideFailedNodeCards")
     var customNodeFilterEnabled by configurationStore.boolean("customNodeFilterEnabled")
-
-    var pageTransitionSpeed: Float
-        get() = PageTransitionTiming.normalize(configurationStore.getString(PageTransitionTiming.KEY, null)
-            ?.toFloatOrNull() ?: PageTransitionTiming.DEFAULT)
-        set(value) = configurationStore.putString(PageTransitionTiming.KEY, PageTransitionTiming.normalize(value).toString())
 
     // Preserve pre26 integer/float settings while writing decimal values consistently.
     var dragScrollSpeed: Float

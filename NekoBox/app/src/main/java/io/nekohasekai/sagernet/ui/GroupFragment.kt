@@ -183,6 +183,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         super.onHiddenChanged(hidden)
         if (hidden) {
             dismissDuplicateConfirmation()
+            duplicateReview?.finishMotion()
             detailAdapter()?.forEachAttachedCard { it.detach() }
         } else duplicateReview?.let {
             renderDuplicateReview(activity.duplicateGroupSession.state.value)
@@ -192,6 +193,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     override fun onStop() {
         dismissDuplicateConfirmation()
+        duplicateReview?.finishMotion()
         detailAdapter()?.forEachAttachedCard { it.detach() }
         super.onStop()
     }
@@ -257,22 +259,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
             }
         }
-        jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
-            { isResumed && !isHidden && view.translationX == 0f && groupListView.isVisible },
-            ::highlightGroup, ::clearJumpHighlight)
-        if (preparedGroupId > 0L) {
-            jump?.prepare(preparedGroupId)
-            jump?.start()
-        }
         setupSearch()
-        if (preparedGroups == null) {
-            viewLifecycleOwner.lifecycleScope.launch { adapter.reload() }
-        }
-        preparedGroups = null
-        preparedGroupId = 0L
-
         undoManager = DurableUndoSnackbar(activity, viewLifecycleOwner)
-        duplicateReview = DuplicateGroupReviewViews(groupListView, toolbar, duplicateSession) {
+        duplicateReview = DuplicateGroupReviewViews(groupListView, toolbar, duplicateSession, ::DuplicateDetailAdapter) {
             confirmDuplicateDelete(listOf(it), all = false)
         }.also { review ->
             review.toolbar.inflateMenu(R.menu.add_group_menu)
@@ -289,6 +278,20 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
         toolbar.menu.removeItem(R.id.action_duplicate_group_delete_all)
         renderDuplicateReview(duplicateSession.state.value)
+
+        jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
+            { isResumed && !isHidden && view.translationX == 0f && groupListView.isShown },
+            ::highlightGroup, ::clearJumpHighlight)
+        if (preparedGroupId > 0L) {
+            jump?.prepare(preparedGroupId)
+            jump?.start()
+        }
+        if (preparedGroups == null) {
+            viewLifecycleOwner.lifecycleScope.launch { adapter.reload() }
+        }
+        preparedGroups = null
+        preparedGroupId = 0L
+
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { duplicateSession.state.collect(::renderDuplicateReview) }
@@ -473,11 +476,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     private fun renderDuplicateReview(state: DuplicateGroupSession.State) {
         val review = duplicateReview ?: return
-        if (duplicateDetail !== state.detail) {
-            duplicateDetail = state.detail
-            review.detailList.adapter = state.detail?.let { DuplicateDetailAdapter(it) }
-        }
-        review.render(state, searchState.isOpen)
+        duplicateDetail = state.detail
+        review.render(state, searchState.isOpen, animate = !isHidden)
     }
 
     private fun dismissDuplicateConfirmation() {

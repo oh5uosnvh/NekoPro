@@ -287,8 +287,9 @@ internal object ClashDnsCandidates {
                     append(endpoints, label, patterns, supported)
                 }
             } else {
-                // Whole-profile traffic resolvers cannot be silently used as node DNS.
-                append(value, null, emptyList(), category == Category.PROXY || category == Category.BOOTSTRAP)
+                // Portable addresses can be explicitly adopted; only node policies participate
+                // in automatic discovery and Smart selection.
+                append(value, null, emptyList(), supported = true)
             }
         }
         val defaults = rows.filter { it.category == Category.POLICY }.mapNotNull(Row::selectable).distinct()

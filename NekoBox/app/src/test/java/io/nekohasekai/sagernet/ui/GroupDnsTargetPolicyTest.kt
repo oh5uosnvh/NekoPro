@@ -2,6 +2,8 @@ package io.nekohasekai.sagernet.ui
 
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.database.ProxyGroup
+import io.nekohasekai.sagernet.group.ClashDnsCandidates
+import io.nekohasekai.sagernet.group.GroupDnsPolicy
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import org.junit.Assert.*
 import org.junit.Test
@@ -71,19 +73,34 @@ class GroupDnsTargetPolicyTest {
         assertNull(source.matchingDnsPolicy { error("Do not query nodes when there is no policy") })
     }
 
-    @Test fun managerMakesTheRestOfDnsReadOnlyEvenWithValidPolicy() {
+    @Test fun manualResolversCanBeAdoptedWithoutChangingSmartSelectionOrDiscovery() {
         val yaml = """
             dns:
               nameserver-policy: {node.example: tcp://192.0.2.53}
               proxy-server-nameserver: [https://dns.google/dns-query]
               default-nameserver: [1.1.1.1]
+              nameserver: [tls://223.5.5.5:853]
+              fallback: [https://doh.pub/dns-query]
         """.trimIndent() + "\n"
         val source = requireNotNull(LocalGroupDnsSource.parse(proxies + yaml))
-        val profile = requireNotNull(source.managerDnsCandidates(source.inlineNodes))
-        assertEquals(3, profile.rows.size)
-        assertEquals(listOf("tcp://192.0.2.53"), profile.rows.mapNotNull { it.selectable })
-        val draft = LocalDnsRowSelection(profile, "", suggestDefaults = true).editorText()
-        assertFalse(draft.contains("1.1.1.1"))
-        assertFalse(draft.contains("dns.google"))
+        val profile = requireNotNull(source.dnsCandidates())
+        assertEquals(5, profile.rows.count { it.selectable != null })
+        val selection = LocalDnsRowSelection(profile, "", suggestDefaults = true)
+        val smart = selection.editorText()
+        assertEquals(mapOf("node.example" to listOf("tcp://192.0.2.53")), GroupDnsPolicy.parse(smart).rules)
+        assertTrue(GroupDnsPolicy.parse(smart).servers.isEmpty())
+        assertTrue(GroupDnsPolicy.parse(smart).bootstrap.isEmpty())
+        val manuallySelected = profile.rows.indices.filter {
+            profile.rows[it].category != ClashDnsCandidates.Category.POLICY
+        }
+        manuallySelected.forEach { selection.setChecked(it, true) }
+        val saved = selection.editorText()
+        assertEquals(listOf("https://dns.google/dns-query", "tls://223.5.5.5:853", "https://doh.pub/dns-query"),
+            GroupDnsPolicy.parse(saved).servers)
+        assertEquals(listOf("1.1.1.1"), GroupDnsPolicy.parse(saved).bootstrap)
+        val reopened = LocalDnsRowSelection(profile, saved, suggestDefaults = false)
+        assertTrue(manuallySelected.all(reopened::checked))
+        reopened.selectSmart()
+        assertEquals(smart, reopened.editorText())
     }
 }

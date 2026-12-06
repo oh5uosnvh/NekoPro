@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.ui
 
 import android.graphics.Color
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.os.Build
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -8,11 +10,11 @@ import android.widget.LinearLayout
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
-import io.nekohasekai.sagernet.widget.motionEnabled
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -21,7 +23,11 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationGroupMotionInstrumentedTest {
-    @Test fun tapsFadeWithoutPagerOffsetsAndColdGroupsWaitForFirstCards() {
+    @Test fun tapsSlideLivePagerRowsAndCoalesceDistantRequests() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
+        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val ids = (1L..6L).toList()
             lateinit var pager: ViewPager2
@@ -30,10 +36,11 @@ class ConfigurationGroupMotionInstrumentedTest {
             var ready = true
             var firstCardPresented = false
             var middleOffsets = 0
-            var observedFade = false
+            var expectAnimation = false
             val preparations = mutableListOf<Pair<Long, Boolean>>()
             val settled = mutableListOf<Int>()
             scenario.onActivity { host ->
+                expectAnimation = host.pageMotionEnabled()
                 val parent = host.findViewById<ViewGroup>(android.R.id.content)
                 val frame = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
                 strip = GroupPillTabLayout(host).apply {
@@ -63,26 +70,37 @@ class ConfigurationGroupMotionInstrumentedTest {
                 pager.registerOnPageChangeCallback(transition)
                 pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
                     override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-                        if (positionOffset > .1f && positionOffset < .9f) middleOffsets++
+                        val list = pager.getChildAt(0)
+                        assertEquals(1f, list.alpha, 0f)
+                        assertEquals(1f, list.scaleX, 0f)
+                        assertEquals(1f, list.scaleY, 0f)
+                        assertEquals(0f, list.translationX, 0f) // ViewPager2 moves its live children by scrolling.
+                        if (positionOffset > 0f && positionOffset < 1f) middleOffsets++
                     }
                 })
             }
             waitUntil(scenario) { pager.width > 0 && !strip.isLayoutRequested }
             scenario.onActivity { strip.getTabAt(1)?.view?.performClick() }
-            waitUntil(scenario) {
-                val page = pager.getChildAt(0)
-                assertEquals(0f, page.translationX, 0f)
-                if (page.alpha > 0f && page.alpha < 1f && page.scaleX < 1f) observedFade = true
-                !transition.isActive && settled.lastOrNull() == 1
-            }
+            waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 1 }
             scenario.onActivity {
                 assertEquals(1, pager.currentItem)
                 assertEquals(1, strip.selectedTabPosition)
-                assertEquals(0, middleOffsets)
-                if (pager.context.motionEnabled()) assertTrue("No shrink/fade frame", observedFade)
+                if (expectAnimation) assertTrue("No intermediate pager scroll offset", middleOffsets > 0)
+                else assertEquals(0, middleOffsets)
                 assertEquals(2L to false, preparations.single())
                 ready = false
                 strip.getTabAt(5)?.view?.performClick()
+            }
+            if (!expectAnimation) {
+                waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 5 }
+                scenario.onActivity {
+                    assertTrue(firstCardPresented)
+                    assertEquals(5, strip.selectedTabPosition)
+                    assertEquals(listOf(2L to false, 6L to true), preparations)
+                    pager.unregisterOnPageChangeCallback(transition)
+                    transition.close()
+                }
+                return@use
             }
             waitUntil(scenario) { transition.isActive && pager.currentItem == 5 }
             // Even genuine bursts in the same input frame must neither prepare nor attach
