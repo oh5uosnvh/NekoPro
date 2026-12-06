@@ -40,22 +40,29 @@ internal class PageSlideTransition {
     fun create(view: View, enter: Boolean, nextAnim: Int): Animator? {
         if (nextAnim != R.animator.page_scale_fade) return null
         val current = batch?.takeIf { it.accepts(view) } ?: return null
-        val report = current.handoff.register()
-        val original = UiPageMotion.ViewState(view)
-        val originalZ = view.translationZ
-        fun apply(fraction: Float) = original.apply(view, enter, fraction)
+        // FragmentManager requests animators while collecting effects, before it restores
+        // a newly added view's post-onViewCreated alpha. It can also skip a collected
+        // animator entirely (e.g. no visibility change). Capture and register at start.
+        var original: UiPageMotion.ViewState? = null
         return ValueAnimator.ofFloat(0f, 1f).apply {
             duration = current.durationMs
             interpolator = LinearInterpolator()
-            addUpdateListener { apply(it.animatedFraction) }
+            addUpdateListener { original?.apply(view, enter, it.animatedFraction) }
             addListener(object : AnimatorListenerAdapter() {
+                private var originalZ = 0f
+                private var report: ((Boolean) -> Unit)? = null
                 private var cancelled = false
 
                 override fun onAnimationStart(animation: Animator) {
+                    if (batch !== current) return
+                    report = current.handoff.register()
+                    val state = UiPageMotion.ViewState(view)
+                    original = state
+                    originalZ = view.translationZ
                     running.add(animation)
                     // Keep the outgoing page above the incoming backing while it fades.
                     if (!enter) view.translationZ = originalZ + 1f
-                    apply(0f)
+                    state.apply(view, enter, 0f)
                 }
 
                 override fun onAnimationCancel(animation: Animator) {
@@ -64,9 +71,12 @@ internal class PageSlideTransition {
 
                 override fun onAnimationEnd(animation: Animator) {
                     running.remove(animation)
-                    view.translationZ = originalZ
-                    original.restore(view)
-                    report(!cancelled)
+                    original?.let {
+                        view.translationZ = originalZ
+                        it.restore(view)
+                    }
+                    original = null
+                    report?.invoke(!cancelled)
                     animation.removeListener(this)
                 }
             })

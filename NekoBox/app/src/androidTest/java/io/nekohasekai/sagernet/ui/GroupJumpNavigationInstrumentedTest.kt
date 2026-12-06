@@ -58,13 +58,35 @@ class GroupJumpNavigationInstrumentedTest {
 
     @Test fun aNewDestinationCancelsThePendingGroupSelection() = verifyJump(interrupt = true)
 
-    private fun verifyJump(interrupt: Boolean) {
+    @Test fun anUnstartedFragmentEffectDoesNotBlockTheNavigationHandoff() {
+        grantNotificationPermission()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val transition = PageSlideTransition()
+            var handoffs = 0
+            scenario.onActivity { host ->
+                val holder = host.binding.fragmentHolder
+                val page = View(host)
+                val commit = transition.prepare(holder, 300L, { it === page }) { handoffs++ }
+                // AndroidX collects a custom animator before checking for a visibility change.
+                assertNotNull(transition.create(page, enter = false, nextAnim = R.animator.page_scale_fade))
+                commit()
+                assertEquals(0, handoffs)
+            }
+            await(scenario) { handoffs == 1 }
+        }
+    }
+
+    private fun grantNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             instrumentation.uiAutomation.grantRuntimePermission(
                 instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
             )
         }
+    }
+
+    private fun verifyJump(interrupt: Boolean) {
+        grantNotificationPermission()
         val savedGroup = DataStore.selectedGroup
         val (source, target) = runBlocking {
             GroupManager.createGroup(ProxyGroup(name = "Jump test source")) to
@@ -92,7 +114,11 @@ class GroupJumpNavigationInstrumentedTest {
                         .singleOrNull() ?: return@await false
                     val root = groupPage.view ?: return@await false
                     val rows = root.findViewById<RecyclerView>(R.id.group_list)
-                    if (host.pageSlideTransition.isRunning || rows.isLayoutRequested) return@await false
+                    if (host.pageSlideTransition.isRunning || !root.isLaidOut || rows.isLayoutRequested) return@await false
+                    assertTrue("The newly added Groups page must be visible after its enter effect", root.isShown)
+                    assertEquals(1f, root.alpha, 0f)
+                    assertEquals(1f, root.scaleX, 0f)
+                    assertEquals(1f, root.scaleY, 0f)
                     val row = rows.findViewHolderForItemId(target.id)?.itemView ?: run {
                         val items = rows.adapter ?: return@await false
                         val position = (0 until items.itemCount).firstOrNull { items.getItemId(it) == target.id }

@@ -261,8 +261,10 @@ class DuplicateGroupNavigationInstrumentedTest {
                     awaitDetail(scenario, family, initial)
                     scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                     await(scenario, "same scan result after round trip $step") { host ->
-                        val list = findGroups(host)?.view?.findViewById<RecyclerView>(R.id.duplicate_group_result_list)
-                        if (list?.isShown != true || list.alpha != 1f) return@await false
+                        val page = findGroups(host) ?: return@await false
+                        val list = page.view?.findViewById<RecyclerView>(R.id.duplicate_group_result_list)
+                        if (list?.isShown != true || list.alpha != 1f || page.isDuplicateReviewTransitionRunning ||
+                            host.pageSlideTransition.isRunning) return@await false
                         assertSame(initial, host.duplicateGroupSession.state.value.result)
                         assertNull(host.duplicateGroupSession.state.value.detail)
                         assertEquals(families.first().primary, DataStore.selectedGroup)
@@ -304,7 +306,8 @@ class DuplicateGroupNavigationInstrumentedTest {
         await(scenario, "detail for ${family.primary}") { host ->
             val page = findGroups(host) ?: return@await false
             val list = page.view?.findViewById<RecyclerView>(R.id.duplicate_group_detail_list) ?: return@await false
-            if (!list.isShown || list.alpha != 1f || host.pageSlideTransition.isRunning) return@await false
+            if (!list.isShown || list.alpha != 1f || page.isDuplicateReviewTransitionRunning ||
+                host.pageSlideTransition.isRunning) return@await false
             val state = host.duplicateGroupSession.state.value
             if (!state.showResults || host.duplicateGroupSession.pendingResultReturn ||
                 state.detail?.primary?.id != family.primary) return@await false
@@ -361,19 +364,22 @@ class DuplicateGroupNavigationInstrumentedTest {
         var observed = "list not mounted"
         var point: Point? = null
         await(scenario, "$step group $groupId", { observed }) { host ->
-            val list = findGroups(host)?.view?.findViewById<RecyclerView>(listId)
-            if (list == null) {
+            val page = findGroups(host)
+            val list = page?.view?.findViewById<RecyclerView>(listId)
+            if (page == null || list == null) {
                 observed = "list not mounted"
                 return@await false
             }
             val adapter = list.adapter
             val layout = list.layoutManager as LinearLayoutManager
             val pending = list.isLayoutRequested || list.hasPendingAdapterUpdates()
-            val sliding = host.pageSlideTransition.isRunning
+            val pageMoving = host.pageSlideTransition.isRunning
+            val paneMoving = page.isDuplicateReviewTransitionRunning
             observed = "shown=${list.isShown}, size=${list.width}x${list.height}, alpha=${list.alpha}, " +
-                "pending=$pending, sliding=$sliding, translation=${list.translationX}, items=${adapter?.itemCount}, " +
-                "visible=${layout.findFirstVisibleItemPosition()}..${layout.findLastVisibleItemPosition()}"
-            if (adapter == null || !list.isShown || !list.isLaidOut || pending || sliding || list.alpha != 1f) {
+                "pending=$pending, pageMoving=$pageMoving, paneMoving=$paneMoving, scale=${list.scaleX}, " +
+                "items=${adapter?.itemCount}, visible=${layout.findFirstVisibleItemPosition()}..${layout.findLastVisibleItemPosition()}"
+            // Fade-in reaches full alpha early; real touches are still intercepted until settlement.
+            if (adapter == null || !list.isShown || !list.isLaidOut || pending || pageMoving || paneMoving || list.alpha != 1f) {
                 return@await false
             }
             assertTrue("Review lists must expose stable group IDs", adapter.hasStableIds())

@@ -18,6 +18,11 @@ wait_for_editor_default() {
   assert_editor_draft "$first_line" present
 }
 
+wait_for_templates_screen() {
+  printf 'Waiting for Built-in Templates after %s.\n' "$1"
+  wait_for_view text 'Built-in Templates' >/dev/null
+}
+
 assert_editor_draft '192.0.2.53' present
 tap_view content-desc 'Clear draft'
 assert_editor_draft '192.0.2.53' absent
@@ -61,7 +66,7 @@ printf 'Returned from Config through the original Hosts editor to the imported p
 
 tap_view content-desc 'Navigation menu'
 tap_view text 'Built-in templates'
-wait_for_view text 'Built-in Templates' >/dev/null
+wait_for_templates_screen 'selecting the navigation menu item'
 tap_view content-desc 'Navigation menu'
 wait_for_view text 'Smart routing' >/dev/null
 "${adb_cmd[@]}" shell input keyevent 4
@@ -72,7 +77,7 @@ tap_view resource-id "$pkg:id/large_editor_input"
 "${adb_cmd[@]}" shell input text 'TemplateSmokeFixture'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
 tap_view content-desc 'Save'
-wait_for_view text 'Built-in Templates' >/dev/null
+wait_for_templates_screen 'saving the edited conversion script'
 
 tap_view text 'Conversion Script'
 wait_for_view text 'TemplateSmokeFixture' >/dev/null
@@ -88,7 +93,7 @@ tap_view content-desc 'Template actions'
 tap_view content-desc 'Reset'
 wait_for_editor_default
 tap_view content-desc 'Save'
-wait_for_view text 'Built-in Templates' >/dev/null
+wait_for_templates_screen 'saving the restored default'
 tap_view text 'Conversion Script'
 wait_for_editor_default
 tap_view content-desc 'Close editor'

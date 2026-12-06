@@ -106,6 +106,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private var touchHelper: ItemTouchHelper? = null
     private var duplicateReview: DuplicateGroupReviewViews? = null
     internal val duplicateReviewToolbar get() = duplicateReview?.toolbar
+    internal val isDuplicateReviewTransitionRunning get() = duplicateReview?.isTransitionRunning == true
     internal var duplicateDeleteConfirmation: AlertDialog? = null
         private set
     private var duplicateDetail: Match? = null

@@ -150,6 +150,8 @@ internal class DuplicateGroupReviewViews(
     private var adapterMatch: Match? = null
     private var lastMatches: List<Match>? = null
     private var motion: ValueAnimator? = null
+    // Incoming alpha reaches 1 before its scale settles and touch interception ends.
+    val isTransitionRunning: Boolean get() = motion != null
     private var settleMotion: (() -> Unit)? = null
     private var pendingRender: (() -> Unit)? = null
     private var scanningStatus: Boolean? = null
