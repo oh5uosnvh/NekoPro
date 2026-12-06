@@ -23,7 +23,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
-    @Test fun windowAndFragmentPagesNeverDrawBothContentsAtTheSameTime() {
+    @Test fun incomingPageCoversTheOutgoingPageBeforeItFadesAway() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val incoming = AnimationUtils.loadAnimation(context, R.anim.ui_unified_activity_enter)
         val outgoing = AnimationUtils.loadAnimation(context, R.anim.ui_unified_activity_exit)
@@ -31,15 +31,15 @@ class GroupJumpNavigationInstrumentedTest {
         for (animation in listOf(incoming, outgoing)) {
             animation.initialize(320, 640, 320, 640)
             animation.startTime = start
-            assertEquals(240L, animation.computeDurationHint())
+            assertEquals(300L, animation.computeDurationHint())
         }
-        for (time in 0..240) {
+        for (time in 0..300) {
             val into = Transformation().also { incoming.getTransformation(start + time, it) }.alpha
             val out = Transformation().also { outgoing.getTransformation(start + time, it) }.alpha
-            assertTrue("window content overlaps at ${time}ms ($into/$out)", minOf(into, out) < .015f)
-            val section = time / 240f
-            assertEquals("incoming timing at $time", UiPageMotion.phase(section, true), into, .035f)
-            assertEquals("outgoing timing at $time", 1f - UiPageMotion.phase(section, false), out, .035f)
+            val section = time / 300f
+            assertTrue("page coverage dropped at ${time}ms ($into/$out)", into + out * (1f - into) > .95f)
+            assertEquals("incoming timing at $time", UiPageMotion.incomingAlpha(section), into, .035f)
+            assertEquals("outgoing timing at $time", 1f - UiPageMotion.progress(section), out, .035f)
         }
     }
 
