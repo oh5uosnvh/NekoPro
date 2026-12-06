@@ -309,7 +309,8 @@ internal open class RoundedBottomSheet(
         var top = maxOf(anchorBottom + bottomMargin, safeTop)
         if (height > 0) {
             val available = (height - bottom - safeTop).coerceAtLeast(0)
-            val minimum = minOf(context.editorDp(168), available)
+            // Nested sheets may have less room below the new first detent.
+            val minimum = minOf(context.editorDp(if (parentSheet != null) 96 else 168), available)
             val preferred = (available * heightFraction).roundToInt()
             top = maxOf(top, safeTop + available - preferred)
                 .coerceAtMost(safeTop + available - minimum)

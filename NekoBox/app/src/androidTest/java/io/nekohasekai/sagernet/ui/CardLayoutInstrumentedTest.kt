@@ -112,6 +112,8 @@ class CardLayoutInstrumentedTest {
                     if (verified) return@onActivity
                     val scroll = activity.findViewById<NestedScrollView>(R.id.about_scroll) ?: return@onActivity
                     val list = scroll.findViewById<RecyclerView>(R.id.mal_recyclerview) ?: return@onActivity
+                    if (activity.pageSlideTransition.isRunning || scroll.isLayoutRequested ||
+                        list.hasPendingAdapterUpdates() || list.isAnimating) return@onActivity
                     if (list.childCount != 2 || scroll.height == 0) return@onActivity
                     val intro = scroll.findViewById<View>(R.id.title_card)
                     val toolbar = (scroll.parent as View).findViewById<View>(R.id.toolbar)
