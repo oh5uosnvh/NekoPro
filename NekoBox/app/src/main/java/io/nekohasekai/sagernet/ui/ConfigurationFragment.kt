@@ -164,10 +164,14 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private val topBar = TopBarController(this)
     private var duplicateBrowse: DuplicateGroupSession.Browse? = null
+    @Volatile private var duplicateBrowseScope: Any? = null
     internal val isBrowsingDuplicates get() = duplicateBrowse != null
     private var duplicateGroupIds = emptyList<Long>()
     private val searchAcrossGroups get() = isBrowsingDuplicates || searchScope.current == SearchScopeController.Scope.GLOBAL
     private var duplicateGroupPicker: FlMenuPopup? = null
+    private var duplicateActionPopup: FlMenuPopup? = null
+    private var duplicateCleanupDialog: androidx.appcompat.app.AlertDialog? = null
+    private data class ReviewTarget(val scope: Any, val displayedGroupId: Long)
     private val searchScope = SearchScopeController()
     private var coldPageId: Long? = null
     private var groupPillMotion: GroupPillMotion? = null
@@ -216,7 +220,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         adapter.selectedGroupIndex = position
         val browse = duplicateBrowse
         if (browse != null) {
-            (activity as? MainActivity)?.onDuplicateGroupSettled(browse.match, id)?.let { duplicateBrowse = it }
+            (activity as? MainActivity)?.onDuplicateGroupSettled(browse.match, id)?.let {
+                if (browse.groupId != it.groupId) invalidateReviewActions(it)
+                duplicateBrowse = it
+            }
         } else if (!select && DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L) != id) {
             DataStore.selectedGroup = id
         }
@@ -270,15 +277,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 override fun onMoreClicked(anchor: View) {
                     if (isBrowsingDuplicates) return
-                    prepareConfigurationMenu(toolbar.menu)
-                    AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_misc)?.subMenu,
-                        anchor, { onMenuItemClick(it) }, { reserveLatencyTestRequest(it) },
-                        { cancelLatencyTestReservation() }, keepOpen = setOf(
-                            R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay,
-                            R.id.action_layout_single, R.id.action_layout_double,
-                            R.id.action_order_custom, R.id.action_node_filter,
-                            R.id.action_hide_failed_nodes,
-                        ))
+                    showConfigurationOverflow(anchor)
                 }
         })
     }
@@ -304,16 +303,84 @@ class ConfigurationFragment @JvmOverloads constructor(
             setOnTouchListener(null) // The normal picker can persist a drag/reorder.
             setOnClickListener(::showDuplicateGroupPicker)
         }
-        // Every command in the overflow changes data/preferences or starts a test.
-        for (id in listOf(R.id.native_topbar_add, R.id.native_topbar_more)) {
-            root.findViewById<View>(id).apply {
-                isEnabled = false
-                isFocusable = false
-                alpha = 0.38f
-            }
+        // Group selection stays local to review; only creating/importing configurations is disabled.
+        root.findViewById<View>(R.id.native_topbar_add).apply {
+            isEnabled = false
+            isFocusable = false
+            alpha = 0.38f
         }
+        root.findViewById<View>(R.id.native_topbar_more).setOnClickListener(::showConfigurationOverflow)
         toolbar.menu.findItem(R.id.action_add)?.isEnabled = false
-        toolbar.menu.findItem(R.id.action_misc)?.isEnabled = false
+    }
+
+    private fun captureReviewTarget(): ReviewTarget? {
+        val scope = duplicateBrowseScope ?: return null
+        val id = duplicateBrowse?.groupId ?: return null
+        return ReviewTarget(scope, id).takeIf(::isCurrentReviewTarget)
+    }
+
+    private fun isCurrentReviewTarget(target: ReviewTarget): Boolean {
+        val browse = duplicateBrowse ?: return false
+        // The host clears the session before the outgoing page has finished fading out.
+        val active = (activity as? MainActivity)?.duplicateGroupSession?.state?.value?.browse ?: return false
+        return duplicateBrowseScope === target.scope && active.match === browse.match &&
+            active.groupId == target.displayedGroupId && !isHidden && view?.isShown == true &&
+            isDuplicateGroupSettled(target.displayedGroupId)
+    }
+
+    private fun showConfigurationOverflow(anchor: View) {
+        val keepOpen = setOf(
+            R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay,
+            R.id.action_layout_single, R.id.action_layout_double,
+            R.id.action_order_custom, R.id.action_node_filter, R.id.action_hide_failed_nodes,
+        )
+        if (!isBrowsingDuplicates) {
+            prepareConfigurationMenu(toolbar.menu)
+            AppCompatPopupWindowHelper.show(toolbar.menu.findItem(R.id.action_misc)?.subMenu, anchor,
+                { onMenuItemClick(it) }, { reserveLatencyTestRequest(it) },
+                ::cancelLatencyTestReservation, keepOpen = keepOpen)
+            return
+        }
+        val target = captureReviewTarget() ?: return
+        if (!anchor.isAttachedToWindow) return
+        dismissReviewPopup()
+        // A separate MenuBuilder cannot dispatch into old Toolbar/child item listeners
+        // before FlMenu gets to the scope check (including for keep-open commands).
+        val menu = PopupMenu(anchor.context, anchor).apply { inflate(R.menu.add_profile_menu) }.menu
+        val submenu = menu.findItem(R.id.action_misc)?.subMenu ?: return
+        val group = adapter.groupList.firstOrNull { it.id == target.displayedGroupId } ?: return
+        ConfigurationOrderMenu.apply(submenu, groupFragment(group.id)?.menuOrder(group.order) ?: group.order)
+        submenu.findItem(if (DataStore.profileLayoutMode == 1) R.id.action_layout_double else R.id.action_layout_single)?.isChecked = true
+        submenu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
+        submenu.findItem(R.id.action_node_filter)?.isChecked = DataStore.customNodeFilterEnabled
+        submenu.findItem(R.id.action_hide_failed_nodes)?.isChecked = DataStore.hideFailedNodeCards
+        LatencyTestMenuPolicy.apply(submenu, DataStore.runningTest || pendingLatencyRequest != null)
+        duplicateActionPopup = FlMenuPopup(anchor, submenu,
+            { item ->
+                if (isCurrentReviewTarget(target)) handleConfigurationAction(item, target, submenu)
+                else { cancelLatencyTestReservation(); false }
+            },
+            { item -> isCurrentReviewTarget(target) && reserveLatencyTestRequest(item, target) },
+            ::cancelLatencyTestReservation,
+            keepOpen = keepOpen,
+        ).also { it.show() }
+    }
+
+    private fun dismissReviewPopup() {
+        duplicateActionPopup?.cancelImmediately()
+        duplicateActionPopup = null
+    }
+
+    private fun invalidateReviewActions(next: DuplicateGroupSession.Browse?) {
+        duplicateBrowseScope = next?.let { Any() }
+        dismissReviewPopup()
+        duplicateCleanupDialog?.dismiss()
+        duplicateCleanupDialog = null
+        cancelLatencyTestReservation()
+        activeLatencyDialog?.cancel(showSummary = false)
+        latencyOverlay?.release()
+        latencyOverlay = null
+        if (view != null && next != null) updateLatencyOverlay()
     }
 
     private fun showDuplicateGroupPicker(anchor: View) {
@@ -329,8 +396,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 isChecked = group.id == currentId
             }
         }
+        val target = captureReviewTarget() ?: return
         duplicateGroupPicker = FlMenu.showNavigation(anchor, menu) { item ->
-            if (isBrowsingDuplicates) {
+            if (isCurrentReviewTarget(target)) {
                 val id = groups.getOrNull(item.itemId - 1)?.id
                 val position = adapter.groupList.indexOfFirst { it.id == id }
                 if (position >= 0) requestGroupPage(position)
@@ -344,9 +412,9 @@ class ConfigurationFragment @JvmOverloads constructor(
         val previous = duplicateBrowse
         if (previous == null && browse == null) return
         val scopeChanged = previous?.match !== browse?.match
+        if (scopeChanged || previous?.groupId != browse?.groupId) invalidateReviewActions(browse)
         if (view != null && scopeChanged) {
             cancelSelectedCardJump()
-            cancelLatencyTestReservation()
             topBar.collapseSearch()
             duplicateGroupPicker?.cancelImmediately()
             duplicateGroupPicker = null
@@ -377,6 +445,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (!select) {
             (activity as? MainActivity)?.duplicateGroupSession?.state?.value?.browse?.let { browse ->
                 duplicateBrowse = browse
+                duplicateBrowseScope = Any()
                 duplicateGroupIds = (listOf(browse.match.primary.id) + browse.match.duplicates.map { it.id }).distinct()
                 groupSelection.request(browse.groupId)
             }
@@ -636,16 +705,12 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onDestroyView() {
         cancelSelectedCardJump()
-        cancelLatencyTestReservation()
-        val test = activeLatencyDialog
+        invalidateReviewActions(null)
         activeLatencyDialog = null
-        test?.cancel(showSummary = false)
         cardLatencyResults = null
         cardLatencyRenderQueue.clear()
         cardLatencyRenderQueue.setPaused(false)
         attachedLatencyCards.clear()
-        latencyOverlay?.release()
-        latencyOverlay = null
         duplicateGroupPicker?.cancelImmediately()
         duplicateGroupPicker = null
         duplicateBrowse = null
@@ -796,10 +861,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private suspend fun stageNodeDeletion(ids: Collection<Long>, groupId: Long?, cleanup: ProfileCleanupPreview? = null) {
-        if (isBrowsingDuplicates) return
+    private suspend fun stageNodeDeletion(
+        ids: Collection<Long>, groupId: Long?, cleanup: ProfileCleanupPreview? = null, review: ReviewTarget? = null,
+    ) {
+        fun valid() = if (review == null) !isBrowsingDuplicates else
+            isCurrentReviewTarget(review) && groupId != null && groupId in duplicateGroupIds && adapter.containsItem(groupId)
+        if (!valid()) return
         val targets = DurableDeleteManager.previewNodeDeletion(ids, groupId, cleanup?.duplicate)
-        if (isBrowsingDuplicates) return
+        if (!valid()) return
         if (targets.isEmpty()) {
             if (pendingNodeDeletion.count == 0) {
                 snackbar(if (cleanup == null) R.string.configuration_no_cleanup else R.string.configuration_cleanup_changed).show()
@@ -864,13 +933,16 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private fun confirmCleanup(groupId: Long, duplicate: Boolean) {
+    private fun confirmCleanup(groupId: Long, duplicate: Boolean, review: ReviewTarget? = null) {
         if (DataStore.runningTest || pendingLatencyRequest != null) return
         val owner = viewLifecycleOwner
+        fun valid() = owner === viewLifecycleOwnerLiveData.value &&
+            if (review == null) !isBrowsingDuplicates else isCurrentReviewTarget(review)
         owner.lifecycleScope.launch {
             try {
                 val preview = if (duplicate) ProfileManager.previewDuplicateCleanup(groupId, DataStore.hideNodeAddress)
                     else ProfileManager.previewUnavailableCleanup(groupId)
+                if (!valid()) return@launch
                 if (preview.count == 0) {
                     snackbar(R.string.configuration_no_cleanup).show()
                     return@launch
@@ -883,27 +955,32 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (count > preview.names.size) append("\n…")
                     }
                 }
-                MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm).setMessage(message)
+                if (review != null) duplicateCleanupDialog?.dismiss()
+                val dialog = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm).setMessage(message)
                     .setPositiveButton(R.string.yes) { _, _ ->
-                        if (owner !== viewLifecycleOwnerLiveData.value) return@setPositiveButton
+                        if (!valid()) return@setPositiveButton
                         owner.lifecycleScope.launch {
                             val token = DataStore.acquireTestToken()
                             if (token == 0) return@launch
                             try {
-                                stageNodeDeletion(preview.ids, groupId, preview)
+                                stageNodeDeletion(preview.ids, groupId, preview, review)
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 Logs.w(e)
-                                snackbar(R.string.configuration_cleanup_changed).show()
+                                if (valid()) snackbar(R.string.configuration_cleanup_changed).show()
                             } finally { DataStore.releaseTestToken(token) }
                         }
                     }.setNegativeButton(R.string.no, null).show()
+                if (review != null) {
+                    duplicateCleanupDialog = dialog
+                    dialog.setOnDismissListener { if (duplicateCleanupDialog === dialog) duplicateCleanupDialog = null }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Logs.w(e)
-                snackbar(R.string.configuration_cleanup_changed).show()
+                if (valid()) snackbar(R.string.configuration_cleanup_changed).show()
             }
         }
     }
@@ -945,7 +1022,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             topBar.dismissGroupPicker(immediate = true)
             duplicateGroupPicker?.cancelImmediately()
             duplicateGroupPicker = null
+            if (isBrowsingDuplicates) invalidateReviewActions(null)
         } else {
+            if (isBrowsingDuplicates && duplicateBrowseScope == null) {
+                duplicateBrowseScope = Any()
+                updateLatencyOverlay()
+            }
             applyPendingGroupSelection()
             resumeActiveLatencyTest()
         }
@@ -954,6 +1036,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onStop() {
         duplicateGroupPicker?.cancelImmediately()
         duplicateGroupPicker = null
+        dismissReviewPopup()
         super.onStop()
     }
 
@@ -1170,7 +1253,13 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
+        // Review commands must originate in the scoped overflow, never in the toolbar's menu.
         if (isBrowsingDuplicates) return true
+        return handleConfigurationAction(item)
+    }
+
+    private fun handleConfigurationAction(item: MenuItem, review: ReviewTarget? = null, menu: Menu = toolbar.menu): Boolean {
+        val displayedId = review?.displayedGroupId ?: adapter.groupList.getOrNull(groupPager.currentItem)?.id
         when (item.itemId) {
             R.id.action_always_show_address -> {
                 DataStore.alwaysShowAddress = !DataStore.alwaysShowAddress
@@ -1288,23 +1377,36 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_update_subscription -> {
-                val group = DataStore.currentGroup()
-                if (group.type != GroupType.SUBSCRIPTION) {
-                    snackbar(R.string.group_not_subscription).show()
-                    Logs.e("onMenuItemClick: Group(${group.displayName()}) is not subscription")
-                } else {
-                    runOnLifecycleDispatcher {
-                        GroupUpdater.startUpdate(group, true)
-                    }
+                val groupId = displayedId ?: return true
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val group = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId) } ?: return@launch
+                    if (review != null && !isCurrentReviewTarget(review)) return@launch
+                    if (group.type == GroupType.SUBSCRIPTION) GroupUpdater.startUpdate(group, true)
+                    else snackbar(R.string.group_not_subscription).show()
                 }
             }
 
             R.id.action_group_private_dns -> {
-                PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id)
+                if (review == null) PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = displayedId)
+                else (activity as? MainActivity)?.let {
+                    PrivateDnsDialogHelper.showManagerForReview(it, review.displayedGroupId) { isCurrentReviewTarget(review) }
+                }
             }
 
+            R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay -> {
+                val groupOrder = when (item.itemId) {
+                    R.id.action_order_origin -> GroupOrder.ORIGIN
+                    R.id.action_order_by_name -> GroupOrder.BY_NAME
+                    else -> GroupOrder.BY_DELAY
+                }
+                displayedId?.let(::groupFragment)?.setGroupOrder(menu, groupOrder)
+            }
+            R.id.action_layout_single, R.id.action_layout_double -> {
+                item.isChecked = true
+                setConfigurationLayout(if (item.itemId == R.id.action_layout_double) 1 else 0)
+            }
             R.id.action_order_custom -> {
-                getCurrentGroupFragment()?.toggleCustomOrder(toolbar.menu, item.isChecked)
+                displayedId?.let(::groupFragment)?.setGroupOrder(menu, if (item.isChecked) GroupOrder.ORIGIN else GroupOrder.CUSTOM)
             }
             R.id.action_node_filter -> {
                 val enabled = NodeFilterPolicy.toggledState(DataStore.customNodeFilterEnabled) {
@@ -1329,12 +1431,13 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_edit_subscription_config -> {
-                openSubscriptionConfigFromMainMenu()
+                openSubscriptionConfigFromMainMenu(displayedId)
             }
 
             R.id.action_clear_traffic_statistics -> {
+                val groupId = displayedId ?: return true
                 runOnDefaultDispatcher {
-                    val profiles = SagerDatabase.proxyDao.getByGroup(DataStore.currentGroupId())
+                    val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
                     val toClear = mutableListOf<ProxyEntity>()
                     if (profiles.isNotEmpty()) for (profile in profiles) {
                         if (profile.tx != 0L || profile.rx != 0L) {
@@ -1352,7 +1455,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             R.id.action_connection_test_clear_results -> {
                 val cleanupToken = DataStore.acquireTestToken()
                 if (cleanupToken == 0) return true
-                val cleanupGroup = adapter.groupList.getOrNull(groupPager.currentItem)?.id
+                val cleanupGroup = displayedId
                 if (cleanupGroup == null) { DataStore.releaseTestToken(cleanupToken); return true }
                 runOnDefaultDispatcher {
                     try {
@@ -1378,14 +1481,14 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             R.id.action_connection_test_delete_unavailable, R.id.action_remove_duplicate -> {
-                val groupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id ?: return true
-                confirmCleanup(groupId, item.itemId == R.id.action_remove_duplicate)
+                val groupId = displayedId ?: return true
+                confirmCleanup(groupId, item.itemId == R.id.action_remove_duplicate, review)
             }
 
             R.id.action_connection_tcp_ping, R.id.action_connection_url_test -> return true
             R.id.action_tcp_ping_all, R.id.action_tcp_ping_failed, R.id.action_tcp_ping_untested,
             R.id.action_url_test_all, R.id.action_url_test_failed, R.id.action_url_test_untested -> {
-                startReservedLatencyTest(item)
+                startReservedLatencyTest(item, review)
             }
         }
         return true
@@ -1580,8 +1683,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var pendingLatencyRequest: LatencyTestRequest? = null
     private var pendingLatencyToken = 0
     private var latencyCleanupInProgress = false
-    private fun latencyRequest(itemId: Int): LatencyTestRequest? {
-        val target = adapter.groupList.getOrNull(groupPager.currentItem)?.id ?: return null
+    private fun latencyRequest(itemId: Int, review: ReviewTarget?): LatencyTestRequest? {
+        val target = review?.displayedGroupId ?: adapter.groupList.getOrNull(groupPager.currentItem)?.id ?: return null
         val pair = when (itemId) {
             R.id.action_tcp_ping_all -> LatencyTestMethod.TCP to LatencyTestScope.ALL
             R.id.action_tcp_ping_failed -> LatencyTestMethod.TCP to LatencyTestScope.FAILED
@@ -1593,11 +1696,11 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
         return LatencyTestRequest(target, pair.first, pair.second)
     }
-    private fun reserveLatencyTestRequest(item: MenuItem): Boolean {
-        if (isBrowsingDuplicates) return false
+    private fun reserveLatencyTestRequest(item: MenuItem, review: ReviewTarget? = null): Boolean {
+        if (review == null && isBrowsingDuplicates || review != null && !isCurrentReviewTarget(review)) return false
         if (LatencyTestMenuPolicy.isCleanup(item.itemId) &&
             (DataStore.runningTest || pendingLatencyRequest != null)) return false
-        val request = latencyRequest(item.itemId) ?: return true
+        val request = latencyRequest(item.itemId, review) ?: return true
         if (pendingLatencyRequest != null || latencyCleanupInProgress) return false
         val token = DataStore.acquireTestToken()
         if (token == 0) return false
@@ -1611,15 +1714,19 @@ class ConfigurationFragment @JvmOverloads constructor(
         pendingLatencyToken = 0
         if (token != 0) DataStore.releaseTestToken(token)
     }
-    private fun startReservedLatencyTest(item: MenuItem) {
-        if (pendingLatencyRequest == null && !reserveLatencyTestRequest(item)) return
+    private fun startReservedLatencyTest(item: MenuItem, review: ReviewTarget?) {
+        if (pendingLatencyRequest == null && !reserveLatencyTestRequest(item, review)) return
         val request = pendingLatencyRequest ?: return
         val token = pendingLatencyToken
         pendingLatencyRequest = null
         pendingLatencyToken = 0
         if (!DataStore.isTestTokenActive(token)) return
+        if (review != null && (request.groupId != review.displayedGroupId || !isCurrentReviewTarget(review))) {
+            DataStore.releaseTestToken(token)
+            return
+        }
         try {
-            startLatencyBatch(request, token)
+            startLatencyBatch(request, token, review)
         } catch (e: Exception) {
             activeLatencyDialog?.takeIf { it.token == token }?.let { activeLatencyDialog = null }
             DataStore.releaseTestToken(token)
@@ -1634,23 +1741,23 @@ class ConfigurationFragment @JvmOverloads constructor(
     /** Persist once, then merge only the latency fields into resident cards. */
     private suspend fun persistLatencyResults(test: TestDialog, token: Int, groupId: Long) {
         val live = test.cards ?: return
-        if (live.counts().finished == 0 || !DataStore.isTestTokenActive(token)) return
+        if (live.counts().finished == 0 || !test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) return
         val saved = withContext(Dispatchers.IO) {
             val results = HashMap<Long, LatencyMeasurement>()
             SagerDatabase.instance.runInTransaction(java.util.concurrent.Callable {
                 val dao = SagerDatabase.proxyDao
                 for (measured in live.measurements()) {
-                    if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
+                    if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
                     if (dao.updateLatency(measured.id, groupId, measured.status, measured.ping, measured.error) > 0) {
                         results[measured.id] = measured
                     }
                 }
-                if (!DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
+                if (!test.scopeIsCurrent() || !DataStore.isTestTokenActive(token)) throw SupersededLatencyResults()
                 results
             })
         }
         withContext(Dispatchers.Main.immediate) {
-            if (view == null || saved.isEmpty()) return@withContext
+            if (view == null || saved.isEmpty() || !test.scopeIsCurrent()) return@withContext
             // Never use a stale adapter captured by the worker. A recreated page may
             // already have loaded old rows while the previous view's write was pending.
             childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
@@ -1731,9 +1838,14 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
-    private fun openSubscriptionConfigFromMainMenu() {
-        val group = adapter.groupList.getOrNull(groupPager.currentItem) ?: return
-        startActivity(SubscriptionConfigActivity.intent(requireContext(), group.id))
+    private fun openSubscriptionConfigFromMainMenu(groupId: Long?) {
+        if (groupId != null) startActivity(SubscriptionConfigActivity.intent(requireContext(), groupId))
+    }
+
+    private fun setConfigurationLayout(mode: Int) {
+        if (DataStore.profileLayoutMode == mode) return
+        DataStore.profileLayoutMode = mode
+        childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.applyLayoutMode() }
     }
 
     private inline fun <T> traceLatency(section: String, block: () -> T): T {
@@ -1742,7 +1854,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun updateLatencyOverlay() {
-        if (select || isBrowsingDuplicates) {
+        if (select) {
             latencyOverlay?.release()
             latencyOverlay = null
             return
@@ -1810,6 +1922,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val token: Int,
         private val owner: androidx.lifecycle.LifecycleOwner,
         private val notificationTitle: String,
+        private val review: ReviewTarget?,
     ) {
         lateinit var job: Job
         private var state = LatencyUiState.VISIBLE
@@ -1819,8 +1932,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             private set
         private var lastNotification = 0L
 
+        // The write transaction runs off main; only read the volatile generation there.
+        fun scopeIsCurrent() = review == null || duplicateBrowseScope === review.scope
         fun ownsView() = viewLifecycleOwnerLiveData.value === owner && view != null
         fun canPublish() = ownsView() && activeLatencyDialog === this &&
+            (review == null || isCurrentReviewTarget(review)) &&
             state != LatencyUiState.ENDED && DataStore.isTestTokenActive(token)
         fun isVisible() = state == LatencyUiState.VISIBLE
 
@@ -1940,7 +2056,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun startLatencyBatch(request: LatencyTestRequest, token: Int) {
+    private fun startLatencyBatch(request: LatencyTestRequest, token: Int, review: ReviewTarget?) {
         val owner = viewLifecycleOwnerLiveData.value
         if (!isAdded || view == null || owner == null ||
             owner.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.DESTROYED
@@ -1952,7 +2068,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val title = getString(R.string.connection_test)
         val notificationTitle = visibleGroup?.takeIf { it.id == request.groupId }
             ?.let { "[${it.displayName()}] $title" } ?: title
-        val test = TestDialog(token, owner, notificationTitle)
+        val test = TestDialog(token, owner, notificationTitle, review)
         activeLatencyDialog = test
         // Schedule onto main after the handle is fully assigned. ATOMIC ensures disposal
         // still runs when the view lifecycle cancels before the first dispatch.
@@ -1997,7 +2113,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (test.isVisible() && view?.isShown == true) {
                     withTimeoutOrNull(100L) { awaitFrame(); awaitFrame() }
                 }
-                LatencyBatch.run(ids, concurrency, { DataStore.isTestTokenActive(token) }) { id ->
+                if (!test.canPublish()) return@launch
+                LatencyBatch.run(ids, concurrency, { test.scopeIsCurrent() && DataStore.isTestTokenActive(token) }) { id ->
                     var previousPing = 0
                     val result = try {
                         val profile = SagerDatabase.proxyDao.getById(id)?.takeIf { it.groupId == request.groupId }
@@ -2389,13 +2506,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (::proxyGroup.isInitialized) adapter?.reloadProfiles()
         }
 
-        internal fun toggleCustomOrder(menu: Menu, checked: Boolean) {
-            setGroupOrder(menu, if (checked) GroupOrder.ORIGIN else GroupOrder.CUSTOM)
-        }
-
         private var menuOrderWrite: Pair<Int, Job>? = null
 
-        private fun setGroupOrder(menu: Menu, order: Int) {
+        internal fun menuOrder(fallback: Int) = menuOrderWrite?.takeIf { it.second.isActive }?.first ?: fallback
+
+        internal fun setGroupOrder(menu: Menu, order: Int) {
             if (!::proxyGroup.isInitialized) return
             ConfigurationOrderMenu.apply(menu, order)
             cancelCardDrag()
@@ -2421,8 +2536,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             val byName = menu.findItem(R.id.action_order_by_name)
             val byDelay = menu.findItem(R.id.action_order_by_delay)
             menu.findItem(R.id.action_hide_failed_nodes)?.isChecked = DataStore.hideFailedNodeCards
-            val order = menuOrderWrite?.takeIf { it.second.isActive }?.first ?: proxyGroup.order
-            ConfigurationOrderMenu.apply(menu, order)
+            ConfigurationOrderMenu.apply(menu, menuOrder(proxyGroup.order))
 
             val layoutSingle = menu.findItem(R.id.action_layout_single)
             val layoutDouble = menu.findItem(R.id.action_layout_double)
@@ -2433,12 +2547,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             fun updateLayout(mode: Int) {
-                if (DataStore.profileLayoutMode == mode) return
-                DataStore.profileLayoutMode = mode
-                // Apply to all active group fragments in parent
-                (parentFragment as? ConfigurationFragment)?.childFragmentManager?.fragments?.forEach { frag ->
-                    (frag as? GroupFragment)?.applyLayoutMode()
-                }
+                (parentFragment as? ConfigurationFragment)?.setConfigurationLayout(mode)
             }
 
             origin?.setOnMenuItemClickListener {
@@ -3305,7 +3414,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     titleContainer.paddingStart, 0,
                     resources.getDimensionPixelSize(
                         when {
-                            select || isDuplicateBrowse -> R.dimen.profile_card_no_actions_width
+                            select -> R.dimen.profile_card_no_actions_width
                             isDualColumn -> R.dimen.profile_card_action_width
                             else -> R.dimen.profile_card_actions_width
                         }
@@ -3447,27 +3556,57 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
+            private fun actionAllowed(profile: ProxyEntity, review: ReviewTarget?): Boolean {
+                val host = parentFragment as? ConfigurationFragment ?: return false
+                return !select && !isWaiting && view.isShown && view.isAttachedToWindow &&
+                    bindingAdapter === adapter && bindingAdapterPosition != RecyclerView.NO_POSITION &&
+                    entity.id == profile.id && entity.groupId == profile.groupId &&
+                    (if (review == null) !host.isBrowsingDuplicates else
+                        host.isCurrentReviewTarget(review) && profile.groupId in host.duplicateGroupIds &&
+                            host.adapter.containsItem(profile.groupId) && adapter?.hasCurrentSearchResult() == true)
+            }
+
+            private fun isRunningProfile(profile: ProxyEntity): Boolean =
+                DataStore.currentProfile == profile.id &&
+                    (DataStore.serviceState.started || DataStore.serviceState == BaseService.State.Stopping)
+
+            private fun editNode(profile: ProxyEntity, target: ReviewTarget?) {
+                if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
+                if (target == null && profile.groupId == proxyGroup.id) {
+                    view.context.startActivity(profile.settingIntent(view.context, proxyGroup.type == GroupType.SUBSCRIPTION))
+                    return
+                }
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val owner = withContext(Dispatchers.IO) {
+                        val latest = SagerDatabase.proxyDao.getById(profile.id)
+                        if (latest?.groupId == profile.groupId) SagerDatabase.groupDao.getById(profile.groupId) else null
+                    } ?: return@launch
+                    if (actionAllowed(profile, target) && !isRunningProfile(profile)) {
+                        view.context.startActivity(profile.settingIntent(view.context, owner.type == GroupType.SUBSCRIPTION))
+                    }
+                }
+            }
+
+            private fun currentReviewTarget() = (parentFragment as? ConfigurationFragment)?.captureReviewTarget()
+
             private fun bindActions(proxyEntity: ProxyEntity, isDualColumn: Boolean) {
                 editButton.setOnClickListener {
-                    if (isDuplicateBrowse) return@setOnClickListener
-                    it.context.startActivity(
-                        proxyEntity.settingIntent(
-                            it.context, proxyGroup.type == GroupType.SUBSCRIPTION
-                        )
-                    )
+                    editNode(proxyEntity, currentReviewTarget())
                 }
 
-                removeButton.setOnClickListener { if (!isDuplicateBrowse) removeProfile(proxyEntity) }
-                val showActions = !select && !isDuplicateBrowse
+                removeButton.setOnClickListener { removeProfile(proxyEntity, currentReviewTarget()) }
+                val showActions = !select
                 val canShare = showActions && proxyEntity.haveLink() && proxyEntity.haveStandardLink()
                 shareLayout.isVisible = canShare && !isDualColumn
                 editButton.isVisible = showActions && !isDualColumn
                 removeButton.isVisible = showActions && !isDualColumn
                 dualColumnMenu.isVisible = showActions && isDualColumn
                 shareLayout.setOnClickListener(if (canShare && !isDualColumn) View.OnClickListener { anchor ->
+                    val target = currentReviewTarget()
+                    if (!actionAllowed(proxyEntity, target)) return@OnClickListener
                     val popup = PopupMenu(anchor.context, anchor)
                     popup.menuInflater.inflate(R.menu.profile_share_menu, popup.menu)
-                    io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { shareNode(proxyEntity, it.itemId) }
+                    showNodePopup(anchor, popup.menu, target) { shareNode(proxyEntity, it.itemId, target) }
                 } else null)
                 shareLayer.setBackgroundColor(Color.TRANSPARENT)
                 shareButton.setImageResource(R.drawable.ic_social_share)
@@ -3475,11 +3614,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 shareButton.isVisible = true
 
                 val selected = !isDuplicateBrowse && (selectedItem?.id ?: DataStore.selectedProxy) == proxyEntity.id
-                val started = selected && DataStore.serviceState.started && DataStore.currentProfile == proxyEntity.id
+                val started = isRunningProfile(proxyEntity)
                 editButton.isEnabled = !started
                 removeButton.isEnabled = !started
                 dualColumnMenu.setOnClickListener(if (showActions && isDualColumn) View.OnClickListener { anchor ->
-                    showDualColumnMenu(anchor, proxyEntity, canShare, started)
+                    val target = currentReviewTarget()
+                    if (actionAllowed(proxyEntity, target)) showDualColumnMenu(anchor, proxyEntity, canShare, target)
                 } else null)
                 applySelected(selected)
             }
@@ -3488,8 +3628,24 @@ class ConfigurationFragment @JvmOverloads constructor(
                 card.strokeWidth = if (selected) selectedStrokeWidth else 0
             }
 
-            private fun removeProfile(profile: ProxyEntity) {
-                deleteNodes(listOf(profile.id), groupId = profile.groupId)
+            private fun removeProfile(profile: ProxyEntity, target: ReviewTarget?) {
+                if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
+                if (target == null) {
+                    deleteNodes(listOf(profile.id), groupId = profile.groupId)
+                    return
+                }
+                val host = parentFragment as? ConfigurationFragment ?: return
+                val owner = host.viewLifecycleOwnerLiveData.value ?: return
+                owner.lifecycleScope.launch {
+                    try {
+                        host.stageNodeDeletion(listOf(profile.id), profile.groupId, review = target)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logs.w(e)
+                        if (host.isCurrentReviewTarget(target)) host.snackbar(R.string.configuration_cleanup_changed).show()
+                    }
+                }
             }
 
             fun bindTraffic(profile: ProxyEntity, data: TrafficData? = null) {
@@ -3504,9 +3660,19 @@ class ConfigurationFragment @JvmOverloads constructor(
                 ) else ""
             }
 
-            private fun showDualColumnMenu(anchor: View, profile: ProxyEntity, canShare: Boolean, started: Boolean) {
+            private fun showNodePopup(anchor: View, menu: Menu, target: ReviewTarget?, onItem: (MenuItem) -> Boolean) {
+                val host = parentFragment as? ConfigurationFragment ?: return
+                if (target == null) FlMenu.show(anchor, menu, onItem)
+                else {
+                    host.dismissReviewPopup()
+                    host.duplicateActionPopup = FlMenuPopup(anchor, menu, onItem, null, null).also { it.show() }
+                }
+            }
+
+            private fun showDualColumnMenu(anchor: View, profile: ProxyEntity, canShare: Boolean, target: ReviewTarget?) {
                 val popup = PopupMenu(anchor.context, anchor)
                 popup.menuInflater.inflate(R.menu.double_column_item_menu, popup.menu)
+                val started = isRunningProfile(profile)
                 popup.menu.findItem(R.id.action_edit)?.isEnabled = !started
                 popup.menu.findItem(R.id.action_delete)?.isEnabled = !started
                 val share = popup.menu.findItem(R.id.action_share)
@@ -3515,23 +3681,24 @@ class ConfigurationFragment @JvmOverloads constructor(
                     val submenu = popup.menu.addSubMenu(share.groupId, share.itemId, share.order, share.title)
                     popup.menuInflater.inflate(R.menu.profile_share_menu, submenu)
                 }
-                io.nekohasekai.sagernet.widget.FlMenu.show(anchor, popup.menu) { item ->
+                showNodePopup(anchor, popup.menu, target) { item ->
+                    if (!actionAllowed(profile, target)) return@showNodePopup false
                     when (item.itemId) {
                         R.id.action_edit -> {
-                            anchor.context.startActivity(profile.settingIntent(anchor.context, proxyGroup.type == GroupType.SUBSCRIPTION))
+                            editNode(profile, target)
                             true
                         }
                         R.id.action_delete -> {
-                            removeProfile(profile)
+                            removeProfile(profile, target)
                             true
                         }
-                        else -> shareNode(profile, item.itemId)
+                        else -> shareNode(profile, item.itemId, target)
                     }
                 }
             }
 
             /** Resolve only via the saved group DNS; never reuse card IPs or call an attribution API. */
-            private fun exportNodeLink(profile: ProxyEntity, publish: (String) -> Unit) {
+            private fun exportNodeLink(profile: ProxyEntity, target: ReviewTarget?, publish: (String) -> Unit) {
                 viewLifecycleOwner.lifecycleScope.launch {
                     try {
                         val (result, unresolved) = withContext(Dispatchers.IO) {
@@ -3539,7 +3706,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             val snapshot = io.nekohasekai.sagernet.ipinfo.NodeShareExport(groupDns)
                             profile.exportLink(false, snapshot.entryAddress(profile)) to snapshot.unresolvedCount
                         }
-                        if (!isAdded) return@launch
+                        if (!actionAllowed(profile, target)) return@launch
                         publish(result)
                         if (unresolved != 0) {
                             (activity as? MainActivity)?.snackbar(R.string.share_entry_ip_unavailable)?.show()
@@ -3547,7 +3714,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        (activity as? MainActivity)?.snackbar(R.string.action_export_err)?.show()
+                        if (actionAllowed(profile, target)) (activity as? MainActivity)?.snackbar(R.string.action_export_err)?.show()
                     }
                 }
             }
@@ -3563,7 +3730,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )?.show()
             }
 
-            private fun shareNode(profile: ProxyEntity, actionId: Int): Boolean {
+            private fun shareNode(profile: ProxyEntity, actionId: Int, target: ReviewTarget?): Boolean {
+                if (!actionAllowed(profile, target)) return false
                 try {
                     when (actionId) {
                         R.id.action_standard_qr -> {
@@ -3571,14 +3739,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 profile.requireBean(),
                                 DataStore.hideNodeAddress,
                             )
-                            exportNodeLink(profile) {
+                            exportNodeLink(profile, target) {
                                 showCode(it, name)
                             }
                         }
-                        R.id.action_standard_clipboard -> exportNodeLink(profile, ::export)
+                        R.id.action_standard_clipboard -> exportNodeLink(profile, target, ::export)
                         R.id.action_node_link_file -> {
                             val name = AddressRedactor.beanTitle(profile.requireBean(), DataStore.hideNodeAddress)
-                            exportNodeLink(profile) {
+                            exportNodeLink(profile, target) {
                                 (parentFragment as? ConfigurationFragment)?.saveNodeLink(name, it)
                             }
                         }

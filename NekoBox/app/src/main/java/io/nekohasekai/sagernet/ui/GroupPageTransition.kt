@@ -3,16 +3,14 @@ package io.nekohasekai.sagernet.ui
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
-import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toDrawable
+import android.widget.ProgressBar
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
-import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.widget.motionEnabled
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -31,21 +29,27 @@ internal class GroupPageTransition(
 ) : ViewPager2.OnPageChangeCallback() {
     private var desired: Long? = null
     private var targetId: Long? = null
+    private var preparedId: Long? = null
     private var origin = -1
+    private var mounted = false
     private var motion: ValueAnimator? = null
-    private var outgoing: BitmapDrawable? = null
-    private var resumeInput: Boolean? = null
+    private var waitingIndicator: ProgressBar? = null
+    private var restoreAccessibility: Int? = null
     private var loadDeadline = 0L
+    private var loadingSince = 0L
     private var waiting: Runnable? = null
     private var closed = false
     private var settledPosition = -1
-    private var useLivePager = false
     private val clicking get() = targetId != null
     internal val isActive get() = clicking
-    private val content get() = pager.getChildAt(0)
+    private val content get() = pager.getChildAt(0) as RecyclerView
+    private val easing = FastOutSlowInInterpolator()
+    private val blockPagerTouches = object : RecyclerView.SimpleOnItemTouchListener() {
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent) = true
+    }
 
     // Multiple taps delivered before the next display frame have no visible intermediate
-    // state. Resolve just the last ID before taking a snapshot or attaching a cold page.
+    // state. Resolve just the last ID before attaching a cold page.
     private var requestPosted = false
     private val dispatchRequest = Runnable {
         requestPosted = false
@@ -55,14 +59,7 @@ internal class GroupPageTransition(
         } else if (!clicking) {
             if (pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) beginClick()
         } else if (id == targetId) desired = null
-        else if (motion == null) {
-            if (outgoing != null) showIncoming(id)
-            else if (useLivePager) {
-                clearMotion()
-                targetId = null
-                beginClick()
-            }
-        }
+        else if (motion == null && mounted) mount(id)
     }
 
     fun request(groupId: Long) {
@@ -91,32 +88,29 @@ internal class GroupPageTransition(
             settle(target)
             return
         }
-        useLivePager = abs(target - origin) == 1
-        resumeInput = pager.isUserInputEnabled
-        pager.isUserInputEnabled = false
+        // Leave ViewPager2's own input enabled so its RecyclerView calls the touch listener.
+        // Consume only pager touches; the tab strip can still retarget the pending visit.
+        content.addOnItemTouchListener(blockPagerTouches)
+        restoreAccessibility = content.importantForAccessibility
+        content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         tabs.manualCentering = true
-        if (!useLivePager) outgoing = captureOutgoing()?.also { pager.overlay.add(it) }
-        showIncoming(groupId)
+        targetId = groupId
+        val animate = pager.context.motionEnabled()
+        runPhase(animate, EXIT_MS, 1f, 0f, end = { mount(desired ?: groupId) })
     }
 
-    private fun showIncoming(groupId: Long) {
+    private fun mount(groupId: Long) {
         val target = ids().indexOf(groupId)
-        if (target < 0) return
+        if (target < 0) { finish(origin); return }
         desired = null
-        targetId?.takeIf { it != groupId }?.let(releaseColdTail)
+        preparedId?.takeIf { it != groupId }?.let(releaseColdTail)
+        preparedId = groupId
         targetId = groupId
         waiting?.let(pager::removeCallbacks)
-        preparePage(groupId, !useLivePager)
-        if (!useLivePager) {
-            // Park the live view behind the outgoing overlay until its first cards have laid out.
-            if (outgoing != null) content.translationX = direction(target) * pager.width.toFloat()
-            pager.setCurrentItem(target, false)
-        }
-        if (!useLivePager && outgoing == null) {
-            // If capture is unavailable, keep the immediate pager and tab changes paired.
-            finish(target)
-            return
-        }
+        mounted = true
+        if (loadingSince == 0L) loadingSince = SystemClock.uptimeMillis()
+        preparePage(groupId, abs(target - origin) > 1)
+        pager.setCurrentItem(target, false)
         loadDeadline = SystemClock.uptimeMillis() + FIRST_FRAME_TIMEOUT_MS
         waiting = Runnable { waitForIncoming(groupId, target) }.also { pager.postOnAnimation(it) }
     }
@@ -124,75 +118,62 @@ internal class GroupPageTransition(
     private fun waitForIncoming(groupId: Long, target: Int) {
         waiting = null
         if (closed || targetId != groupId) return
-        // The ready callback may precede a newer tap's dispatch in this frame.
-        // Don't start an obsolete slide (and block retargeting for its duration).
+        // The ready callback can run just before a newer tap's dispatch in this frame.
         if (requestPosted && desired != null && desired != groupId) {
             waiting = Runnable { waitForIncoming(groupId, target) }.also { pager.postOnAnimation(it) }
             return
         }
-        if (!isPageReady(groupId) || tabs.isLayoutRequested || (!useLivePager && pager.currentItem != target)) {
+        if (!isPageReady(groupId) || tabs.isLayoutRequested || pager.currentItem != target) {
             if (SystemClock.uptimeMillis() >= loadDeadline) {
-                // A genuinely stuck load must not snap to a blank target. The old
-                // page remains selected; a later tap can retry it.
                 if (pager.currentItem != origin) pager.setCurrentItem(origin, false)
-                if (outgoing == null || !pager.isLayoutRequested) finish(origin)
-                else waiting = Runnable { finish(origin) }.also { pager.postOnAnimation(it) }
-            } else waiting = Runnable { waitForIncoming(groupId, target) }.also { pager.postOnAnimation(it) }
-            return
-        }
-        if (origin == target) {
-            finish(target)
-            return
-        }
-        // clearMotion releases the tail after the slide (also on cancel/timeout).
-        // Publishing more adapter batches here competes with every animation frame.
-        if (useLivePager && (pager.width <= 0 || !pager.beginFakeDrag())) {
-            pager.setCurrentItem(target, false)
-            finish(target)
-            return
-        }
-        val snapshot = outgoing
-        val width = pager.width
-        val height = pager.height
-        val direction = direction(target)
-        val startScroll = tabs.scrollX
-        val endScroll = tabs.selectionScrollX(target)
-        var lastDrag = 0f
-        tabs.beginPageSelection(origin, target)
-        motion = ValueAnimator.ofFloat(0f, 1f).also { animator ->
-            animator.duration = SLIDE_MS
-            animator.interpolator = FastOutSlowInInterpolator()
-            animator.addUpdateListener {
-                val progress = it.animatedValue as Float
-                if (width != pager.width || height != pager.height) {
-                    finish(target)
-                    return@addUpdateListener
+                waiting = Runnable { reveal(origin) }.also { pager.postOnAnimation(it) }
+            } else {
+                if (SystemClock.uptimeMillis() - loadingSince >= SHOW_LOADING_AFTER_MS) showLoading()
+                // While there is nothing to draw, readiness needn't be polled every frame.
+                waiting = Runnable { waitForIncoming(groupId, target) }.also {
+                    pager.postDelayed(it, READY_POLL_MS)
                 }
-                if (useLivePager) {
-                    // The two hot pages are already attached. Move them natively,
-                    // using the same fraction as the label instead of copying pixels.
-                    val drag = -direction * width * progress
-                    pager.fakeDragBy(drag - lastDrag)
-                    lastDrag = drag
-                } else if (snapshot != null) {
-                    // Exactly one width apart; both edges share the same seam.
-                    val drift = (-direction * width * progress).roundToInt()
-                    snapshot.setBounds(drift, 0, width + drift, height)
-                    content.translationX = (drift + direction * width).toFloat()
-                    pager.invalidate()
-                }
-                tabs.scrollTo((startScroll + (endScroll - startScroll) * progress).roundToInt(), 0)
-                tabs.renderPageSelection(progress)
             }
-            animator.addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) = finish(target)
-            })
+            return
         }
-        motion?.start()
+        reveal(target)
     }
 
-    private fun direction(target: Int): Int =
-        if ((target > origin) xor (pager.layoutDirection == View.LAYOUT_DIRECTION_RTL)) 1 else -1
+    private fun reveal(target: Int) {
+        waiting = null
+        hideLoading()
+        val startScroll = tabs.scrollX
+        val endScroll = tabs.selectionScrollX(target)
+        tabs.beginPageSelection(origin, target)
+        runPhase(pager.context.motionEnabled(), ENTER_MS, 0f, 1f, end = { finish(target) }) { progress ->
+            tabs.scrollTo((startScroll + (endScroll - startScroll) * progress).roundToInt(), 0)
+            tabs.renderPageSelection(progress)
+        }
+    }
+
+    private fun runPhase(animate: Boolean, length: Long, from: Float, to: Float,
+                         end: () -> Unit, update: (Float) -> Unit = {}) {
+        if (!animate) { end(); return }
+        UiPageMotion.apply(content, from)
+        val animator = ValueAnimator.ofFloat(from, to).apply {
+            duration = length
+            interpolator = easing
+            addUpdateListener {
+                val visibility = it.animatedValue as Float
+                UiPageMotion.apply(content, visibility)
+                update(visibility)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (motion !== animation) return
+                    motion = null
+                    end()
+                }
+            })
+        }
+        motion = animator
+        animator.start()
+    }
 
     private fun finish(target: Int) {
         clearMotion()
@@ -202,7 +183,7 @@ internal class GroupPageTransition(
         settledPosition = -1
         targetId = null
         settle(target)
-        if (desired != null && !ignoreAutomaticCallbacks()) beginClick()
+        if (!closed && desired != null && !ignoreAutomaticCallbacks()) beginClick()
     }
 
     private fun settle(position: Int) {
@@ -218,44 +199,40 @@ internal class GroupPageTransition(
     }
 
     private fun clearMotion() {
-        targetId?.let(releaseColdTail)
+        preparedId?.let(releaseColdTail)
+        preparedId = null
         waiting?.let(pager::removeCallbacks)
         waiting = null
         motion?.let { it.removeAllListeners(); it.removeAllUpdateListeners(); it.cancel() }
         motion = null
-        if (pager.isFakeDragging) pager.endFakeDrag()
-        outgoing?.let { pager.overlay.remove(it) }
-        outgoing = null
-        content.translationX = 0f
-        resumeInput?.let { pager.isUserInputEnabled = it }
-        resumeInput = null
+        mounted = false
+        loadingSince = 0L
+        hideLoading()
+        UiPageMotion.apply(content, 1f)
+        restoreAccessibility?.let {
+            content.removeOnItemTouchListener(blockPagerTouches)
+            content.importantForAccessibility = it
+        }
+        restoreAccessibility = null
         tabs.manualCentering = false
     }
 
-    private fun captureOutgoing(): BitmapDrawable? {
-        val width = pager.width
-        val height = pager.height
-        if (width <= 0 || height <= 0) return null
-        val scale = minOf(1.0, kotlin.math.sqrt(MAX_SNAPSHOT_PIXELS.toDouble() / (width.toLong() * height)))
-        val bitmap = try {
-            Bitmap.createBitmap((width * scale).toInt().coerceAtLeast(1),
-                (height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        } catch (_: OutOfMemoryError) { return null }
-        try {
-            val canvas = Canvas(bitmap)
-            canvas.drawColor(ContextCompat.getColor(pager.context, R.color.surge_canvas))
-            canvas.scale(bitmap.width.toFloat() / width, bitmap.height.toFloat() / height)
-            pager.draw(canvas)
-        } catch (_: RuntimeException) {
-            // A hardware-only image cannot be captured by the software Canvas.
-            // Preserve navigation without crashing or allocating a second screenshot.
-            bitmap.recycle()
-            return null
-        }
-        return bitmap.toDrawable(pager.resources).apply {
-            setFilterBitmap(true)
-            setBounds(0, 0, width, height)
-        }
+    private fun showLoading() {
+        if (waitingIndicator != null || !pager.context.motionEnabled()) return
+        val size = (36 * pager.resources.displayMetrics.density).roundToInt()
+        val indicator = ProgressBar(pager.context, null, android.R.attr.progressBarStyleSmall)
+        val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+        indicator.measure(spec, spec)
+        val left = (pager.width - size) / 2
+        val top = (pager.height - size) / 2
+        indicator.layout(left, top, left + size, top + size)
+        pager.overlay.add(indicator)
+        waitingIndicator = indicator
+    }
+
+    private fun hideLoading() {
+        waitingIndicator?.let { pager.overlay.remove(it) }
+        waitingIndicator = null
     }
 
     override fun onPageScrolled(position: Int, offset: Float, pixels: Int) {
@@ -292,8 +269,10 @@ internal class GroupPageTransition(
     }
 
     private companion object {
-        const val SLIDE_MS = 400L
+        const val EXIT_MS = 190L
+        const val ENTER_MS = 400L + UiPageMotion.EXTRA_MS - EXIT_MS
         const val FIRST_FRAME_TIMEOUT_MS = 8_000L
-        const val MAX_SNAPSHOT_PIXELS = 1_250_000L
+        const val SHOW_LOADING_AFTER_MS = 80L
+        const val READY_POLL_MS = 32L
     }
 }

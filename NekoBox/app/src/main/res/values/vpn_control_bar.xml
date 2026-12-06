@@ -10,6 +10,10 @@
     <color name="vpn_bar_red">#C63636</color>
     <string name="vpn_bar_start">Start VPN</string>
     <string name="vpn_bar_stop">Stop VPN</string>
+    <string name="vpn_bar_proxy_start">Start local proxy</string>
+    <string name="vpn_bar_proxy_stop">Stop local proxy</string>
+    <string name="vpn_tun_not_established">Android VPN tunnel was not established.</string>
+    <string name="vpn_tun_required">VPN mode requires exactly one TUN inbound in the final configuration.</string>
     <string name="vpn_bar_idle">Disconnected</string>
     <string name="vpn_bar_connecting">Connecting</string>
     <string name="vpn_bar_connected">Connected</string>

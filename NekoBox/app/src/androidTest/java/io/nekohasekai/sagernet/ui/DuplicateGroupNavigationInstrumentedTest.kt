@@ -161,6 +161,10 @@ class DuplicateGroupNavigationInstrumentedTest {
             assertSame(initial, state.result)
             assertNull(state.browse)
             assertFalse(host.binding.vpnControlBar.isShown)
+            val card = (0 until list.childCount).asSequence().map(list::getChildAt)
+                .firstOrNull { it?.findViewById<View>(R.id.group_jump)?.isShown == true } ?: return@await false
+            assertTrue(card.findViewById<View>(R.id.edit).isShown)
+            assertTrue(card.findViewById<View>(R.id.options).isShown)
             true
         }
     }
@@ -183,6 +187,15 @@ class DuplicateGroupNavigationInstrumentedTest {
             assertEquals(family.all.size, page.tabLayout.tabCount)
             assertFalse(host.binding.vpnControlBar.isShown)
             assertFalse(page.requireView().findViewById<View>(R.id.native_topbar_add).isEnabled)
+            val more = page.requireView().findViewById<View>(R.id.native_topbar_more)
+            assertTrue(more.isShown && more.isEnabled && more.isClickable)
+            if (DataStore.profileLayoutMode == 1) {
+                assertTrue(node.findViewById<View>(R.id.double_column_menu).isShown)
+            } else {
+                assertTrue(node.findViewById<View>(R.id.edit).isShown)
+                assertTrue(node.findViewById<View>(R.id.remove).isShown)
+                assertTrue(node.findViewById<View>(R.id.share).isShown)
+            }
             assertFalse(node.isClickable)
             assertFalse(node.performClick())
             true

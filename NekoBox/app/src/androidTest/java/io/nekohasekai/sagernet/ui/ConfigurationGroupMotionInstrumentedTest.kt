@@ -12,6 +12,7 @@ import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
+import io.nekohasekai.sagernet.widget.motionEnabled
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,7 +21,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ConfigurationGroupMotionInstrumentedTest {
-    @Test fun hotNeighborsUseRealPagerOffsetsAndDistantClickWaitsForFirstCards() {
+    @Test fun tapsFadeWithoutPagerOffsetsAndColdGroupsWaitForFirstCards() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val ids = (1L..6L).toList()
             lateinit var pager: ViewPager2
@@ -29,6 +30,7 @@ class ConfigurationGroupMotionInstrumentedTest {
             var ready = true
             var firstCardPresented = false
             var middleOffsets = 0
+            var observedFade = false
             val preparations = mutableListOf<Pair<Long, Boolean>>()
             val settled = mutableListOf<Int>()
             scenario.onActivity { host ->
@@ -67,11 +69,17 @@ class ConfigurationGroupMotionInstrumentedTest {
             }
             waitUntil(scenario) { pager.width > 0 && !strip.isLayoutRequested }
             scenario.onActivity { strip.getTabAt(1)?.view?.performClick() }
-            waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 1 }
+            waitUntil(scenario) {
+                val page = pager.getChildAt(0)
+                assertEquals(0f, page.translationX, 0f)
+                if (page.alpha > 0f && page.alpha < 1f && page.scaleX < 1f) observedFade = true
+                !transition.isActive && settled.lastOrNull() == 1
+            }
             scenario.onActivity {
                 assertEquals(1, pager.currentItem)
                 assertEquals(1, strip.selectedTabPosition)
-                assertTrue(middleOffsets > 0)
+                assertEquals(0, middleOffsets)
+                if (pager.context.motionEnabled()) assertTrue("No shrink/fade frame", observedFade)
                 assertEquals(2L to false, preparations.single())
                 ready = false
                 strip.getTabAt(5)?.view?.performClick()
@@ -111,6 +119,8 @@ class ConfigurationGroupMotionInstrumentedTest {
                 assertTrue(row.left + last.right - strip.scrollX <= strip.width)
                 assertEquals(0, row.paddingEnd)
                 assertEquals(0f, pager.getChildAt(0).translationX, 0f)
+                assertEquals(1f, pager.getChildAt(0).alpha, 0f)
+                assertEquals(1f, pager.getChildAt(0).scaleX, 0f)
                 assertTrue(pager.isUserInputEnabled)
                 pager.unregisterOnPageChangeCallback(transition)
                 transition.close()

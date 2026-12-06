@@ -31,10 +31,8 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     }
 
     override fun openTun(singTunOptionsJson: String, tunPlatformOptionsJson: String): Long {
-        if (DataStore.vpnService == null) {
-            throw Exception("no VpnService")
-        }
-        return DataStore.vpnService!!.startVpn(singTunOptionsJson, tunPlatformOptionsJson).toLong()
+        val vpn = DataStore.vpnService ?: error("no VpnService")
+        return vpn.startVpn().toLong()
     }
 
     override fun useProcFS(): Boolean {

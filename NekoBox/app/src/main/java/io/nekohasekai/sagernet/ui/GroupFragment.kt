@@ -1,11 +1,11 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.ObjectAnimator
 import android.content.Intent
 import android.text.TextUtils
 import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import android.content.res.Configuration
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -20,6 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import androidx.core.view.*
 import androidx.lifecycle.Lifecycle
@@ -38,6 +39,7 @@ import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Member
+import io.nekohasekai.sagernet.group.GroupClipboardExport
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.GroupUpdater.UpdateState
 import io.nekohasekai.sagernet.ipinfo.NodeShareExport
@@ -174,16 +176,23 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
         }
         jump?.onReady()
+        detailAdapter()?.refresh()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
-        if (hidden) dismissDuplicateConfirmation()
-        else duplicateReview?.let { renderDuplicateReview(activity.duplicateGroupSession.state.value) }
+        if (hidden) {
+            dismissDuplicateConfirmation()
+            detailAdapter()?.forEachAttachedCard { it.detach() }
+        } else duplicateReview?.let {
+            renderDuplicateReview(activity.duplicateGroupSession.state.value)
+            detailAdapter()?.refresh()
+        }
     }
 
     override fun onStop() {
         dismissDuplicateConfirmation()
+        detailAdapter()?.forEachAttachedCard { it.detach() }
         super.onStop()
     }
 
@@ -242,7 +251,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val adapter = groupAdapter
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                GroupUpdater.updateStates.collect { adapter.refreshAttachedProgress() }
+                GroupUpdater.updateStates.collect {
+                    adapter.refreshAttachedProgress()
+                    detailAdapter()?.forEachAttachedCard { card -> card.bindProgress() }
+                }
             }
         }
         jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
@@ -308,8 +320,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             override fun getSwipeDirs(
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
-                val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
-                if (activity.duplicateGroupSession.state.value.showResults || viewHolder in awaitingSwipe ||
+                val holder = viewHolder as? GroupHolder ?: return 0
+                val proxyGroup = holder.proxyGroup
+                if (activity.duplicateGroupSession.state.value.showResults || holder in awaitingSwipe || holder.isReturningFromSwipe ||
                     groupAdapter.savingOrder || proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating ||
                     proxyGroup.id in pendingGroupDeletion.hiddenIds) {
                     return 0
@@ -320,9 +333,10 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             override fun getDragDirs(
                 recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder
             ): Int {
-                val proxyGroup = (viewHolder as? GroupHolder)?.proxyGroup ?: return 0
+                val holder = viewHolder as? GroupHolder ?: return 0
+                val proxyGroup = holder.proxyGroup
                 if (activity.duplicateGroupSession.state.value.showResults || searchState.isOpen || groupAdapter.savingOrder ||
-                    proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating ||
+                    proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating || holder.isReturningFromSwipe ||
                     awaitingSwipe.isNotEmpty() || pendingGroupDeletion.hiddenIds.isNotEmpty()) {
                     return 0
                 }
@@ -337,33 +351,30 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 super.onSelectedChanged(viewHolder, actionState)
             }
 
-            override fun onChildDraw(
-                c: Canvas, recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder,
-                dX: Float, dY: Float, actionState: Int, isCurrentlyActive: Boolean,
-            ) {
-                // Keep part of the card visible while the asynchronous preview runs. The
-                // normal swipe threshold/velocity still uses ItemTouchHelper's raw distance.
-                val limit = viewHolder.itemView.width * .66f
-                val offset = if (actionState == ItemTouchHelper.ACTION_STATE_SWIPE) dX.coerceIn(-limit, limit) else dX
-                super.onChildDraw(c, recyclerView, viewHolder, offset, dY, actionState, isCurrentlyActive)
-            }
-
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
                 val holder = viewHolder as? GroupHolder ?: return
                 val id = holder.proxyGroup.id
                 val adapter = groupAdapter
                 val swipe = Any()
                 awaitingSwipe[holder] = swipe
-                // A successful swipe recovery remains in ItemTouchHelper until the view detaches.
-                // Use its public detach callback to remove that recovery, then force a real bind.
-                fun restore() {
+
+                fun restore(animate: Boolean) {
                     if (awaitingSwipe[holder] !== swipe || holder.proxyGroup.id != id) return
-                    if (holder.itemView.parent === groupListView) {
-                        touchHelper?.onChildViewDetachedFromWindow(holder.itemView)
-                    }
                     awaitingSwipe.remove(holder)
-                    adapter.rebindGroup(id)
+                    val card = holder.itemView
+                    if (card.parent !== groupListView) return
+                    val helper = touchHelper ?: return
+                    val offset = card.translationX
+                    // Release only this finished swipe; otherwise ItemTouchHelper continues
+                    // drawing it offscreen. Start the return at that same signed offset.
+                    helper.onChildViewDetachedFromWindow(card)
+                    if (animate && adapter.groupAt(holder.bindingAdapterPosition)?.id == id) {
+                        holder.returnFromSwipe(offset)
+                    }
                 }
+
+                // Keep ItemTouchHelper's original full-width exit. The I/O preview starts
+                // after that exit, without holding a partially visible card or rebinding it.
                 viewLifecycleOwner.lifecycleScope.launch {
                     val allowed = try {
                         DurableDeleteManager.previewGroupDeletion(id)
@@ -373,14 +384,16 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                         Logs.w(e)
                         false
                     }
-                    if (!adapter.isAttached() || activity.duplicateGroupSession.state.value.showResults) {
-                        if (adapter.isAttached()) restore()
+                    if (!adapter.isAttached()) return@launch
+                    if (activity.duplicateGroupSession.state.value.showResults) {
+                        restore(animate = false)
                         return@launch
                     }
-                    if (allowed && pendingGroupDeletion.stage(id)) return@launch
-                    restore()
-                    if (!allowed && pendingGroupDeletion.count == 0) {
-                        snackbar(R.string.durable_delete_unavailable).show()
+                    if (allowed) {
+                        if (!pendingGroupDeletion.stage(id)) restore(animate = false)
+                    } else {
+                        restore(animate = true)
+                        if (pendingGroupDeletion.count == 0) snackbar(R.string.durable_delete_unavailable).show()
                     }
                 }
             }
@@ -498,35 +511,78 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
     }
 
+    private fun detailAdapter() = duplicateReview?.detailList?.adapter as? DuplicateDetailAdapter
+
     private inner class DuplicateDetailAdapter(private val match: Match) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         private val members = listOf<Member?>(match.primary, null) + match.duplicates
-        private var groups = groupAdapter.allGroups.associateBy { it.id }
+        private val positions = members.mapIndexedNotNull { index, member -> member?.id?.let { it to index } }.toMap()
+        private val rows = mutableMapOf<Long, GroupRow.Card>()
+        private val dirty = linkedSetOf<Long>()
+        private var list: RecyclerView? = null
         private var load: Job? = null
 
         init { setHasStableIds(true) }
 
         override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+            list = recyclerView
+            refresh()
+        }
+
+        override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+            list = null
+            load?.cancel()
+            load = null
+            dirty.clear()
+        }
+
+        fun groupAt(position: Int): ProxyGroup? {
+            val owner = list ?: return null
+            val state = activity.duplicateGroupSession.state.value
+            if (!owner.isShown || state.detail !== match || !state.showResults || state.deleting) return null
+            val member = members.getOrNull(position) ?: return null
+            return rows[member.id]?.group
+        }
+
+        fun forEachAttachedCard(action: (GroupHolder) -> Unit) {
+            val owner = list ?: return
+            for (child in owner.children) (owner.getChildViewHolder(child) as? GroupHolder)?.let(action)
+        }
+
+        fun refresh(id: Long? = null) {
+            val owner = list ?: return
+            if (id == null) dirty.addAll(positions.keys) else if (id in positions) dirty.add(id) else return
+            if (load?.isActive == true) return
             load = viewLifecycleOwner.lifecycleScope.launch {
-                try {
-                    val latest = withContext(Dispatchers.IO) {
-                        members.filterNotNull().mapNotNull { member ->
-                            SagerDatabase.groupDao.getById(member.id)?.let { group -> member.id to group }
-                        }.toMap()
+                while (dirty.isNotEmpty()) {
+                    val ids = dirty.toList()
+                    dirty.clear()
+                    val latest = try {
+                        withContext(Dispatchers.IO) {
+                            ids.associateWith { groupId ->
+                                SagerDatabase.groupDao.getById(groupId)?.let { group ->
+                                    GroupRow.Card(group, SagerDatabase.proxyDao.countByGroup(groupId))
+                                }
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep the last available cards without exposing DAO errors or subscription fields.
+                        continue
                     }
-                    if (recyclerView.adapter !== this@DuplicateDetailAdapter) return@launch
-                    groups = latest
-                    notifyItemRangeChanged(0, itemCount)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // Keep the cached cards without exposing DAO errors or subscription fields.
+                    if (list !== owner || owner.adapter !== this@DuplicateDetailAdapter) return@launch
+                    latest.forEach { (groupId, row) ->
+                        if (row == null) rows.remove(groupId) else rows[groupId] = row
+                        // Publish even when metadata compares equal (subscription/visual fields may change).
+                        notifyItemChanged(positions.getValue(groupId))
+                    }
                 }
             }
         }
 
-        override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
-            load?.cancel()
-            load = null
+        fun refreshProgress(id: Long) {
+            if (id !in positions) return
+            forEachAttachedCard { card -> if (card.itemId == id) card.bindProgress() }
         }
 
         override fun getItemCount() = members.size
@@ -546,12 +602,20 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val member = members[position] ?: return
             val card = holder as GroupHolder
-            val group = groups[member.id]
-            if (group == null) {
+            val row = rows[member.id]
+            if (row == null) {
                 card.bindUnavailableReview(member)
             } else {
-                card.bind(group, member.count.toLong()) { activity.openDuplicateGroup(match, member.id) }
+                card.bind(row.group, row.count) { id -> activity.openDuplicateGroup(match, id) }
             }
+        }
+
+        override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+            (holder as? GroupHolder)?.bindProgress(animate = false)
+        }
+
+        override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+            (holder as? GroupHolder)?.detach()
         }
 
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
@@ -834,7 +898,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     /** Build a single resolver snapshot for a deliberate group export. */
-    private suspend fun groupExport(groupId: Long): Pair<String, Int> {
+    private suspend fun groupExport(groupId: Long, clipboardOnly: Boolean = false): Pair<String?, Int> {
         val context = requireContext().applicationContext
         val hideFailed = DataStore.hideFailedNodeCards
         val customFilter = DataStore.customNodeFilterEnabled
@@ -843,15 +907,24 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 ?: error("The selected group no longer exists")
             val blocked = if (customFilter) nodeFilterKeywords(context) else emptyList()
             val selection = GroupExportSelection(groupId, null, emptySet(), hideFailed, blocked)
+            val dao = SagerDatabase.proxyDao
+            if (clipboardOnly && !GroupClipboardExport.canEncode(dao.countByGroup(groupId))) return@withContext null to 0
+            val rows = dao.getByGroup(groupId)
+            // The group-card limit uses the full count; filters still control file contents.
+            if (clipboardOnly && !GroupClipboardExport.canEncode(rows.size.toLong())) return@withContext null to 0
+            val nodes = rows.filter { node ->
+                selection.includes(node.id, node.groupId, node.status, node::displayName)
+            }
             val snapshot = NodeShareExport(group.effectiveNodeDnsList())
             val links = mutableListOf<String>()
-            for (node in SagerDatabase.proxyDao.getByGroup(groupId)) {
+            for (node in nodes) {
                 currentCoroutineContext().ensureActive()
-                if (selection.includes(node.id, node.groupId, node.status, node::displayName)) {
-                    snapshot.link(node).takeIf(String::isNotBlank)?.let(links::add)
-                }
+                snapshot.link(node).takeIf(String::isNotBlank)?.let(links::add)
             }
-            links.joinToString("\n") to snapshot.unresolvedCount
+            val payload = if (clipboardOnly) GroupClipboardExport.payloadOrNull(nodes.size.toLong()) {
+                links.joinToString("\n")
+            } else links.joinToString("\n")
+            payload to snapshot.unresolvedCount
         }
     }
 
@@ -865,7 +938,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 try {
                     val (links, unresolved) = groupExport(groupId)
                     withContext(Dispatchers.IO) {
-                        checkNotNull(resolver.openOutputStream(data)).bufferedWriter().use { it.write(links) }
+                        checkNotNull(resolver.openOutputStream(data)).bufferedWriter().use { it.write(checkNotNull(links)) }
                     }
                     if (isAdded) showGroupExportResult(true, unresolved)
                 } catch (e: CancellationException) {
@@ -875,6 +948,20 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
             }
         }
+
+    private fun openGroupExportDocument(groupId: Long, name: String) {
+        if (pendingExportGroupId != null || view == null || isHidden || !isResumed) return
+        pendingExportGroupId = groupId
+        try {
+            exportProfiles.launch(groupExportFileName(name, "TXT"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            pendingExportGroupId = null
+            snackbar(R.string.file_manager_missing).show()
+        } catch (_: SecurityException) {
+            pendingExportGroupId = null
+            snackbar(R.string.file_manager_missing).show()
+        }
+    }
 
     /** Report partial export separately from a successful file or clipboard operation. */
     private fun showGroupExportResult(success: Boolean, unresolved: Int) {
@@ -959,11 +1046,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         internal fun isAttached(): Boolean = view != null && groupListView.adapter === this
-
-        internal fun rebindGroup(id: Long) {
-            val index = rows.indexOfFirst { it.id == id }
-            if (index >= 0) notifyItemChanged(index)
-        }
 
         internal fun forgetRemovedGroups(ids: Set<Long>) {
             if (ids.isEmpty()) return
@@ -1170,10 +1252,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             reload()
         }
 
-        override suspend fun groupRemoved(groupId: Long) = reload()
+        override suspend fun groupRemoved(groupId: Long) = groupMembershipChanged(groupId)
 
         override suspend fun groupUpdated(group: ProxyGroup) {
             onMainDispatcher {
+                detailAdapter()?.refresh(group.id)
                 if (!isAttached() || moving || savingOrder) return@onMainDispatcher
                 reload()
                 if (isAttached()) updateProgress(group.id)
@@ -1182,14 +1265,22 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         override suspend fun groupUpdated(groupId: Long) {
             onMainDispatcher {
-                if (!isAttached()) return@onMainDispatcher
                 // Update callbacks can be per-node progress; avoid recounting on these callbacks.
-                if (groupId !in GroupUpdater.updating) reload()
+                val updating = groupId in GroupUpdater.updating
+                detailAdapter()?.let { detail ->
+                    if (!updating) detail.refresh(groupId)
+                    detail.refreshProgress(groupId)
+                }
+                if (!isAttached()) return@onMainDispatcher
+                if (!updating) reload()
                 if (isAttached()) updateProgress(groupId)
             }
         }
 
-        override suspend fun groupMembershipChanged(groupId: Long) = reload()
+        override suspend fun groupMembershipChanged(groupId: Long) {
+            onMainDispatcher { detailAdapter()?.refresh(groupId) }
+            reload()
+        }
 
         fun refreshAttachedProgress() {
             if (!isAttached()) return
@@ -1219,17 +1310,14 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             binding.groupSubscriptionAction, binding.groupSubscriptionUpdate, binding.groupSubscriptionCancel,
         )
         val subscriptionUpdateProgress = binding.subscriptionUpdateProgress
-        private var optionsPopup: FlMenuPopup? = null
+        internal var optionsPopup: FlMenuPopup? = null
+            private set
         private var liveUpdateState: UpdateState? = null
         private var menuRevision = 0L
 
         init {
             binding.groupUpdate.isGone = true // Only the shared profile-move picker uses this button.
-            if (reviewOnly) {
-                binding.groupSubscriptionAction.isGone = true
-                binding.groupSubscriptionAction.isClickable = false
-                binding.groupSubscriptionAction.isFocusable = false
-            } else binding.groupSubscriptionAction.setOnClickListener {
+            binding.groupSubscriptionAction.setOnClickListener {
                 val group = boundGroup() ?: return@setOnClickListener
                 if (group.type != GroupType.SUBSCRIPTION) return@setOnClickListener
                 val state = GroupUpdater.updateStates.value[group.id]
@@ -1246,7 +1334,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         private fun boundGroup(): ProxyGroup? {
-            val current = groupAdapter.groupAt(bindingAdapterPosition) ?: return null
+            if (!::proxyGroup.isInitialized) return null
+            val current = when (val adapter = bindingAdapter) {
+                is GroupAdapter -> adapter.groupAt(bindingAdapterPosition)
+                is DuplicateDetailAdapter -> adapter.groupAt(bindingAdapterPosition)
+                else -> null
+            } ?: return null
             return current.takeIf { it.id == proxyGroup.id && itemId == it.id }
         }
 
@@ -1256,7 +1349,26 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             optionsPopup = null
         }
 
+        private var swipeReturn: ObjectAnimator? = null
+        internal val isReturningFromSwipe: Boolean get() = swipeReturn != null
+
+        internal fun returnFromSwipe(offset: Float) {
+            if (offset == 0f) return
+            groupAnimator.takeForTouch(this)
+            itemView.translationX = offset
+            swipeReturn = ObjectAnimator.ofFloat(itemView, View.TRANSLATION_X, offset, 0f).apply {
+                duration = groupAnimator.removeDuration
+                doOnEnd {
+                    swipeReturn = null
+                    itemView.translationX = 0f
+                    groupAnimator.releaseFromTouch(this@GroupHolder)
+                }
+            }
+            swipeReturn?.start()
+        }
+
         fun detach() {
+            swipeReturn?.cancel()
             dismissOptions()
             subscriptionAction.finishMotion()
         }
@@ -1288,10 +1400,18 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
                 R.id.action_export_clipboard -> {
                     val groupId = menuGroup.id
+                    val name = menuGroup.displayName()
                     viewLifecycleOwner.lifecycleScope.launch {
                         try {
-                            val (links, unresolved) = groupExport(groupId)
-                            if (isAdded) showGroupExportResult(SagerNet.trySetPrimaryClip(links), unresolved)
+                            val (links, unresolved) = groupExport(groupId, clipboardOnly = true)
+                            if (view == null || isHidden || !isResumed) return@launch
+                            if (links?.isEmpty() == true) {
+                                snackbar(R.string.group_export_yaml_empty).show()
+                                return@launch
+                            }
+                            GroupClipboardExport.deliver(links, openFile = { openGroupExportDocument(groupId, name) }) { payload ->
+                                showGroupExportResult(SagerNet.trySetPrimaryClip(payload), unresolved)
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1301,11 +1421,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 }
 
                 R.id.action_export_file -> {
-                    pendingExportGroupId = menuGroup.id
-                    startFilesForResult(exportProfiles, groupExportFileName(menuGroup.displayName(), "TXT"))
+                    openGroupExportDocument(menuGroup.id, menuGroup.displayName())
                 }
 
                 R.id.action_clear -> {
+                    if (reviewOnly || !item.isEnabled) return false
                     MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.confirm)
                         .setMessage(R.string.clear_profiles_message)
                         .setPositiveButton(R.string.yes) { _, _ ->
@@ -1333,25 +1453,24 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             optionsButton.isGone = true
         }
 
-        fun bind(group: ProxyGroup, count: Long?, reviewJump: (() -> Unit)? = null) {
+        fun bind(group: ProxyGroup, count: Long?, reviewJump: ((Long) -> Unit)? = null) {
             val sameGroup = ::proxyGroup.isInitialized && proxyGroup.id == group.id && proxyGroup.type == group.type
             if (!sameGroup) recycle()
             proxyGroup = group
 
             val isSubscription = proxyGroup.type == GroupType.SUBSCRIPTION
-            editButton.isGone = reviewOnly || proxyGroup.ungrouped
-            optionsButton.isGone = reviewOnly
+            editButton.isGone = proxyGroup.ungrouped
+            optionsButton.isGone = false
             val name = proxyGroup.displayName()
             groupName.text = if (reviewOnly) name.duplicateGroupDisplayName() else name
             groupJump.isGone = if (reviewOnly) reviewJump == null else proxyGroup.ungrouped
-            if (reviewOnly) {
-                groupJump.setOnClickListener { reviewJump?.invoke() }
-            } else {
-                itemView.setOnClickListener { }
-                groupJump.setOnClickListener { activity.openConfigurationGroup(group.id) }
-                bindNormalActions()
-                bindProgress(animate = sameGroup)
+            if (!reviewOnly) itemView.setOnClickListener { }
+            groupJump.setOnClickListener {
+                val current = boundGroup() ?: return@setOnClickListener
+                if (reviewJump != null) reviewJump(current.id) else activity.openConfigurationGroup(current.id)
             }
+            bindActions()
+            bindProgress(animate = sameGroup)
 
             val subscription = proxyGroup.subscription
             val details = subscription?.takeIf { isSubscription }?.let {
@@ -1392,7 +1511,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             if (!TextUtils.equals(groupStatus.text, status)) groupStatus.text = status
         }
 
-        private fun bindNormalActions() {
+        private fun bindActions() {
             editButton.setOnClickListener {
                 val current = boundGroup() ?: return@setOnClickListener
                 if (current.id in GroupUpdater.updating) return@setOnClickListener
@@ -1408,6 +1527,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 val revision = menuRevision
                 val popup = PopupMenu(requireContext(), it)
                 popup.menuInflater.inflate(R.menu.group_action_menu, popup.menu)
+                if (reviewOnly) popup.menu.findItem(R.id.action_clear)?.isEnabled = false
                 if (current.type != GroupType.SUBSCRIPTION) {
                     popup.menu.removeItem(R.id.action_share_subscription)
                 }
@@ -1422,7 +1542,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         }
 
         fun bindProgress(animate: Boolean = true) {
-            if (reviewOnly || !::proxyGroup.isInitialized) return
+            if (!::proxyGroup.isInitialized || (reviewOnly && optionsButton.isGone)) return
             val id = proxyGroup.id
             val state = GroupUpdater.updateStates.value[id].takeIf { proxyGroup.type == GroupType.SUBSCRIPTION }
             val locked = state != null || id in GroupUpdater.updating

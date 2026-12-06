@@ -50,8 +50,10 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var selectedProxy by configurationStore.long(Key.PROFILE_ID)
     var selectedGroup by configurationStore.long(Key.PROFILE_GROUP) { currentGroupId() } // "ungrouped" group id = 1
 
-    // only in bg process
+    // only in bg process; also read by native callbacks and worker threads
+    @Volatile
     var vpnService: VpnService? = null
+    @Volatile
     var baseService: BaseService.Interface? = null
 
     // main

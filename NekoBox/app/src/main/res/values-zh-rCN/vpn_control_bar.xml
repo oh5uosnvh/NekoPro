@@ -2,6 +2,10 @@
 <resources>
     <string name="vpn_bar_start">启动 VPN</string>
     <string name="vpn_bar_stop">关闭 VPN</string>
+    <string name="vpn_bar_proxy_start">启动本地代理</string>
+    <string name="vpn_bar_proxy_stop">关闭本地代理</string>
+    <string name="vpn_tun_not_established">Android VPN 隧道未建立。</string>
+    <string name="vpn_tun_required">VPN 模式要求最终配置中恰好有一个 TUN 入站。</string>
     <string name="vpn_bar_idle">未连接</string>
     <string name="vpn_bar_connecting">连接中</string>
     <string name="vpn_bar_connected">已连接</string>

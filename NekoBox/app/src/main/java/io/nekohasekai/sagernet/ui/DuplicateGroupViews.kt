@@ -17,7 +17,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
@@ -28,7 +27,9 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.shape.ShapeAppearanceModel
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
@@ -78,7 +79,10 @@ internal class DuplicateGroupReviewViews(
         gravity = Gravity.CENTER
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val retry = AppCompatButton(context).apply {
+    private val retry = MaterialButton(context).apply {
+        id = R.id.duplicate_group_rescan
+        shapeAppearanceModel = shapeAppearanceModel.toBuilder()
+            .setAllCornerSizes(ShapeAppearanceModel.PILL).build()
         setText(R.string.duplicate_group_rescan)
         setOnClickListener { session.rescan() }
     }
@@ -208,12 +212,12 @@ internal class DuplicateGroupReviewViews(
             update()
             from.forEachIndexed { i, view ->
                 view.importantForAccessibility = accessibility[i]
-                ContentMotion.apply(view, 1f)
+                UiPageMotion.apply(view, 1f)
             }
         }
         settleMotion = {
             reveal()
-            to.forEach { ContentMotion.apply(it, 1f) }
+            to.forEach { UiPageMotion.apply(it, 1f) }
         }
         val exit = ContentMotion.EXIT_MS
         val enter = ContentMotion.ENTER_MS
@@ -224,11 +228,11 @@ internal class DuplicateGroupReviewViews(
                 val elapsed = it.animatedValue as Float
                 if (elapsed < exit) {
                     val remaining = 1f - ContentMotion.easing.getInterpolation(elapsed / exit)
-                    from.forEach { view -> ContentMotion.apply(view, remaining) }
+                    from.forEach { view -> UiPageMotion.apply(view, remaining) }
                 } else {
                     reveal()
                     val fraction = ((elapsed - exit) / enter).coerceIn(0f, 1f)
-                    to.forEach { view -> ContentMotion.apply(view, ContentMotion.easing.getInterpolation(fraction)) }
+                    to.forEach { view -> UiPageMotion.apply(view, ContentMotion.easing.getInterpolation(fraction)) }
                 }
             }
             addListener(object : AnimatorListenerAdapter() {

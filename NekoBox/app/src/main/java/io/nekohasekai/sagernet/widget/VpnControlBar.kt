@@ -213,15 +213,22 @@ class VpnControlBar @JvmOverloads constructor(
         panel.isFocusable = canTest
     }
 
-    fun renderState(next: BaseService.State, failed: Boolean = false, pendingStart: Boolean = false) {
+    fun renderState(next: BaseService.State, failed: Boolean = false, pendingStart: Boolean = false,
+                    proxyOnly: Boolean = false, canStopService: Boolean = next.canStop) {
         val starting = next == BaseService.State.Connecting || pendingStart
-        val running = starting || next.connected
+        val running = starting || canStopService
         toggle.setRunning(running)
         toggle.isEnabled = !pendingStart && next != BaseService.State.Stopping
-        toggle.contentDescription = context.getString(if (running) R.string.vpn_bar_stop else R.string.vpn_bar_start)
+        toggle.contentDescription = context.getString(when {
+            proxyOnly && running -> R.string.vpn_bar_proxy_stop
+            proxyOnly -> R.string.vpn_bar_proxy_start
+            running -> R.string.vpn_bar_stop
+            else -> R.string.vpn_bar_start
+        })
         val statusText = context.getString(when {
             failed -> R.string.vpn_bar_failed
             starting -> R.string.vpn_bar_connecting
+            next.connected && proxyOnly -> R.string.service_mode_proxy
             next.connected -> R.string.vpn_bar_connected
             next == BaseService.State.Stopping -> R.string.vpn_bar_stopping
             else -> R.string.vpn_bar_idle

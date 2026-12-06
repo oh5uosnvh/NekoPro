@@ -13,7 +13,7 @@
     <string name="built_in_templates_save_failed">Could not save the template</string>
     <string name="large_editor_close">Close editor</string>
 
-    <style name="ThemeOverlay.NekoPro.LargeEditorSheet" parent="">
+    <style name="ThemeOverlay.NekoPro.BottomChoiceSheet" parent="">
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
@@ -22,9 +22,18 @@
         <item name="android:windowAnimationStyle">@style/Animation.NekoPro.BottomSheet</item>
     </style>
 
+    <style name="ThemeOverlay.NekoPro.LargeEditorSheet" parent="ThemeOverlay.NekoPro.BottomChoiceSheet">
+        <item name="android:windowAnimationStyle">@style/Animation.UiUnified.LargeEditor</item>
+    </style>
+
     <style name="Animation.NekoPro.BottomSheet" parent="">
-        <item name="android:windowEnterAnimation">@anim/large_editor_sheet_enter</item>
-        <item name="android:windowExitAnimation">@anim/large_editor_sheet_exit</item>
+        <item name="android:windowEnterAnimation">@anim/bottom_choice_sheet_enter</item>
+        <item name="android:windowExitAnimation">@anim/bottom_choice_sheet_exit</item>
+    </style>
+
+    <style name="Animation.UiUnified.LargeEditor" parent="">
+        <item name="android:windowEnterAnimation">@anim/ui_unified_large_editor_enter</item>
+        <item name="android:windowExitAnimation">@anim/ui_unified_large_editor_exit</item>
     </style>
 
 </resources>

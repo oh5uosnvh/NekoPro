@@ -1,8 +1,13 @@
 package io.nekohasekai.sagernet.bg.proto
 
+import io.nekohasekai.sagernet.Key
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.ServiceNotification
 import io.nekohasekai.sagernet.database.ProxyEntity
+import io.nekohasekai.sagernet.fmt.buildConfig
+import io.nekohasekai.sagernet.fmt.tunnelInboundCount
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import kotlinx.coroutines.runBlocking
 
@@ -19,7 +24,14 @@ class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = 
     var looper: TrafficLooper? = null
 
     override fun buildConfig() {
-        super.buildConfig()
+        val mode = service?.serviceMode
+        if (mode == null || !notTmp) super.buildConfig()
+        else {
+            config = buildConfig(profile, serviceMode = mode)
+            if (mode == Key.MODE_VPN) config.config.tunnelInboundCount()?.let { count ->
+                check(count == 1) { SagerNet.application.getString(R.string.vpn_tun_required) }
+            }
+        }
         lastSelectorGroupId = super.config.selectorGroupId
     }
 

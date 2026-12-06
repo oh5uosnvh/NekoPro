@@ -32,6 +32,19 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class VpnControlBarInstrumentedTest {
+    @Test fun proxyOnlyDoesNotClaimToBeAVpn() = runOnMain { bar ->
+        val status = bar.findViewById<TextView>(R.id.vpn_bar_status)
+        val toggle = bar.findViewById<View>(R.id.vpn_bar_toggle)
+        bar.renderState(BaseService.State.Stopped, proxyOnly = true)
+        assertEquals(bar.context.getString(R.string.vpn_bar_proxy_start), toggle.contentDescription)
+        bar.renderState(BaseService.State.Connected, proxyOnly = true)
+        assertEquals(bar.context.getString(R.string.service_mode_proxy), status.text.toString())
+        assertEquals(bar.context.getString(R.string.vpn_bar_proxy_stop), toggle.contentDescription)
+        bar.renderState(BaseService.State.Connected)
+        assertEquals(bar.context.getString(R.string.vpn_bar_connected), status.text.toString())
+        assertEquals(bar.context.getString(R.string.vpn_bar_stop), toggle.contentDescription)
+    }
+
     @Test fun ratesKeepTheirColumnsAndStatusAlignsWithMilliseconds() = runOnMain { bar ->
         bar.renderState(BaseService.State.Connected)
         for (width in listOf(320, 360, 412, 600)) {

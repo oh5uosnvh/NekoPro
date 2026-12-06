@@ -65,12 +65,13 @@ class TopologyUiWiringTest {
         assertEquals("io.nekohasekai.sagernet.widget.ProfileNameTextView", views.getValue("profile_name").tagName)
         assertTrue(children("title_row").containsAll(listOf("traffic_text", "edit", "double_column_menu", "share", "remove")))
         val actions = source.substringAfter("private fun bindActions(")
-        assertTrue(actions.contains("val showActions = !select && !isDuplicateBrowse"))
+        assertTrue(actions.contains("val showActions = !select\n"))
         assertTrue(actions.contains("dualColumnMenu.isVisible = showActions && isDualColumn"))
         assertTrue(actions.contains("editButton.isVisible = showActions && !isDualColumn"))
         assertTrue(actions.contains("removeButton.isVisible = showActions && !isDualColumn"))
         assertFalse(views.keys.any { it.startsWith("profile_speed") || it.startsWith("profile_action") })
-        assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = adapter.groupList.getOrNull(groupPager.currentItem)?.id)"))
+        assertTrue(source.contains("val displayedId = review?.displayedGroupId ?: adapter.groupList.getOrNull(groupPager.currentItem)?.id"))
+        assertTrue(source.contains("PrivateDnsDialogHelper.showForCurrentGroup(this, groupId = displayedId)"))
     }
 
 }

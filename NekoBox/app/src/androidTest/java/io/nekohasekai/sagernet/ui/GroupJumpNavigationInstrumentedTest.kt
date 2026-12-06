@@ -21,7 +21,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
-    @Test fun jumpButtonSlidesRightBeforeChangingPagerOrSelection() = verifyJump(interrupt = false)
+    @Test fun jumpButtonFadesAndShrinksBeforeChangingPagerOrSelection() = verifyJump(interrupt = false)
 
     @Test fun aNewDestinationCancelsThePendingGroupSelection() = verifyJump(interrupt = true)
 
@@ -71,7 +71,7 @@ class GroupJumpNavigationInstrumentedTest {
                     button = row.findViewById(R.id.group_jump)
                     true
                 }
-                var observedRightwardMovement = false
+                var observedFade = false
                 var navigatedAway = false
                 var expectAnimation = true
                 scenario.onActivity { host ->
@@ -88,8 +88,11 @@ class GroupJumpNavigationInstrumentedTest {
                         assertEquals(source.id, visibleId)
                         assertEquals(source.id, selectedTabId)
                         assertEquals(source.id, DataStore.selectedGroup)
-                        if (outgoing.translationX > 0f && outgoing.translationX < outgoing.width) {
-                            observedRightwardMovement = true
+                        assertEquals(0f, outgoing.translationX, 0f)
+                        if (outgoing.alpha in 0.05f..0.95f && outgoing.scaleX < 1f) {
+                            assertEquals(outgoing.scaleX, outgoing.scaleY, .001f)
+                            assertTrue(outgoing.scaleX >= UiPageMotion.MIN_SCALE)
+                            observedFade = true
                             if (interrupt) {
                                 host.displayFragmentWithId(R.id.nav_settings)
                                 navigatedAway = true
@@ -102,7 +105,12 @@ class GroupJumpNavigationInstrumentedTest {
                     } else !host.pageSlideTransition.isRunning && visibleId == target.id &&
                         selectedTabId == target.id && DataStore.selectedGroup == target.id
                 }
-                if (expectAnimation) assertTrue("Group screen never moved left to right", observedRightwardMovement)
+                if (expectAnimation) assertTrue("Group screen never shrank and faded", observedFade)
+                scenario.onActivity {
+                    assertEquals(1f, outgoing.alpha, 0f)
+                    assertEquals(1f, outgoing.scaleX, 0f)
+                    assertEquals(1f, outgoing.scaleY, 0f)
+                }
                 if (navigatedAway) assertEquals(source.id, DataStore.selectedGroup)
             }
         } finally {

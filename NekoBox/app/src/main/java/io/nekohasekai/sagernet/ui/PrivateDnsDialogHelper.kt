@@ -178,6 +178,9 @@ object PrivateDnsDialogHelper {
         onSaved: (() -> Unit)? = null,
     ) = showGroupEditor(activity, groupId, false, autoInspectDns, { _, _ -> onSaved?.invoke() })
 
+    internal fun showManagerForReview(activity: AppCompatActivity, groupId: Long, isCurrent: () -> Boolean) =
+        showGroupEditor(activity, groupId, false, false, null, isCurrent = isCurrent)
+
     internal fun showManagerForEditor(
         activity: AppCompatActivity,
         groupId: Long,
@@ -194,13 +197,14 @@ object PrivateDnsDialogHelper {
         editorSource: LocalGroupDnsSource? = null,
         fromEditor: Boolean = false,
         requireClash: Boolean = false,
+        isCurrent: (() -> Boolean)? = null,
     ) {
         activity.lifecycleScope.launch {
             val group = withContext(Dispatchers.IO) { SagerDatabase.groupDao.getById(groupId) } ?: return@launch
             val target = withContext(Dispatchers.IO) {
                 loadTarget(group, editorSource, fromEditor, includeHosts = hosts, requireClash = requireClash)
             } ?: return@launch
-            if (activity.isFinishing || activity.isDestroyed) return@launch
+            if (activity.isFinishing || activity.isDestroyed || isCurrent?.invoke() == false) return@launch
             presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved)
         }
     }

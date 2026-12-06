@@ -24,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.OverScroller
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.annotation.StyleRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDialog
 import androidx.appcompat.widget.AppCompatEditText
@@ -53,7 +54,8 @@ internal open class RoundedBottomSheet(
     private val anchor: View? = null,
     private val heightFraction: Float = 1f,
     private val parentSheet: RoundedBottomSheet? = null,
-) : AppCompatDialog(activity, R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
+    @StyleRes theme: Int = R.style.ThemeOverlay_NekoPro_BottomChoiceSheet,
+) : AppCompatDialog(activity, theme) {
     private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
     private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
     private val screenPosition = IntArray(2)
@@ -329,7 +331,7 @@ internal class LargeEditorSheet(
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
     centerTitle: Boolean = false,
-) : RoundedBottomSheet(activity, title, anchor) {
+) : RoundedBottomSheet(activity, title, anchor, theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
     private val ink = activity.editorColor(R.color.surge_text_primary)
     private val inset = activity.editorDp(16)
     private val buttonSize = activity.editorDp(48)

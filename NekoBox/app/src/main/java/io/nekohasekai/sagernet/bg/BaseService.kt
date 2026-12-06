@@ -8,6 +8,7 @@ import android.os.*
 import android.widget.Toast
 import io.nekohasekai.sagernet.Action
 import io.nekohasekai.sagernet.BootReceiver
+import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ISagerNetService
@@ -63,7 +64,11 @@ class BaseService {
     interface ExpectedException
 
     class Data internal constructor(private val service: Interface) {
+        @Volatile
         var state = State.Stopped
+
+        val serviceMode: String get() = service.serviceMode
+        val vpnEstablished: Boolean get() = state == State.Connected && service.vpnEstablished
         var proxy: ProxyInstance? = null
         var notification: ServiceNotification? = null
 
@@ -120,7 +125,7 @@ class BaseService {
         }
     }
 
-    class Binder(private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
+    class Binder(@Volatile private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
         AutoCloseable {
         val callbackIdMap = ConcurrentHashMap<IBinder, Int>()
 
@@ -135,6 +140,8 @@ class BaseService {
 
         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
         override fun getProfileName(): String = data?.proxy?.displayProfileName ?: "Idle"
+        override fun getServiceMode(): String = data?.serviceMode.orEmpty()
+        override fun isVpnEstablished(): Boolean = data?.vpnEstablished == true
 
         override fun registerCallback(cb: ISagerNetServiceCallback, id: Int) {
             if (id == SagerConnection.CONNECTION_ID_RESTART_BG) {
@@ -172,8 +179,11 @@ class BaseService {
         }
 
         override fun urlTest(): Int {
-            val proxy = data?.proxy
-            if (proxy == null || !proxy.isInitialized()) {
+            val data = data ?: error("core not started")
+            val proxy = data.proxy
+            if (data.state != State.Connected || (data.serviceMode == Key.MODE_VPN && !data.vpnEstablished) ||
+                proxy == null || !proxy.isInitialized()
+            ) {
                 error("core not started")
             }
             try {
@@ -206,6 +216,10 @@ class BaseService {
     interface Interface {
         val data: Data
         val tag: String
+        val serviceMode: String
+        val vpnEstablished: Boolean get() = false
+        fun verifyStartup() {}
+        fun invalidateStartup() {}
         fun createNotification(profileName: String): ServiceNotification
 
         fun onBind(intent: Intent): IBinder? =
@@ -273,7 +287,8 @@ class BaseService {
         }
 
         fun stopRunner(restart: Boolean = false, msg: String? = null) {
-            DataStore.baseService = null
+            if (DataStore.baseService === this) DataStore.baseService = null
+            invalidateStartup()
 
             if (data.state == State.Stopping) {
                 // WHY: Honor explicit user Stop (`restart = false`) even if a reload had previously
@@ -292,10 +307,10 @@ class BaseService {
             data.serviceScope.launch {
                 data.connectingJob?.cancelAndJoin() // ensure stop connecting first
                 // run blocking teardown off the main thread
+                // Never strand State.Stopping if native close or plugin teardown fails.
                 withContext(Dispatchers.IO) {
-                    killProcesses()
+                    runCatching { killProcesses() }.onFailure { Logs.w(it) }
                 }
-                DataStore.vpnService = null
                 val data = data
                 if (data.closeReceiverRegistered) {
                     unregisterReceiver(data.receiver)
@@ -363,9 +378,23 @@ class BaseService {
         }
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+            this as Service
+            val data = data
+            if (DataStore.serviceMode != serviceMode) {
+                // An old explicit intent can arrive after the user switches modes.
+                // Satisfy the FGS start contract without publishing state for an inactive service.
+                if (data.notification == null) data.notification = createNotification("").apply { showImmediate() }
+                if (data.state == State.Stopped) {
+                    data.notification?.destroy()
+                    data.notification = null
+                    stopSelf(startId)
+                } else {
+                    stopRunner()
+                }
+                return Service.START_NOT_STICKY
+            }
             DataStore.baseService = this
 
-            val data = data
             if (data.state != State.Stopped) {
                 // WHY: If `startForegroundService()` was called while `State.Stopping` had already
                 // destroyed the previous notification, we MUST call `startForeground()` synchronously
@@ -439,12 +468,16 @@ class BaseService {
                     }
 
                     startProcesses()
+                    lateInit()
                     if (startGeneration != data.generation || data.state != State.Connecting) {
                         throw CancellationException("stale service start")
                     }
+                    if (DataStore.serviceMode != serviceMode) {
+                        stopRunner()
+                        return@launch
+                    }
+                    verifyStartup()
                     data.changeState(State.Connected)
-
-                    lateInit()
                 } catch (_: CancellationException) { // if the job was cancelled, it is canceller's responsibility to call stopRunner
                 } catch (_: UnknownHostException) {
                     stopRunner(false, getString(R.string.invalid_server))

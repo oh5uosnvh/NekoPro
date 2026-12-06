@@ -3,9 +3,11 @@ package io.nekohasekai.sagernet.ui
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.view.View
-import android.view.animation.DecelerateInterpolator
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.widget.motionEnabled
 
 /** FragmentManager owns the effects; each navigation owns its own completion. */
 internal class PageSlideTransition {
@@ -34,19 +36,18 @@ internal class PageSlideTransition {
     }
 
     fun create(view: View, enter: Boolean, nextAnim: Int): Animator? {
-        val direction = when (nextAnim) {
-            R.animator.page_slide_forward -> 1f
-            R.animator.page_slide_backward -> -1f
-            else -> return null
-        }
-        val width = (view.parent as? View)?.width?.takeIf { it > 0 }
-            ?: view.width.takeIf { it > 0 } ?: view.resources.displayMetrics.widthPixels
-        val from = if (enter) direction * width else 0f
-        val to = if (enter) 0f else -direction * width
+        if (nextAnim != R.animator.page_fade) return null
+        val enabled = view.context.motionEnabled()
+        val start = if (enabled && enter) 0f else 1f
+        val end = if (enabled && !enter) 0f else 1f
         val report = batch?.takeIf { it.accepts(view) }?.handoff?.register()
-        return ObjectAnimator.ofFloat(view, View.TRANSLATION_X, from, to).apply {
-            duration = DURATION_MS
-            interpolator = DecelerateInterpolator()
+        return ObjectAnimator.ofPropertyValuesHolder(view,
+            PropertyValuesHolder.ofFloat(View.ALPHA, start, end),
+            PropertyValuesHolder.ofFloat(View.SCALE_X, UiPageMotion.scale(start), UiPageMotion.scale(end)),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, UiPageMotion.scale(start), UiPageMotion.scale(end)),
+        ).apply {
+            duration = if (enabled) DURATION_MS else 0L
+            interpolator = easing
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
 
@@ -60,8 +61,9 @@ internal class PageSlideTransition {
 
                 override fun onAnimationEnd(animation: Animator) {
                     running.remove(animation)
-                    view.translationX = 0f
+                    UiPageMotion.apply(view, 1f)
                     report?.invoke(!cancelled)
+                    animation.removeListener(this)
                 }
             })
         }
@@ -73,5 +75,8 @@ internal class PageSlideTransition {
         running.toList().forEach { it.end() }
     }
 
-    companion object { const val DURATION_MS = 260L }
+    companion object {
+        const val DURATION_MS = 260L + UiPageMotion.EXTRA_MS
+        private val easing = FastOutSlowInInterpolator()
+    }
 }

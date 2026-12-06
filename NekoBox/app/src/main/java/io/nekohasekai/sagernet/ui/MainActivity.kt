@@ -83,7 +83,18 @@ class MainActivity : ThemedActivity(),
     private var currentNavigationId = R.id.nav_configuration
     internal val pageSlideTransition = PageSlideTransition()
     private var navigationGeneration = 0
-    private var navigatingBack = false
+    private var navigationCommitPending = false
+    private var queuedNavigation: (() -> Unit)? = null
+    private val dispatchQueuedNavigation = Runnable {
+        val next = queuedNavigation
+        queuedNavigation = null
+        next?.invoke()
+    }
+
+    private fun cancelQueuedNavigation() {
+        binding.root.removeCallbacks(dispatchQueuedNavigation)
+        queuedNavigation = null
+    }
     private var pendingConfigurationGroupId = 0L
     private var pageNavigationResumed = false
     private var renderedServiceState = BaseService.State.Idle
@@ -144,9 +155,7 @@ class MainActivity : ThemedActivity(),
                 pageSlideTransition.cancel()
                 moveTaskToBack(true)
             } else {
-                navigatingBack = true
-                try { displayFragmentWithId(R.id.nav_configuration) }
-                finally { navigatingBack = false }
+                displayFragmentWithId(R.id.nav_configuration)
             }
         }
 
@@ -157,12 +166,12 @@ class MainActivity : ThemedActivity(),
                 SagerNet.stopService()
             } else if (!vpnStartPending && state != BaseService.State.Stopping) {
                 vpnStartPending = true
-                binding.vpnControlBar.renderState(state, pendingStart = true)
+                renderVpnControl(state, pendingStart = true)
                 try {
                     connect.launch(null)
                 } catch (e: RuntimeException) {
                     vpnStartPending = false
-                    binding.vpnControlBar.renderState(state, failed = true)
+                    renderVpnControl(state, failed = true)
                     snackbar(getString(R.string.vpn_error, e.readableMessage)).show()
                 }
             }
@@ -250,6 +259,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onSaveInstanceState(outState: Bundle) {
         cancelNavigationPopup()
+        cancelQueuedNavigation()
         navigationGeneration++
         pageSlideTransition.cancel()
         outState.putInt(STATE_NAV_ID, currentNavigationId)
@@ -370,9 +380,7 @@ class MainActivity : ThemedActivity(),
         // Register the stable ID before showing the pager. Unlike an existing-row jump,
         // a successful creation must not depend on a cancellable slide completion callback.
         configuration.selectGroupWhenReady(groupId)
-        navigatingBack = activeToolbarFragment() is GroupFragment
-        try { displayFragment(configuration) }
-        finally { navigatingBack = false }
+        displayFragment(configuration)
     }
 
     private var pendingGroupJump: kotlinx.coroutines.Job? = null
@@ -543,9 +551,7 @@ class MainActivity : ThemedActivity(),
             isFinishing || isDestroyed) return
         pendingGroupJump?.cancel()
         val configuration = retainedConfigurationFragment() ?: ConfigurationFragment()
-        navigatingBack = true
-        try { displayFragment(configuration) { configuration.selectGroupAfterNavigation(groupId) } }
-        finally { navigatingBack = false }
+        displayFragment(configuration) { configuration.selectGroupAfterNavigation(groupId) }
     }
 
     internal fun openDuplicateGroup(match: DuplicateGroupScanner.Match, id: Long) {
@@ -577,9 +583,7 @@ class MainActivity : ThemedActivity(),
             configuration.renderDuplicateBrowse(session.state.value.browse)
             updateBottomBarVisibility(configuration)
             if (source is GroupFragment) {
-                navigatingBack = true
-                try { displayFragment(configuration, keepGroupForDuplicateBrowse = true) }
-                finally { navigatingBack = false }
+                displayFragment(configuration, keepGroupForDuplicateBrowse = true)
             }
         }
     }
@@ -598,17 +602,14 @@ class MainActivity : ThemedActivity(),
         duplicateGroupLookup?.cancel()
         duplicateGroupSession.finishBrowse(returnToResults = true) ?: return false
         val groups = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? GroupFragment ?: GroupFragment()
-        navigatingBack = true
-        try {
-            displayFragment(groups) {
-                if (activeToolbarFragment() === groups) completeDuplicateResultReturn()
-            }
-        } finally { navigatingBack = false }
+        displayFragment(groups) {
+            if (activeToolbarFragment() === groups) completeDuplicateResultReturn()
+        }
         return true
     }
 
     private fun completeDuplicateResultReturn() {
-        // Keep the outgoing Configuration read-only and restricted through its exit animation.
+        // Keep the outgoing Configuration scoped to its duplicate cluster until it has faded out.
         if (!duplicateGroupSession.pendingResultReturn) return
         retainedConfigurationFragment()?.renderDuplicateBrowse(null)
         duplicateGroupSession.resumeResults()
@@ -642,6 +643,13 @@ class MainActivity : ThemedActivity(),
     ) {
         val fm = supportFragmentManager
         if (fm.isStateSaved || isFinishing || isDestroyed) return
+        if (navigationCommitPending) {
+            // Read the actual committed page before planning hide/remove/show again.
+            queuedNavigation = { displayFragment(fragment, keepGroupForDuplicateBrowse, afterSlide) }
+            cancelNavigationPopup()
+            return
+        }
+        cancelQueuedNavigation()
         currentNavigationId = when (fragment) {
             is ConfigurationFragment -> R.id.nav_configuration
             is GroupFragment -> R.id.nav_group
@@ -663,7 +671,7 @@ class MainActivity : ThemedActivity(),
         val existingSecondary = fm.findFragmentByTag(TAG_SECONDARY_FRAGMENT)
         val incoming = if (fragment is ConfigurationFragment) existingConfig ?: fragment else fragment
         fun applyWhenCurrent() {
-            if (generation != navigationGeneration || fm.isStateSaved || isFinishing || isDestroyed ||
+            if (generation != navigationGeneration || queuedNavigation != null || fm.isStateSaved || isFinishing || isDestroyed ||
                 activeToolbarFragment() !== incoming) return
             updateBottomBarVisibility(incoming)
             if (incoming.view?.isAttachedToWindow == true &&
@@ -677,15 +685,21 @@ class MainActivity : ThemedActivity(),
         val outgoingView = outgoing?.view
         val hasSlide = outgoingView != null && binding.root.isAttachedToWindow
         if (hasSlide) {
-            val animation = if (navigatingBack) R.animator.page_slide_backward else R.animator.page_slide_forward
-            tx.setCustomAnimations(animation, animation,
-                R.animator.page_slide_backward, R.animator.page_slide_backward)
+            val animation = R.animator.page_fade
+            tx.setCustomAnimations(animation, animation, animation, animation)
         }
         if (afterSlide != null && hasSlide) {
             val commitSlide = pageSlideTransition.prepare(binding.root,
                 { it === outgoingView || it === incoming.view }, ::applyWhenCurrent)
             tx.runOnCommit { commitSlide() }
         } else if (afterSlide != null) tx.runOnCommit { applyWhenCurrent() }
+        navigationCommitPending = true
+        tx.runOnCommit {
+            navigationCommitPending = false
+            if (queuedNavigation != null && !fm.isStateSaved && !isFinishing && !isDestroyed) {
+                binding.root.postOnAnimation(dispatchQueuedNavigation)
+            }
+        }
 
         if (fragment is ConfigurationFragment) {
             if (existingSecondary != null) {
@@ -753,7 +767,7 @@ class MainActivity : ThemedActivity(),
             controlLatencyTest?.cancel()
             controlLatencyTest = null
         }
-        binding.vpnControlBar.renderState(state, failed = !state.started && msg != null, pendingStart = vpnStartPending)
+        renderVpnControl(state, failed = !state.started && msg != null, pendingStart = vpnStartPending)
         (activeToolbarFragment() as? WebviewFragment)
             ?.onProxyServiceStateChanged(state)
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
@@ -770,16 +784,28 @@ class MainActivity : ThemedActivity(),
         controlLatencyTest = lifecycleScope.launch {
             try {
                 val elapsed = withContext(Dispatchers.IO) { service.urlTest() }
-                if (DataStore.serviceState.connected) binding.vpnControlBar.renderLatency(elapsed)
+                if (connection.service === service && DataStore.serviceState.connected) binding.vpnControlBar.renderLatency(elapsed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (DataStore.serviceState.connected) {
+                if (connection.service === service && DataStore.serviceState.connected) {
                     binding.vpnControlBar.renderLatency(null, failed = true)
                     if (isManual) snackbar(getString(R.string.connection_test_error, e.readableMessage)).show()
                 }
             }
         }
+    }
+
+    private fun renderVpnControl(state: BaseService.State, failed: Boolean = false, pendingStart: Boolean = false) {
+        val service = connection.service
+        val mode = try { service?.serviceMode } catch (_: RemoteException) { null }
+        val proxyOnly = (mode?.takeIf(String::isNotEmpty) ?: DataStore.serviceMode) == Key.MODE_PROXY
+        val tunnelReady = if (!state.connected || proxyOnly) true else try {
+            service?.isVpnEstablished == true
+        } catch (_: RemoteException) { false }
+        val visibleState = if (tunnelReady) state else BaseService.State.Stopped
+        binding.vpnControlBar.renderState(visibleState, failed || !tunnelReady, pendingStart, proxyOnly,
+            canStopService = state.canStop)
     }
 
     override fun snackbarInternal(text: CharSequence): Snackbar {
@@ -809,13 +835,14 @@ class MainActivity : ThemedActivity(),
     }
     override fun onBinderDied() {
         connection.disconnect(this)
+        onServiceDisconnected()
         connection.connect(this, this)
     }
 
     private val connect = registerForActivityResult(VpnRequestActivity.StartService()) {
         if (it) {
             vpnStartPending = false
-            binding.vpnControlBar.renderState(renderedServiceState)
+            renderVpnControl(renderedServiceState)
             snackbar(R.string.vpn_permission_denied).show()
         }
     }
@@ -876,6 +903,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onStop() {
         cancelNavigationPopup()
+        cancelQueuedNavigation()
         navigationGeneration++
         pageSlideTransition.cancel()
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_BACKGROUND)
@@ -883,6 +911,8 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onDestroy() {
+        cancelQueuedNavigation()
+        pageSlideTransition.cancel()
         super.onDestroy()
         GroupManager.userInterface = null
         DataStore.configurationStore.unregisterChangeListener(this)
