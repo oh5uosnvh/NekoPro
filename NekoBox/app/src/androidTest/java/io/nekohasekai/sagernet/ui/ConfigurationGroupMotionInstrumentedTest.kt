@@ -89,6 +89,34 @@ class ConfigurationGroupMotionInstrumentedTest {
                 else assertEquals(0, middleOffsets)
                 assertEquals(2L to false, preparations.single())
                 ready = false
+                if (expectAnimation) {
+                    // Exercise requests during real pager dispatch rather than polling a short-lived frame.
+                    pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                        private var step = 0
+
+                        override fun onPageSelected(position: Int) {
+                            if (pager.scrollState != ViewPager2.SCROLL_STATE_SETTLING) return
+                            when {
+                                step == 0 && position == 5 -> {
+                                    step++
+                                    assertEquals(1, strip.selectedTabPosition)
+                                    assertFalse(firstCardPresented)
+                                    for (tab in listOf(3, 2, 5, 2, 3)) {
+                                        assertTrue(strip.getTabAt(tab)!!.view.performClick())
+                                    }
+                                    assertEquals(listOf(2L to false, 6L to true), preparations)
+                                }
+                                step == 1 && position == 3 -> {
+                                    step++
+                                    assertEquals(listOf(2L to false, 6L to true, 4L to true), preparations)
+                                    firstCardPresented = false
+                                    ready = true
+                                    assertTrue(strip.getTabAt(5)!!.view.performClick())
+                                }
+                            }
+                        }
+                    })
+                }
                 strip.getTabAt(5)?.view?.performClick()
             }
             if (!expectAnimation) {
@@ -102,31 +130,9 @@ class ConfigurationGroupMotionInstrumentedTest {
                 }
                 return@use
             }
-            waitUntil(scenario) { transition.isActive && pager.currentItem == 5 }
-            // Even genuine bursts in the same input frame must neither prepare nor attach
-            // the skipped targets. Keep the last stable id, not a queued chain of slides.
-            scenario.onActivity {
-                assertEquals(1, strip.selectedTabPosition)
-                assertFalse(firstCardPresented)
-                strip.getTabAt(3)?.view?.performClick()
-                strip.getTabAt(2)?.view?.performClick()
-                strip.getTabAt(5)?.view?.performClick()
-                assertEquals(5, pager.currentItem)
-                assertEquals(listOf(2L to false, 6L to true), preparations)
-                strip.getTabAt(2)?.view?.performClick()
-                strip.getTabAt(3)?.view?.performClick()
+            waitUntil(scenario) {
+                !transition.isActive && settled.takeLast(3) == listOf(5, 3, 5)
             }
-            waitUntil(scenario) { transition.isActive && pager.currentItem == 3 }
-            scenario.onActivity {
-                assertEquals(listOf(2L to false, 6L to true, 4L to true), preparations)
-                strip.getTabAt(5)?.view?.performClick()
-            }
-            waitUntil(scenario) { transition.isActive && pager.currentItem == 5 }
-            scenario.onActivity {
-                firstCardPresented = false // The abandoned visit already released its own gate.
-                ready = true
-            }
-            waitUntil(scenario) { !transition.isActive && settled.lastOrNull() == 5 }
             scenario.onActivity {
                 assertTrue(firstCardPresented)
                 assertEquals(listOf(2L to false, 6L to true, 4L to true, 6L to true), preparations)
