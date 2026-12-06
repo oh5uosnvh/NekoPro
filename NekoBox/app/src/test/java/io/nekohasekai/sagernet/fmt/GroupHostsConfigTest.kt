@@ -170,6 +170,23 @@ class GroupHostsConfigTest {
         assertFalse(root.toString().contains("neko-policy"))
     }
 
+    @Test fun storedHostsTargetWinsForPublicUriAndJsonWithoutLeakingHostsTable() {
+        val group = ProxyGroup(id = 35, hostsOverride = "node.example: dial.example\nprivate.internal: 192.0.2.100")
+        val input = bean().apply { sni = "tls.example"; host = "ws.example" }
+        assertTrue(GroupHostMapping.rewrite(input, GroupHosts.parseHosts(group.hostsOverride), true))
+        val profile = ProxyEntity(groupId = group.id).putBean(input)
+        val link = profile.exportLink(false, "192.0.2.77")
+        assertTrue(link, "@dial.example:443" in link)
+        assertTrue(link, "sni=tls.example" in link && "host=ws.example" in link)
+        val root = build(group, input, false, true)
+        val out = outbound(root)
+        assertEquals("dial.example", out["server"].asString)
+        assertEquals("tls.example", out.getAsJsonObject("tls")["server_name"].asString)
+        assertFalse(root.toString().contains("private.internal"))
+        assertEquals("node.example", input.mappedOriginalAddress)
+        assertEquals("dial.example", input.serverAddress)
+    }
+
     @Test fun savedDomainPolicyReachesConnectionAndBothLatencyPaths() {
         val saved = """
             nameserver-policy: { '+.web.example': 'https://general.example/dns-query' }

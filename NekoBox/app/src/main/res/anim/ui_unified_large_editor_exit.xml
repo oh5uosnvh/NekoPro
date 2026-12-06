@@ -1,17 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:interpolator="@android:anim/accelerate_interpolator"
-    android:shareInterpolator="true">
-    <alpha
-        android:duration="310"
-        android:fromAlpha="1.0"
-        android:toAlpha="0.0" />
-    <scale
-        android:duration="310"
-        android:fromXScale="1.0"
-        android:fromYScale="1.0"
-        android:pivotX="50%"
-        android:pivotY="50%"
-        android:toXScale="0.96"
-        android:toYScale="0.96" />
-</set>
+<!-- Time reversal of the FlClash route's easeOutCubic slide. -->
+<translate xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="300"
+    android:fromYDelta="0"
+    android:interpolator="@interpolator/large_editor_reverse_ease_out_cubic"
+    android:toYDelta="100%p" />

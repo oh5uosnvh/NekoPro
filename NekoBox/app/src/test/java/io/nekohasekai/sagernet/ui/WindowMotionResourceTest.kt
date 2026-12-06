@@ -33,15 +33,19 @@ class WindowMotionResourceTest {
         return xml(File(res, ref.removePrefix("@") + ".xml"))
     }
 
-    private fun assertGrowOrShrink(anim: Element, enter: Boolean, oldDuration: Int, easing: String) {
+    private fun assertActivityPhase(anim: Element, enter: Boolean) {
         assertEquals("set", anim.tagName)
-        assertEquals(easing, anim.androidAttr("interpolator"))
+        assertEquals(if (enter) "@android:interpolator/fast_out_slow_in" else "@interpolator/ui_page_exit_progress",
+            anim.androidAttr("interpolator"))
         assertEquals("true", anim.androidAttr("shareInterpolator"))
+        assertEquals("true", anim.androidAttr("showBackdrop"))
+        assertEquals("@color/surge_canvas", anim.androidAttr("backdropColor"))
         val parts = anim.children()
         assertEquals(listOf("alpha", "scale"), parts.map { it.tagName }.sorted())
         parts.forEach {
-            assertEquals(oldDuration + 150, it.androidAttr("duration").toInt())
-            assertEquals("", it.androidAttr("startOffset"))
+            assertEquals(if (enter) "150" else "240", it.androidAttr("duration"))
+            assertEquals(if (enter) "90" else "", it.androidAttr("startOffset"))
+            if (enter) assertEquals("true", it.androidAttr("fillBefore"))
         }
         val alpha = parts.single { it.tagName == "alpha" }
         assertEquals(if (enter) 0.0 else 1.0, alpha.androidAttr("fromAlpha").toDouble(), 0.0)
@@ -61,8 +65,17 @@ class WindowMotionResourceTest {
         assertEquals(setOf("android:activityOpenEnterAnimation", "android:activityOpenExitAnimation",
             "android:activityCloseEnterAnimation", "android:activityCloseExitAnimation"), style.items().keys)
         for (event in listOf("Open", "Close")) {
-            assertGrowOrShrink(motion(name, "activity${event}EnterAnimation"), true, 260, "@android:anim/decelerate_interpolator")
-            assertGrowOrShrink(motion(name, "activity${event}ExitAnimation"), false, 260, "@android:anim/decelerate_interpolator")
+            assertActivityPhase(motion(name, "activity${event}EnterAnimation"), true)
+            assertActivityPhase(motion(name, "activity${event}ExitAnimation"), false)
+        }
+    }
+
+    @Test fun startingAndRuntimeFullScreenThemesUseTheSameCanvasUnderBothSystemBars() {
+        for (name in listOf("Theme.Start", "Theme.SagerNet")) {
+            val items = styles.getValue(name).items()
+            for (key in listOf("windowBackground", "statusBarColor", "navigationBarColor")) {
+                assertEquals("$name $key", "@color/surge_canvas", items["android:$key"])
+            }
         }
     }
 
@@ -88,7 +101,7 @@ class WindowMotionResourceTest {
         }
     }
 
-    @Test fun largeEditorKeepsChoiceWindowChromeButNotItsSlideAnimation() {
+    @Test fun largeEditorKeepsChoiceWindowChromeButUsesTheFlClashSlide() {
         val choice = "ThemeOverlay.NekoPro.BottomChoiceSheet"
         val editor = styles.getValue("ThemeOverlay.NekoPro.LargeEditorSheet")
         assertEquals(choice, editor.getAttribute("parent"))
@@ -96,8 +109,22 @@ class WindowMotionResourceTest {
         val src = File(main, "java/io/nekohasekai/sagernet/ui/LargeEditorSheet.kt").readText()
         assertTrue(src.substringBefore("internal class BottomChoiceSheet").contains("R.style.ThemeOverlay_NekoPro_BottomChoiceSheet"))
         assertTrue(src.substringAfter("internal class LargeEditorSheet").contains("theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet"))
-        assertGrowOrShrink(motion("Animation.UiUnified.LargeEditor", "windowEnterAnimation"), true, 240, "@android:anim/decelerate_interpolator")
-        assertGrowOrShrink(motion("Animation.UiUnified.LargeEditor", "windowExitAnimation"), false, 160, "@android:anim/accelerate_interpolator")
+        val slide = mapOf("Enter" to ("100%p" to "0"), "Exit" to ("0" to "100%p"))
+        val curves = mapOf("Enter" to listOf(0.215, 0.61, 0.355, 1.0), "Exit" to listOf(0.645, 0.0, 0.785, 0.39))
+        for ((event, endpoints) in slide) {
+            val anim = motion("Animation.UiUnified.LargeEditor", "window${event}Animation")
+            assertEquals("translate", anim.tagName)
+            assertTrue(anim.children().isEmpty())
+            assertEquals("300", anim.androidAttr("duration"))
+            assertEquals(endpoints, anim.androidAttr("fromYDelta") to anim.androidAttr("toYDelta"))
+            val curveRef = anim.androidAttr("interpolator")
+            assertTrue(curveRef.startsWith("@interpolator/"))
+            val curve = xml(File(res, curveRef.removePrefix("@") + ".xml"))
+            assertEquals("pathInterpolator", curve.tagName)
+            assertEquals(curves.getValue(event), listOf("X1", "Y1", "X2", "Y2").map {
+                curve.androidAttr("control$it").toDouble()
+            })
+        }
         val originalChoice = mapOf("Enter" to (240 to ("100%p" to "0")), "Exit" to (160 to ("0" to "100%p")))
         for ((event, spec) in originalChoice) {
             val anim = motion("Animation.NekoPro.BottomSheet", "window${event}Animation")

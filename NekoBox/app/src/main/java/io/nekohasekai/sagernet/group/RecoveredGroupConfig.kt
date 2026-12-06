@@ -63,11 +63,10 @@ internal data class RecoveredGroupConfig(val content: String, val profileIds: Li
                 val parsed = parseConfigNodeLinks(link).singleOrNull() ?: return@attempt null
                 link.takeIf { parsed.javaClass == bean.javaClass && KryoConverters.serialize(parsed).contentEquals(bytes) }
             }
-            // Start with the same native conversion as the group's TXT export. Its output is
-            // not necessarily lossless (and can be blank), so verify it before falling back to
-            // the existing NekoPro editor URI, encoded from the persisted bean rather than a public copy.
+            // Verify the local URI against the persisted bean before falling back to the
+            // editor envelope, which can also preserve Hosts rollback metadata.
             // Chains have no universal type and refer to Row IDs, so they remain unowned.
-            return checked { profile.toStdLink(compact = true).takeIf(String::isNotBlank) }
+            return checked { profile.localStandardLink().takeIf(String::isNotBlank) }
                 ?: checked { bean.toUniversalLink() }
         }
 

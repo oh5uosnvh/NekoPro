@@ -36,6 +36,7 @@ internal class DuplicateGroupSession : ViewModel() {
         val browse: Browse? = null,
         val detail: Match? = null,
         val deleting: Boolean = false,
+        val keepRescanCapsule: Boolean = false,
     )
 
     sealed interface DeleteEvent {
@@ -65,7 +66,10 @@ internal class DuplicateGroupSession : ViewModel() {
         if (scan?.isActive == true || current.browse != null || current.deleting || pendingResultReturn) return
         undoNeedsRescan = false
         anchor = null
-        mutableState.value = current.copy(result = Result.Scanning, showResults = true, detail = null)
+        val keepCapsule = current.showResults && current.detail == null &&
+            (current.result as? Result.Ready)?.matches?.isEmpty() == true
+        mutableState.value = current.copy(result = Result.Scanning, showResults = true, detail = null,
+            keepRescanCapsule = keepCapsule)
         scan = viewModelScope.launch {
             val startedAt = SystemClock.uptimeMillis()
             val next = try {
@@ -82,7 +86,7 @@ internal class DuplicateGroupSession : ViewModel() {
             }
             // Let the centered status appear even when the local DAO returns immediately.
             delay((SCAN_STATUS_MS - (SystemClock.uptimeMillis() - startedAt)).coerceAtLeast(0L))
-            mutableState.value = state.value.copy(result = next)
+            mutableState.value = state.value.copy(result = next, keepRescanCapsule = false)
         }
     }
 

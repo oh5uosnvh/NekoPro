@@ -6,7 +6,7 @@ import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
-import io.nekohasekai.sagernet.group.LocalDnsHeader
+import io.nekohasekai.sagernet.group.GroupYamlDocument
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
 import java.io.StringReader
@@ -31,8 +31,11 @@ internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
 }
 
 /** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
-internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>) {
-    fun dnsCandidates() = LocalDnsHeader.inspect(text).localDnsCandidates()
+internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>,
+                                                       private val dns: Map<*, *>?) {
+    fun dnsCandidates(nodeAddresses: Collection<String> = inlineNodes): ClashDnsCandidates.Profile? = dns?.let {
+        ClashDnsCandidates.inspectLocalDns(it, nodeAddresses).takeIf { profile -> profile.rows.isNotEmpty() }
+    }
 
     companion object {
         /** Prefer the real retained YAML view, not a DNS/Hosts sideband extracted from it. */
@@ -67,7 +70,8 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
             val hasProvider = providers?.values?.any { it is Map<*, *> && it.isNotEmpty() } == true
             if (!hasProxy && !hasProvider) return null
             val addresses = rows.mapNotNull { (it["server"] as? String)?.takeIf(String::isNotBlank) }
-            return LocalGroupDnsSource(source, addresses)
+            val dns = (root["dns"] as? Map<*, *>)?.takeUnless { GroupYamlDocument.hasTemplateDns(text, it) }
+            return LocalGroupDnsSource(source, addresses, dns)
         }
 
         private fun isJsonObject(text: String): Boolean = try {

@@ -27,10 +27,4 @@
         android:title="@string/duplicate_group_delete_all"
         android:visible="false"
         app:showAsAction="always" />
-    <item
-        android:id="@+id/action_duplicate_group_exit"
-        android:icon="@drawable/ic_topbar_close"
-        android:title="@string/duplicate_group_exit"
-        android:visible="false"
-        app:showAsAction="always" />
 </menu>

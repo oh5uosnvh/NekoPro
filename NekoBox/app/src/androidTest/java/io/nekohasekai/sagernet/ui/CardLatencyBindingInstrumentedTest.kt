@@ -245,6 +245,68 @@ class CardLatencyBindingInstrumentedTest {
         }
     }
 
+    @SdkSuppress(minSdkVersion = 26)
+    @Test fun fastRetestKeepsShellThroughOldRetirementAndPublishesLatestCounts() = withAnimationsEnabled {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var strip: LatencyTestStrip
+            lateinit var bounds: Rect
+            var cancelled = 0
+            scenario.onActivity { activity ->
+                strip = LatencyTestStrip(activity)
+                activity.findViewById<FrameLayout>(android.R.id.content)
+                    .addView(strip, FrameLayout.LayoutParams(-1, 120))
+                strip.positionAtBaseline(160)
+                strip.setCancelListener { cancelled++ }
+                strip.showResult(41, 1)
+            }
+            afterFrames(scenario, 650L)
+            scenario.onActivity {
+                bounds = windowRect(strip)
+                assertFalse(strip.performClick())
+                strip.holdForRetest()
+            }
+            // Expire the original timer while the menu selection is held. The shell must not move.
+            afterFrames(scenario, 2100L)
+            scenario.onActivity {
+                assertEquals(LatencyTestStrip.State.RESULT, strip.state)
+                assertEquals(bounds, windowRect(strip))
+                assertTrue(strip.beginRetest())
+                assertEquals(LatencyTestStrip.State.PREPARING, strip.state)
+                assertEquals(bounds, windowRect(strip))
+                assertTrue(strip.performClick())
+                assertEquals(1, cancelled)
+                strip.updateRunning(0, 12, 0)
+                strip.updateRunning(8, 12, 3)
+            }
+            afterFrames(scenario, 300L)
+            scenario.onActivity {
+                assertEquals(LatencyTestStrip.State.RUNNING, strip.state)
+                assertEquals(bounds, windowRect(strip))
+                assertEquals(1f, strip.alpha, 0f)
+                assertEquals(1f, strip.scaleX, 0f)
+                assertEquals(8, strip.displayedDone)
+                assertEquals(12, strip.displayedTotal)
+                assertEquals(3, strip.displayedFailed)
+                assertTrue(strip.getChildAt(0).isShown)
+                strip.showResult(9, 3)
+                // A second retest before result content has finished swapping, with no targets.
+                assertTrue(strip.beginRetest())
+                strip.showEmpty("No matching nodes")
+                strip.finishRetestPreparation(interrupted = true, showSummary = true)
+            }
+            afterFrames(scenario, 300L)
+            scenario.onActivity {
+                assertEquals(LatencyTestStrip.State.EMPTY, strip.state)
+                assertEquals("No matching nodes", strip.displayedMessage)
+                assertEquals(bounds, windowRect(strip))
+                assertFalse(strip.performClick())
+                assertFalse(strip.getChildAt(0).isShown)
+            }
+            afterFrames(scenario, 2250L)
+            scenario.onActivity { assertEquals(LatencyTestStrip.State.HIDDEN, strip.state) }
+        }
+    }
+
     @Test fun latencyOverlayUsesSnackbarDimensionsAndLeavesCardsInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var overlay: LatencyTestOverlay

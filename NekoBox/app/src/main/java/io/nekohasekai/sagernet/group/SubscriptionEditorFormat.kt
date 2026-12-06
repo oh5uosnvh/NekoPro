@@ -237,8 +237,8 @@ internal object SubscriptionEditorFormat {
     private fun exportNodeLink(entity: ProxyEntity, allowNekoEch: Boolean): String? {
         val nekoEch = allowNekoEch && (entity.requireBean() as? StandardV2RayBean)?.hasAutomaticVlessXhttpEch() == true
         if (!entity.haveLink() || (!nekoEch && !entity.haveStandardLink())) return null
-        // Same encoder as the node's clipboard action, without substituting a DNS answer.
-        return entity.exportLink(universal = false, allowNekoEch = nekoEch).takeIf {
+        // Verify the original row, not the public projection of its endpoint.
+        return entity.localStandardLink(allowNekoEch = nekoEch).takeIf {
             startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
                 !it.startsWith("sn://", ignoreCase = true)
         }
@@ -332,7 +332,7 @@ internal object SubscriptionEditorFormat {
     private suspend fun yamlRow(node: AbstractBean): Map<String, Any> {
         // Use portable Clash fields when possible; the local raw record is the lossless fallback
         // for Ninja/Oppa, uncommon transports, and otherwise unrepresentable connection options.
-        val native = GroupYamlExport.convert(node)?.apply {
+        val native = GroupYamlExport.convertLocal(node)?.apply {
             put("name", node.name.orEmpty())
             // Preserve implicit SNI in the editor without changing public YAML export defaults.
             if (node is StandardV2RayBean && node.hasAutomaticVlessXhttpEch() && node.sni.isNullOrBlank()) {

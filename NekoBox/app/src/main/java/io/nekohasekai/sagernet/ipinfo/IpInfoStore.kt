@@ -12,6 +12,7 @@ import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.proto.LatencySettings
+import io.nekohasekai.sagernet.bg.proto.awaitLatencyCallback
 import io.nekohasekai.sagernet.bg.proto.latencyBlocking
 import io.nekohasekai.sagernet.database.DataStore
 import kotlinx.coroutines.CancellationException
@@ -547,23 +548,20 @@ object IpInfoStore {
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private suspend fun lookupEntryAsync(name: String): List<InetAddress>? = suspendCancellableCoroutine { cont ->
+    private suspend fun lookupEntryAsync(name: String): List<InetAddress>? {
         val signal = CancellationSignal()
-        cont.invokeOnCancellation { signal.cancel() }
-        try {
+        return awaitLatencyCallback(signal::cancel) { complete ->
             DnsResolver.getInstance().query(
                 moe.matsuri.nb4a.net.LocalResolverImpl.resolvePhysicalNetwork(), name,
                 DnsResolver.FLAG_NO_RETRY, Executor { it.run() }, signal,
                 object : DnsResolver.Callback<List<InetAddress>> {
                     override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
-                        cont.resume(answer.takeIf { rcode == 0 })
+                        complete(answer.takeIf { rcode == 0 })
                     }
 
-                    override fun onError(error: DnsResolver.DnsException) { cont.resume(null) }
+                    override fun onError(error: DnsResolver.DnsException) { complete(null) }
                 },
             )
-        } catch (_: Exception) {
-            cont.resume(null)
         }
     }
 

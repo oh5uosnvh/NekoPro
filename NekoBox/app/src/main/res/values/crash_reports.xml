@@ -4,4 +4,5 @@
     <string name="crash_report_exported">Crash report saved</string>
     <string name="crash_report_export_failed">Could not save crash report</string>
     <string name="crash_report_missing">No crash report recorded yet</string>
+    <string name="crash_report_latency_exit">Neko exited during a latency test. An exit report was saved.</string>
 </resources>

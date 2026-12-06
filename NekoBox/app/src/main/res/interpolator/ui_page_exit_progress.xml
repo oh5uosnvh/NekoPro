@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FastOutSlowIn over the first 90ms of 240ms, then hold the exit fully hidden. -->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:pathData="M 0,0 C 0.15,0 0.075,1 0.375,1 L 1,1" />

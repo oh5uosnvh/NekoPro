@@ -34,7 +34,6 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner.Match
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
-import io.nekohasekai.sagernet.widget.ContentMotion
 import io.nekohasekai.sagernet.widget.canAnimateContent
 
 internal fun duplicateGroupInk(context: Context): Int =
@@ -75,25 +74,36 @@ internal class DuplicateGroupReviewViews(
     val detailList = makeList(R.id.duplicate_group_detail_list)
     private val progress = ProgressBar(context)
     private val message = context.label(16f).apply {
-        id = R.id.duplicate_group_status
         gravity = Gravity.CENTER
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val scanningContent = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        addView(progress, context.dp(32), context.dp(32))
+        addView(context.label(16f).apply {
+            gravity = Gravity.CENTER
+            setText(R.string.duplicate_group_scanning)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
+    }
+    private val statusText = FrameLayout(context).apply {
+        id = R.id.duplicate_group_status
+        addView(message, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        addView(scanningContent, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
     }
     private val retry = MaterialButton(context).apply {
         id = R.id.duplicate_group_rescan
         shapeAppearanceModel = shapeAppearanceModel.toBuilder()
             .setAllCornerSizes(ShapeAppearanceModel.PILL).build()
         setText(R.string.duplicate_group_rescan)
-        setOnClickListener { session.rescan() }
+        setOnClickListener { if (session.state.value.result != DuplicateGroupSession.Result.Scanning) session.rescan() }
     }
     private val status = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPaddingRelative(context.dp(24), 0, context.dp(24), normalList.paddingBottom)
-        addView(progress, context.dp(32), context.dp(32))
-        addView(message, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-            topMargin = context.dp(12)
-        })
+        addView(statusText, WRAP_CONTENT, WRAP_CONTENT)
         addView(retry, WRAP_CONTENT, WRAP_CONTENT)
     }
     private val panel = FrameLayout(context).apply {
@@ -121,6 +131,8 @@ internal class DuplicateGroupReviewViews(
     private var lastMatches: List<Match>? = null
     private var motion: ValueAnimator? = null
     private var settleMotion: (() -> Unit)? = null
+    private var scanningStatus: Boolean? = null
+    private var statusMotion: ValueAnimator? = null
     private var summaryAnchor: DuplicateGroupSession.Anchor? = null
 
     fun render(state: DuplicateGroupSession.State, searchOpen: Boolean) {
@@ -146,28 +158,27 @@ internal class DuplicateGroupReviewViews(
         summaries.setDeleting(state.deleting)
         if (next === status) {
             val scanning = result == DuplicateGroupSession.Result.Scanning
-            progress.isVisible = scanning
-            retry.isVisible = !scanning
-            message.setText(when (result) {
-                DuplicateGroupSession.Result.Scanning -> R.string.duplicate_group_scanning
-                DuplicateGroupSession.Result.Failed -> R.string.duplicate_group_scan_failed
-                else -> R.string.duplicate_group_empty
-            })
+            if (!scanning) message.setText(if (result == DuplicateGroupSession.Result.Failed)
+                R.string.duplicate_group_scan_failed else R.string.duplicate_group_empty)
+            // Keep an existing capsule visually fixed during a rescan; ignore repeat taps.
+            val empty = result is DuplicateGroupSession.Result.Ready
+            retry.isVisible = empty || (scanning && state.keepRescanCapsule)
+            retry.isClickable = empty
+            showScanningStatus(scanning, content === status && motion == null && status.canAnimateContent())
+        } else {
+            stopStatusMotion()
+            scanningStatus = null
+            retry.isVisible = false
         }
         if (showReview) {
             toolbar.setTitle(if (detail == null) R.string.duplicate_group_title else R.string.duplicate_group_detail_title)
-            toolbar.navigationIcon = if (detail == null) null else context.reviewIcon(R.drawable.baseline_arrow_back_24)
-            if (detail == null) toolbar.setNavigationOnClickListener(null)
-            else {
-                toolbar.setNavigationContentDescription(R.string.duplicate_group_back)
-                toolbar.setNavigationOnClickListener { session.closeDetail() }
+            if (toolbar.navigationIcon == null) toolbar.navigationIcon = context.reviewIcon(R.drawable.baseline_arrow_back_24)
+            toolbar.setNavigationContentDescription(R.string.duplicate_group_back)
+            toolbar.setNavigationOnClickListener {
+                if (detail == null) session.dismissResults() else session.closeDetail()
             }
             toolbar.menu.findItem(R.id.action_duplicate_group_delete_all)?.apply {
                 isVisible = detail == null && matches.isNotEmpty()
-                isEnabled = !state.deleting
-            }
-            toolbar.menu.findItem(R.id.action_duplicate_group_exit)?.apply {
-                isVisible = detail == null
                 isEnabled = !state.deleting
             }
         }
@@ -192,6 +203,59 @@ internal class DuplicateGroupReviewViews(
             summaryList.isVisible = next === summaryList
             if (next === summaryList) restoreSummaryAnchor()
         }
+    }
+
+    private fun showScanningStatus(scanning: Boolean, animate: Boolean) {
+        val previous = scanningStatus
+        if (previous == scanning) return
+        stopStatusMotion()
+        scanningStatus = scanning
+        if (!animate || previous == null) {
+            settleStatus(scanning)
+            return
+        }
+        val outgoing = if (previous) scanningContent else message
+        val incoming = if (scanning) scanningContent else message
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = UiPageMotion.TOTAL_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                val fraction = it.animatedValue as Float
+                val visible = 1f - UiPageMotion.phase(fraction, enter = false)
+                if (visible > 0f) {
+                    UiPageMotion.apply(outgoing, visible)
+                } else {
+                    if (outgoing.visibility != View.INVISIBLE) outgoing.visibility = View.INVISIBLE
+                    val revealed = UiPageMotion.phase(fraction, enter = true)
+                    UiPageMotion.apply(incoming, revealed)
+                    if (incoming.visibility != View.VISIBLE) incoming.visibility = View.VISIBLE
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (statusMotion === animation) {
+                        statusMotion = null
+                        settleStatus(scanning)
+                    }
+                }
+            })
+        }
+        statusMotion = animator
+        animator.start()
+    }
+
+    private fun settleStatus(scanning: Boolean) {
+        UiPageMotion.apply(message, 1f)
+        UiPageMotion.apply(scanningContent, 1f)
+        message.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
+        scanningContent.visibility = if (scanning) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun stopStatusMotion() {
+        val previous = statusMotion ?: return
+        statusMotion = null
+        previous.cancel()
+        scanningStatus?.let(::settleStatus)
     }
 
     private fun swap(outgoing: List<View>, entering: List<View>, animate: Boolean, update: () -> Unit) {
@@ -219,20 +283,20 @@ internal class DuplicateGroupReviewViews(
             reveal()
             to.forEach { UiPageMotion.apply(it, 1f) }
         }
-        val exit = ContentMotion.EXIT_MS
-        val enter = ContentMotion.ENTER_MS
+        val exit = UiPageMotion.EXIT_MS
+        val enter = UiPageMotion.ENTER_MS
         val animator = ValueAnimator.ofFloat(0f, (exit + enter).toFloat()).apply {
             duration = exit + enter
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val elapsed = it.animatedValue as Float
                 if (elapsed < exit) {
-                    val remaining = 1f - ContentMotion.easing.getInterpolation(elapsed / exit)
+                    val remaining = 1f - UiPageMotion.easing.getInterpolation(elapsed / exit)
                     from.forEach { view -> UiPageMotion.apply(view, remaining) }
                 } else {
                     reveal()
                     val fraction = ((elapsed - exit) / enter).coerceIn(0f, 1f)
-                    to.forEach { view -> UiPageMotion.apply(view, ContentMotion.easing.getInterpolation(fraction)) }
+                    to.forEach { view -> UiPageMotion.apply(view, UiPageMotion.easing.getInterpolation(fraction)) }
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -254,6 +318,7 @@ internal class DuplicateGroupReviewViews(
     }
 
     fun close() {
+        stopStatusMotion()
         if (content === summaryList) saveSummaryAnchor()
         finishMotion()
         summaryList.adapter = null

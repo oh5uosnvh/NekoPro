@@ -68,6 +68,7 @@ import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.proto.LatencyBatch
 import io.nekohasekai.sagernet.bg.proto.TcpLatencyTest
+import io.nekohasekai.sagernet.utils.CrashReports
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.DurableDeleteManager
@@ -183,6 +184,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var groupHeaderHeight = 0
     private var groupCapsuleBottom = 0
     private val tabLongPressBindings = java.util.WeakHashMap<View, QuickLongPress>()
+    internal var tabGroupPopup: AnimatedPopupWindow? = null
+        private set
     private val groupActions = ConfigurationGroupActions(this)
     private var searchQueryText = ""
     private var searchResultsAdapter: GroupFragment.ConfigurationAdapter? = null
@@ -373,6 +376,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     internal fun invalidateReviewActions(next: DuplicateGroupSession.Browse?) {
         duplicateBrowseScope = next?.let { Any() }
+        tabGroupPopup?.cancelImmediately()
         dismissReviewPopup()
         duplicateCleanupDialog?.dismiss()
         duplicateCleanupDialog = null
@@ -497,13 +501,17 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun bindGroupTab(tab: TabLayout.Tab, group: ProxyGroup) {
         val id = group.id
-        GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
         tabLongPressBindings.remove(tab.view)?.unbind()
-        if (!isBrowsingDuplicates) tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
+        GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
+        // Material installs its name tooltip while updating the tab. Clear it before
+        // binding our action (on API <26 TooltipCompat also clears the long-click listener).
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(tab.view, null)
+        tabLongPressBindings[tab.view] = QuickLongPress(tab.view) { anchor ->
             val current = adapter.groupList.firstOrNull { it.id == id }
-            if (!isBrowsingDuplicates && isAdded && viewLifecycleOwnerLiveData.value != null &&
-                tab.position >= 0 && current != null) {
-                showTabGroupMenu(anchor, current)
+            val review = captureReviewTarget()
+            if (isAdded && viewLifecycleOwnerLiveData.value != null && tab.position >= 0 && current != null &&
+                (!isBrowsingDuplicates || (review != null && id in duplicateGroupIds))) {
+                showTabGroupMenu(anchor, current, review)
                 true
             } else false
         }
@@ -541,10 +549,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             val tab = groupTabs[group.id]
             if (tab == null) {
                 val added = tabLayout.newTab()
-                bindGroupTab(added, group)
                 tabLayout.addTab(added, index, false)
+                bindGroupTab(added, group)
             } else if (tab.text != group.displayName()) {
-                GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
+                bindGroupTab(tab, group)
             }
         }
         return ids.associateWith { groupTabs.getValue(it) }
@@ -586,6 +594,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
     fun requestGroupPage(position: Int) {
         if (restoringPager || groupSelection.pendingId != null) return
+        tabGroupPopup?.cancelImmediately()
         groupPillMotion?.finish()
         adapter.groupList.getOrNull(position)?.let { pageTransition?.request(it.id) }
     }
@@ -848,10 +857,14 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     internal fun stageGroupClear(groupId: Long) {
+        clearGroupNodes(groupId, null)
+    }
+
+    private fun clearGroupNodes(groupId: Long, review: ReviewTarget?) {
         viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val ids = withContext(Dispatchers.IO) { SagerDatabase.proxyDao.getIdsByGroup(groupId) }
-                stageNodeDeletion(ids, groupId)
+                stageNodeDeletion(ids, groupId, review = review)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1004,6 +1017,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            tabGroupPopup?.cancelImmediately()
             groupPillMotion?.finish()
             if (view != null && pageTransition != null) {
                 // A retained page must not finish an old pager request under a later page slide.
@@ -1034,6 +1048,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onStop() {
+        tabGroupPopup?.cancelImmediately()
         duplicateGroupPicker?.cancelImmediately()
         duplicateGroupPicker = null
         dismissReviewPopup()
@@ -1494,15 +1509,19 @@ class ConfigurationFragment @JvmOverloads constructor(
         return true
     }
 
-    private fun showTabGroupMenu(anchor: View, group: ProxyGroup) {
-        if (isBrowsingDuplicates) return
+    private fun showTabGroupMenu(anchor: View, group: ProxyGroup, review: ReviewTarget?) {
+        fun valid() = isAdded && !isHidden && view != null && anchor.isAttachedToWindow &&
+            adapter.containsItem(group.id) && if (review == null) !isBrowsingDuplicates else
+                isCurrentReviewTarget(review) && group.id in duplicateGroupIds
+        if (!valid()) return
+        tabGroupPopup?.cancelImmediately()
         val context = requireContext()
 
         fun export(action: (GroupExportSelection) -> Unit) {
             val query = searchQueryText
             val matches = if (query.isBlank()) null else {
                 val source = getCurrentGroupFragment()?.adapter
-                val global = searchScope.current == SearchScopeController.Scope.GLOBAL
+                val global = searchAcrossGroups
                 source?.exportMatches(group.id, query, global) ?: run {
                     snackbar(R.string.node_export_search_pending).show()
                     return
@@ -1516,7 +1535,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val blocked = if (customFilter) withContext(Dispatchers.IO) {
                     nodeFilterKeywords(context.applicationContext)
                 } else emptyList()
-                action(GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked))
+                if (valid()) action(GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked))
             }
         }
 
@@ -1532,7 +1551,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         var popupRef: AnimatedPopupWindow? = null
 
         fun closeGroupMenu(action: () -> Unit) {
-            popupRef?.dismissAnimated(action)
+            popupRef?.dismissAnimated { if (valid()) action() }
         }
 
         fun menuItem(label: String, action: () -> Unit): TextView {
@@ -1630,14 +1649,18 @@ class ConfigurationFragment @JvmOverloads constructor(
         addRow { dashedDivider() }
         addRow {
             menuItem(getString(R.string.configuration_clear_group)) {
-                groupActions.clear(group)
+                if (review == null) groupActions.clear(group)
+                else MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
+                    .setMessage(R.string.clear_profiles_message)
+                    .setPositiveButton(R.string.yes) { _, _ -> if (valid()) clearGroupNodes(group.id, review) }
+                    .setNegativeButton(android.R.string.cancel, null).show()
             }
         }
         addRow {
             menuItem(getString(R.string.configuration_delete_group)) {
                 MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
                     .setMessage(R.string.delete_group_prompt)
-                    .setPositiveButton(R.string.yes) { _, _ -> groupActions.delete(group) }
+                    .setPositiveButton(R.string.yes) { _, _ -> if (valid()) groupActions.delete(group) }
                     .setNegativeButton(android.R.string.cancel, null).show()
             }
         }
@@ -1667,8 +1690,10 @@ class ConfigurationFragment @JvmOverloads constructor(
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x00000000))
         }
         popupRef = popup
+        tabGroupPopup = popup
         popup.setOnDismissListener {
             if (popupRef === popup) popupRef = null
+            if (tabGroupPopup === popup) tabGroupPopup = null
         }
         popup.showAsDropDown(anchor, 0, dp(4))
         io.nekohasekai.sagernet.widget.PopupEntrance.animate(column, popup.isAboveAnchor, anchor)
@@ -1706,13 +1731,17 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (token == 0) return false
         pendingLatencyToken = token
         pendingLatencyRequest = request
+        latencyOverlay?.holdForRetest()
         return true
     }
     private fun cancelLatencyTestReservation() {
         val token = pendingLatencyToken
         pendingLatencyRequest = null
         pendingLatencyToken = 0
-        if (token != 0) DataStore.releaseTestToken(token)
+        if (token != 0) {
+            latencyOverlay?.releaseRetestHold()
+            DataStore.releaseTestToken(token)
+        }
     }
     private fun startReservedLatencyTest(item: MenuItem, review: ReviewTarget?) {
         if (pendingLatencyRequest == null && !reserveLatencyTestRequest(item, review)) return
@@ -1720,17 +1749,22 @@ class ConfigurationFragment @JvmOverloads constructor(
         val token = pendingLatencyToken
         pendingLatencyRequest = null
         pendingLatencyToken = 0
-        if (!DataStore.isTestTokenActive(token)) return
-        if (review != null && (request.groupId != review.displayedGroupId || !isCurrentReviewTarget(review))) {
-            DataStore.releaseTestToken(token)
-            return
-        }
         try {
+            if (!DataStore.isTestTokenActive(token)) return
+            if (review != null && (request.groupId != review.displayedGroupId || !isCurrentReviewTarget(review))) {
+                DataStore.releaseTestToken(token)
+                return
+            }
             startLatencyBatch(request, token, review)
         } catch (e: Exception) {
-            activeLatencyDialog?.takeIf { it.token == token }?.let { activeLatencyDialog = null }
+            activeLatencyDialog?.takeIf { it.token == token }?.let {
+                it.finishRetestPreparation(interrupted = true, showSummary = false)
+                activeLatencyDialog = null
+            }
             DataStore.releaseTestToken(token)
             Logs.w(e)
+        } finally {
+            latencyOverlay?.releaseRetestHold()
         }
     }
     private fun emptyLatencyMessage(scope: LatencyTestScope): Int = when (scope) {
@@ -1927,6 +1961,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         lateinit var job: Job
         private var state = LatencyUiState.VISIBLE
         private var notification: ConnectionTestNotification? = null
+        private var retestOverlay: LatencyTestOverlay? = null
         private var proxyN = 0
         var cards: CardLatencyResults<LatencyMeasurement>? = null
             private set
@@ -1939,6 +1974,20 @@ class ConfigurationFragment @JvmOverloads constructor(
             (review == null || isCurrentReviewTarget(review)) &&
             state != LatencyUiState.ENDED && DataStore.isTestTokenActive(token)
         fun isVisible() = state == LatencyUiState.VISIBLE
+
+        fun beginRetest() {
+            if (!isVisible() || !canPublish()) return
+            val overlay = latencyOverlay ?: return
+            if (overlay.beginRetest()) retestOverlay = overlay
+        }
+
+        fun finishRetestPreparation(interrupted: Boolean, showSummary: Boolean) {
+            val overlay = retestOverlay
+            retestOverlay = null
+            if (overlay != null && overlay === latencyOverlay && activeLatencyDialog === this) {
+                overlay.finishRetestPreparation(interrupted, showSummary)
+            }
+        }
 
         fun minimize() {
             if (!canPublish() || !isVisible()) return
@@ -1968,11 +2017,12 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         fun end(showSummary: Boolean, interrupted: Boolean) {
             if (state == LatencyUiState.ENDED) return
-            val show = showSummary && proxyN > 0 && canPublish()
+            val show = showSummary && canPublish()
             state = LatencyUiState.ENDED
             stopNotification()
             stopCards()
-            if (show) {
+            finishRetestPreparation(interrupted, show)
+            if (show && proxyN > 0) {
                 val counts = counts()
                 latencyOverlay?.completed(counts.success, counts.failed, interrupted)
             }
@@ -2075,9 +2125,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         test.job = owner.lifecycleScope.launch(Dispatchers.Main + CoroutineExceptionHandler { _, error -> Logs.w(error) },
             start = CoroutineStart.ATOMIC) {
             var completed = false
+            var recording = false
             try {
                 ensureActive()
                 val isTcp = request.method == LatencyTestMethod.TCP
+                CrashReports.setLatencyDiagnostic(app, isTcp)
+                recording = true
                 val ids = withContext(Dispatchers.IO) {
                     val dao = SagerDatabase.proxyDao
                     val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
@@ -2142,9 +2195,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 completed = true
             } finally {
+                if (recording) CrashReports.setLatencyDiagnostic(app, null)
                 finishLatencyTest(test, request.groupId, completed)
             }
         }
+        // Take over the summary before target selection/probe setup suspends off main.
+        test.beginRetest()
     }
 
     private companion object {

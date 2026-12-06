@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -11,6 +12,7 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.InputType
 import android.text.TextUtils
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -19,6 +21,7 @@ import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.AnimationUtils
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.OverScroller
@@ -37,6 +40,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.core.widget.TextViewCompat
@@ -55,6 +59,7 @@ internal open class RoundedBottomSheet(
     private val heightFraction: Float = 1f,
     private val parentSheet: RoundedBottomSheet? = null,
     @StyleRes theme: Int = R.style.ThemeOverlay_NekoPro_BottomChoiceSheet,
+    private val editorDetents: Boolean = false,
 ) : AppCompatDialog(activity, theme) {
     private val sideMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_inset)
     private val bottomMargin = activity.resources.getDimensionPixelSize(R.dimen.settings_card_gap)
@@ -62,6 +67,13 @@ internal open class RoundedBottomSheet(
     private val anchorRect = Rect()
     private var sheetInsets = WindowInsetsCompat.CONSUMED
     private var allowDismiss = true
+    private var manualExpansion = false
+    private var editingWithIme = false
+    private var expansion = 0f
+    private var detentTarget = 0f
+    private var detentAnimator: ValueAnimator? = null
+    private var animatedIme: WindowInsetsCompat? = null
+    private var imeAnimation: WindowInsetsAnimationCompat? = null
     protected val panel = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         background = editorShape(
@@ -102,6 +114,15 @@ internal open class RoundedBottomSheet(
             parentTree?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(anchorLayout)
             parentTree = null
             showParentScrim(false)
+            detentAnimator?.cancel()
+            detentAnimator = null
+            animatedIme = null
+            imeAnimation = null
+            editingWithIme = false
+            manualExpansion = false
+            expansion = 0f
+            detentTarget = 0f
+            sheetInsets = WindowInsetsCompat.CONSUMED
             super.onDetachedFromWindow()
         }
 
@@ -137,10 +158,12 @@ internal open class RoundedBottomSheet(
         ViewCompat.setOnApplyWindowInsetsListener(backdrop) { view, insets ->
             if (sheetInsets != insets) {
                 sheetInsets = insets
+                if (editorDetents) updateEditorIme(insets)
                 view.requestLayout()
             }
             insets
         }
+        if (editorDetents) observeEditorImeAnimation()
         setContentView(backdrop)
         panel.requestFocus()
         withDialogBackdrop()
@@ -155,6 +178,79 @@ internal open class RoundedBottomSheet(
     protected fun allowClosing(enabled: Boolean) {
         allowDismiss = enabled
         setCancelable(enabled)
+    }
+
+    protected fun onEditorHeaderFling(velocity: Float) {
+        if (!allowDismiss) return
+        val threshold = context.editorDp(LargeEditorDetents.HEADER_FLING_DP_PER_SECOND)
+        if (velocity < -threshold) {
+            if (!editingWithIme) {
+                manualExpansion = true
+                animateEditorDetent()
+            }
+        } else if (velocity > threshold && !editingWithIme) {
+            if (manualExpansion) {
+                manualExpansion = false
+                animateEditorDetent()
+            } else {
+                cancel()
+            }
+        }
+    }
+
+    private fun updateEditorIme(insets: WindowInsetsCompat) {
+        val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+        if (editingWithIme == visible) return
+        editingWithIme = visible
+        // A keyboard session always returns the sheet to its initial frame when it ends.
+        manualExpansion = false
+        animateEditorDetent()
+    }
+
+    private fun animateEditorDetent() {
+        val target = if (editingWithIme || manualExpansion) 1f else 0f
+        if (target == detentTarget) return
+        detentTarget = target
+        detentAnimator?.cancel()
+        detentAnimator = ValueAnimator.ofFloat(expansion, target).apply {
+            duration = LargeEditorDetents.MOVE_MS
+            interpolator = AnimationUtils.loadInterpolator(context, R.interpolator.large_editor_ease_out_cubic)
+            addUpdateListener {
+                expansion = it.animatedValue as Float
+                backdrop.requestLayout()
+            }
+            start()
+        }
+    }
+
+    private fun observeEditorImeAnimation() {
+        ViewCompat.setWindowInsetsAnimationCallback(backdrop, object : WindowInsetsAnimationCompat.Callback(
+            DISPATCH_MODE_CONTINUE_ON_SUBTREE,
+        ) {
+            override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
+                imeAnimation = animation
+                // onApplyWindowInsets will send the target before the first animated frame.
+                if (animatedIme == null) animatedIme = sheetInsets
+            }
+
+            override fun onProgress(
+                insets: WindowInsetsCompat, runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+            ): WindowInsetsCompat {
+                if (runningAnimations.any { it === imeAnimation } && animatedIme != insets) {
+                    animatedIme = insets
+                    backdrop.requestLayout()
+                }
+                return insets
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                if (animation !== imeAnimation) return
+                imeAnimation = null
+                animatedIme = null
+                backdrop.requestLayout()
+            }
+        })
     }
 
     fun showNotice(@StringRes message: Int) = showNotice(context.getText(message))
@@ -180,7 +276,22 @@ internal open class RoundedBottomSheet(
 
     private fun updatePanelMargins(container: View, height: Int) {
         val bars = sheetInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-        val ime = sheetInsets.getInsets(WindowInsetsCompat.Type.ime())
+        val ime = (animatedIme ?: sheetInsets).getInsets(WindowInsetsCompat.Type.ime())
+        if (editorDetents) {
+            val frame = LargeEditorDetents.frame(
+                height = height,
+                safeTop = bars.top,
+                bottomOcclusion = maxOf(ime.bottom, bars.bottom),
+                floatInset = context.editorDp(LargeEditorDetents.FLOAT_DP),
+                headerHeight = maxOf(panel.getChildAt(1)?.measuredHeight ?: 0, context.editorDp(48)) + context.editorDp(30),
+                expansion = expansion,
+            )
+            (panel.layoutParams as FrameLayout.LayoutParams).setMargins(
+                bars.left + frame.floatInset, frame.top, bars.right + frame.floatInset, frame.floatInset,
+            )
+            if (panel.paddingBottom != frame.bottomPadding) panel.setPadding(0, 0, 0, frame.bottomPadding)
+            return
+        }
         val anchorBottom = anchor?.takeIf { it.isVisible && it.isShown && it.height > 0 }?.let {
             // A manager row can be partly clipped by its details scroller on short screens.
             val bottom = when {
@@ -331,7 +442,9 @@ internal class LargeEditorSheet(
     @DrawableRes secondaryIcon: Int? = null,
     @StringRes secondaryLabel: Int = 0,
     centerTitle: Boolean = false,
-) : RoundedBottomSheet(activity, title, anchor, theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet) {
+) : RoundedBottomSheet(activity, title, anchor, theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet,
+    editorDetents = true,
+) {
     private val ink = activity.editorColor(R.color.surge_text_primary)
     private val inset = activity.editorDp(16)
     private val buttonSize = activity.editorDp(48)
@@ -359,14 +472,14 @@ internal class LargeEditorSheet(
     }
 
     init {
-        panel.addView(View(activity).apply {
-            background = editorShape(activity.editorColor(R.color.surge_text_secondary), activity.editorDp(2).toFloat())
+        panel.addView(EditorDragHeader(activity, ::onEditorHeaderFling).apply {
+            isClickable = true
+            addView(View(activity).apply {
+                background = editorShape(activity.editorColor(R.color.surge_text_secondary), activity.editorDp(2).toFloat())
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(activity.editorDp(28), activity.editorDp(4), Gravity.CENTER))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(activity.editorDp(28), activity.editorDp(4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = activity.editorDp(6)
-            bottomMargin = activity.editorDp(2)
-        })
+        }, LinearLayout.LayoutParams(-1, activity.editorDp(12)))
         val titleView = activity.editorTitle(title)
         val gap = activity.editorDp(2)
         val startReserve = 2 * buttonSize + gap
@@ -379,7 +492,7 @@ internal class LargeEditorSheet(
         }
         val startParams = FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL)
         val endParams = FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL)
-        panel.addView(object : FrameLayout(activity) {
+        panel.addView(object : EditorDragHeader(activity, ::onEditorHeaderFling) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 if (centerTitle) {
                     val reserve = maxOf(startReserve, endReserve)
@@ -398,6 +511,7 @@ internal class LargeEditorSheet(
         }.apply {
             val sidePadding = activity.editorDp(4)
             minimumHeight = buttonSize
+            isClickable = true
             setPaddingRelative(sidePadding, 0, sidePadding, 0)
             addView(titleView, titleParams)
             addView(LinearLayout(activity).apply {
@@ -446,13 +560,62 @@ internal class LargeEditorSheet(
         })
         // Global layout also covers detail rows changing height when tabs switch.
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
-            val available = panel.height - buttonSize
+            val available = panel.height - panel.paddingBottom - buttonSize
             val preferred = details.height.takeIf { it > 0 } ?: return@addOnGlobalLayoutListener
             val height = minOf(preferred, (available / 2).coerceAtLeast(0))
             if (scroll.layoutParams.height != height) {
                 scroll.layoutParams = scroll.layoutParams.apply { this.height = height }
             }
         }
+    }
+}
+
+/** Only the handle and toolbar track vertical flings; buttons retain ordinary taps. */
+private open class EditorDragHeader(context: Context, onFling: (Float) -> Unit) : FrameLayout(context) {
+    private var dragging = false
+    private var startX = 0f
+    private var startY = 0f
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+            if (dragging && kotlin.math.abs(velocityY) > kotlin.math.abs(velocityX)) onFling(velocityY)
+            return dragging
+        }
+    })
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        detector.onTouchEvent(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragging = false
+                startX = event.x
+                startY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> updateDrag(event)
+        }
+        return dragging
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) updateDrag(event)
+        if (dragging && event.actionMasked == MotionEvent.ACTION_UP) {
+            // Clear the pressed state without firing a click after the fling.
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun updateDrag(event: MotionEvent) {
+        val dy = kotlin.math.abs(event.y - startY)
+        if (dy > touchSlop && dy > kotlin.math.abs(event.x - startX)) dragging = true
     }
 }
 

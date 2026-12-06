@@ -219,7 +219,7 @@ class GroupExportTest {
         assertNull(result.document)
     }
 
-    @Test fun fullTemplateIsRetainedAndHostMappingDoesNotRewriteExportedNodes() {
+    @Test fun fullTemplateIsRetainedAndExportPreservesTheStoredHostsTarget() {
         val http = HttpBean().endpoint("Mapped").apply { security = "tls" }
         assertTrue(GroupHostMapping.rewrite(http, mapOf("node.example.test" to listOf("192.0.2.7")), true))
         val template = """
@@ -250,7 +250,7 @@ class GroupExportTest {
         assertEquals(originalGroups[1], groups[1])
         assertEquals(originalGroups[2] + ("include-all-proxies" to true), groups[2])
         assertEquals(originalGroups.drop(3), groups.drop(3))
-        assertEquals("node.example.test", proxies(config).single()["server"])
+        assertEquals("192.0.2.7", proxies(config).single()["server"])
         assertEquals("192.0.2.7", http.serverAddress)
         assertThrows(IllegalStateException::class.java) { GroupYamlExport.build(listOf(http), "broken: [") }
     }

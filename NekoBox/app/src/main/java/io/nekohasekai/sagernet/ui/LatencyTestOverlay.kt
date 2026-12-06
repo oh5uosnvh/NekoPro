@@ -72,6 +72,12 @@ internal class LatencyTestOverlay(
         ViewCompat.requestApplyInsets(host)
     }
 
+    fun holdForRetest() = strip.holdForRetest()
+    fun releaseRetestHold() = strip.releaseRetestHold()
+    fun beginRetest() = strip.beginRetest()
+    fun finishRetestPreparation(interrupted: Boolean, showSummary: Boolean) =
+        strip.finishRetestPreparation(interrupted, showSummary)
+
     fun running(done: Int, total: Int, failed: Int) = strip.updateRunning(done, total, failed)
     fun completed(available: Int, failed: Int, interrupted: Boolean) =
         strip.showResult(available, failed, interrupted)

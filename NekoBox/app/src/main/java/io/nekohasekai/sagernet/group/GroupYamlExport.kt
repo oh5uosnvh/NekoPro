@@ -85,10 +85,11 @@ internal object GroupYamlExport {
         return finish(proxies, omitted, readTemplate, script, sidebandOverrides, visibleGroupOnly)
     }
 
-    internal fun convert(original: AbstractBean): MutableMap<String, Any>? {
-        val bean = GroupHostMapping.forPublicExport(original)
-        return proxy(bean)?.apply { this["name"] = bean.displayName() }
-    }
+    internal fun convert(original: AbstractBean): MutableMap<String, Any>? =
+        convertLocal(GroupHostMapping.forPublicExport(original))
+
+    internal fun convertLocal(bean: AbstractBean): MutableMap<String, Any>? =
+        proxy(bean)?.apply { this["name"] = bean.displayName() }
 
     private fun finish(
         proxies: List<Map<String, Any?>>, omitted: Int, readTemplate: () -> String?, script: GroupYamlScript?,

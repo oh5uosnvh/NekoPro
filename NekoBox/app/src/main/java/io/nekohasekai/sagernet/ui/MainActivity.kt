@@ -64,6 +64,7 @@ import io.nekohasekai.sagernet.ktx.onMainDispatcher
 import io.nekohasekai.sagernet.ktx.parseProxies
 import io.nekohasekai.sagernet.ktx.readableMessage
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import io.nekohasekai.sagernet.utils.CrashReports
 import moe.matsuri.nb4a.utils.Util
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -275,6 +276,38 @@ class MainActivity : ThemedActivity(),
             completeDuplicateResultReturn()
         }
         openPendingConfigurationGroup()
+        offerRecentLatencyReport()
+    }
+
+    private var latencyReportLookup: Job? = null
+
+    private fun offerRecentLatencyReport() {
+        if (latencyReportLookup?.isActive == true) return
+        val context = applicationContext
+        latencyReportLookup = lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) { CrashReports.pendingLatencyExit(context) } ?: return@launch
+            if (!pageNavigationResumed || isFinishing || isDestroyed) return@launch
+            snackbar(R.string.crash_report_latency_exit).setAction(R.string.share) {
+                lifecycleScope.launch {
+                    val chooser = withContext(Dispatchers.IO) {
+                        CrashReports.shareIntent(context, report, fromLatencyNotice = true)
+                    }
+                    if (chooser != null && pageNavigationResumed && !isFinishing && !isDestroyed) {
+                        try {
+                            startActivity(chooser)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            snackbar(R.string.crash_report_export_failed).show()
+                        } catch (_: SecurityException) {
+                            snackbar(R.string.crash_report_export_failed).show()
+                        }
+                    }
+                }
+            }.addCallback(object : Snackbar.Callback() {
+                override fun onShown(bar: Snackbar) {
+                    lifecycleScope.launch(Dispatchers.IO) { CrashReports.acknowledge(context, report) }
+                }
+            }).show()
+        }
     }
 
     override fun onPause() {

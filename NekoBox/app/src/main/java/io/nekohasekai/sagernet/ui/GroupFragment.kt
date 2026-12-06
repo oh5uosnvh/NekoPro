@@ -280,17 +280,14 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 R.id.action_update_all, R.id.action_new_group)) {
                 review.toolbar.menu.removeItem(id)
             }
-            for (id in listOf(R.id.action_duplicate_group_delete_all, R.id.action_duplicate_group_exit)) {
-                review.toolbar.menu.findItem(id)?.let { item ->
-                    item.icon = item.icon?.mutate()?.also {
-                        androidx.core.graphics.drawable.DrawableCompat.setTint(it, duplicateGroupInk(requireContext()))
-                    }
+            review.toolbar.menu.findItem(R.id.action_duplicate_group_delete_all)?.let { item ->
+                item.icon = item.icon?.mutate()?.also {
+                    androidx.core.graphics.drawable.DrawableCompat.setTint(it, duplicateGroupInk(requireContext()))
                 }
             }
             review.toolbar.setOnMenuItemClickListener(this)
         }
         toolbar.menu.removeItem(R.id.action_duplicate_group_delete_all)
-        toolbar.menu.removeItem(R.id.action_duplicate_group_exit)
         renderDuplicateReview(duplicateSession.state.value)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -431,7 +428,6 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 groupListView.stopScroll()
                 activity.duplicateGroupSession.open()
             }
-            R.id.action_duplicate_group_exit -> activity.duplicateGroupSession.dismissResults()
             R.id.action_duplicate_group_delete_all -> {
                 val ready = activity.duplicateGroupSession.state.value.result as? DuplicateGroupSession.Result.Ready
                 ready?.let { confirmDuplicateDelete(it.matches, all = true) }

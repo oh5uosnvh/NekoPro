@@ -17,15 +17,23 @@ import java.net.InetAddress
 internal object ClashDnsCandidates {
     enum class Category(val key: String) {
         POLICY(GroupDnsPolicy.POLICY),
+        PROXY_POLICY(GroupDnsPolicy.SERVER_POLICY),
+        PROXY("proxy-server-nameserver"),
+        NAMESERVER("nameserver"),
+        BOOTSTRAP("default-nameserver"),
+        FALLBACK("fallback"),
+        DIRECT("direct-nameserver"),
+        DIRECT_POLICY("direct-nameserver-policy"),
         SING_BOX("dns.servers"),
         SURGE("doh-server / dns-server"),
         SCANNED("detected-doh-urls"),
     }
 
-    enum class Status { SELECTABLE, SELF_REFERENCE, LOCAL, UNSUPPORTED, UNSAFE, INVALID }
+    enum class Status { SELECTABLE, SELF_REFERENCE, LOCAL, DISPLAY_ONLY, UNSUPPORTED, UNSAFE, INVALID }
 
     // Regular classes intentionally do not put a potentially credential-bearing URL in toString().
-    class Row(val category: Category, val policy: String?, val label: String?, val status: Status) {
+    class Row(val category: Category, val policy: String?, val label: String?, val status: Status,
+              val patterns: List<String> = emptyList(), val matchesNode: Boolean = false) {
         val selectable: String? get() = label.takeIf { status == Status.SELECTABLE }
     }
 
@@ -212,6 +220,81 @@ internal object ClashDnsCandidates {
     /** Recompute relevance for the group's current nodes from persisted source YAML. */
     fun parseImportedYamlDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile =
         parseClashDns(dns, nodeAddresses, fullProfile = true)
+
+    /** Explicit inspection of the entire local DNS section; it never changes import or runtime policy. */
+    fun inspectLocalDns(dns: Map<*, *>, nodeAddresses: Collection<String>): Profile {
+        if (dns["enable"] == false) return absent
+        val listener = dns["listen"] as? String
+        val preferH3 = dns["prefer-h3"] == true
+        val domains = nodeAddresses.asSequence().mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }
+            .filterNot(GroupHosts::isIp).toSet()
+        val suffixes = hashSetOf<String>()
+        val childSuffixes = hashSetOf<String>()
+        for (domain in domains) {
+            val firstDot = domain.indexOf('.')
+            if (firstDot < 0) continue
+            childSuffixes.add(domain.substring(firstDot + 1))
+            var dot = firstDot
+            while (dot >= 0) {
+                suffixes.add(domain.substring(dot + 1))
+                dot = domain.indexOf('.', dot + 1)
+            }
+        }
+        fun matchesNode(key: String): Boolean = when {
+            key.startsWith("+.") -> key.substring(2).let { it in domains || it in suffixes }
+            key.startsWith("*.") -> key.substring(2) in childSuffixes
+            key.startsWith('.') -> key.substring(1) in suffixes
+            else -> key in domains
+        }
+        val rows = mutableListOf<Row>()
+        var truncated = false
+        for (category in listOf(Category.POLICY, Category.PROXY_POLICY, Category.PROXY, Category.NAMESERVER,
+            Category.BOOTSTRAP, Category.FALLBACK, Category.DIRECT, Category.DIRECT_POLICY)) {
+            if (category.key !in dns) continue
+            fun append(value: Any?, label: String?, patterns: List<String>, supported: Boolean) {
+                val entries = value as? List<*> ?: listOf(value)
+                val matched = patterns.any(::matchesNode)
+                for (raw in entries) {
+                    if (rows.size == MAX_ROWS) { truncated = true; break }
+                    val endpoint = inspect(raw, listener, preferH3)
+                    val status = when {
+                        endpoint.status != Status.SELECTABLE -> endpoint.status
+                        !supported -> Status.DISPLAY_ONLY
+                        endpoint.lossy || entries.size > GroupDnsPolicy.MAX_SERVERS -> Status.UNSUPPORTED
+                        else -> Status.SELECTABLE
+                    }
+                    rows += Row(category, label, endpoint.label, status, patterns, matched)
+                }
+            }
+            val value = dns[category.key]
+            if (category in setOf(Category.POLICY, Category.PROXY_POLICY, Category.DIRECT_POLICY)) {
+                val policy = value as? Map<*, *>
+                if (policy == null) { append(value, null, emptyList(), false); continue }
+                for ((rule, endpoints) in policy) {
+                    if (rows.size == MAX_ROWS) { truncated = true; break }
+                    val label = (rule as? String)?.takeIf(::safeText)
+                    val patterns = label?.split(',')?.mapNotNull { raw ->
+                        val key = raw.trim()
+                        val normalized = when {
+                            key.startsWith("domain:", ignoreCase = true) -> key.substring(7)
+                            key.startsWith("domain-suffix:", ignoreCase = true) -> "+." + key.substring(14)
+                            else -> key
+                        }
+                        runCatching { GroupHosts.pattern(normalized) }.getOrNull()
+                    }.orEmpty()
+                    val supported = label != null && patterns.isNotEmpty() && patterns.size == label.split(',').size &&
+                        category != Category.DIRECT_POLICY
+                    append(endpoints, label, patterns, supported)
+                }
+            } else {
+                // Whole-profile traffic resolvers cannot be silently used as node DNS.
+                append(value, null, emptyList(), category == Category.PROXY || category == Category.BOOTSTRAP)
+            }
+        }
+        val defaults = rows.filter { it.category == Category.POLICY }.mapNotNull(Row::selectable).distinct()
+        return Profile(rows, emptyList(), hasDns = true, truncated = truncated, smart = defaults,
+            matchesPrivateNode = rows.any { it.category == Category.POLICY && it.matchesNode && it.selectable != null })
+    }
 
     private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>, fullProfile: Boolean): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }

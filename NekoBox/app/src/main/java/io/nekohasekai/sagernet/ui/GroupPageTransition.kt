@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ProgressBar
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import io.nekohasekai.sagernet.widget.motionEnabled
@@ -43,7 +42,6 @@ internal class GroupPageTransition(
     private val clicking get() = targetId != null
     internal val isActive get() = clicking
     private val content get() = pager.getChildAt(0) as RecyclerView
-    private val easing = FastOutSlowInInterpolator()
     private val blockPagerTouches = object : RecyclerView.SimpleOnItemTouchListener() {
         override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent) = true
     }
@@ -96,7 +94,7 @@ internal class GroupPageTransition(
         tabs.manualCentering = true
         targetId = groupId
         val animate = pager.context.motionEnabled()
-        runPhase(animate, EXIT_MS, 1f, 0f, end = { mount(desired ?: groupId) })
+        runPhase(animate, UiPageMotion.EXIT_MS, 1f, 0f, end = { mount(desired ?: groupId) })
     }
 
     private fun mount(groupId: Long) {
@@ -145,7 +143,7 @@ internal class GroupPageTransition(
         val startScroll = tabs.scrollX
         val endScroll = tabs.selectionScrollX(target)
         tabs.beginPageSelection(origin, target)
-        runPhase(pager.context.motionEnabled(), ENTER_MS, 0f, 1f, end = { finish(target) }) { progress ->
+        runPhase(pager.context.motionEnabled(), UiPageMotion.ENTER_MS, 0f, 1f, end = { finish(target) }) { progress ->
             tabs.scrollTo((startScroll + (endScroll - startScroll) * progress).roundToInt(), 0)
             tabs.renderPageSelection(progress)
         }
@@ -157,7 +155,7 @@ internal class GroupPageTransition(
         UiPageMotion.apply(content, from)
         val animator = ValueAnimator.ofFloat(from, to).apply {
             duration = length
-            interpolator = easing
+            interpolator = UiPageMotion.easing
             addUpdateListener {
                 val visibility = it.animatedValue as Float
                 UiPageMotion.apply(content, visibility)
@@ -269,8 +267,6 @@ internal class GroupPageTransition(
     }
 
     private companion object {
-        const val EXIT_MS = 190L
-        const val ENTER_MS = 400L + UiPageMotion.EXTRA_MS - EXIT_MS
         const val FIRST_FRAME_TIMEOUT_MS = 8_000L
         const val SHOW_LOADING_AFTER_MS = 80L
         const val READY_POLL_MS = 32L

@@ -3,6 +3,8 @@ package io.nekohasekai.sagernet.group
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.fmt.AbstractBean
+import io.nekohasekai.sagernet.fmt.copyForEntryAddress
+import io.nekohasekai.sagernet.fmt.keepOriginalConnectionIdentity
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 
 object GroupHostMapping {
@@ -91,7 +93,26 @@ object GroupHostMapping {
         if (bean.mappedOriginalAddress == null) bean
         else bean.clone().also { rewrite(it, emptyMap(), false) }
 
-    fun forPublicExport(bean: AbstractBean): AbstractBean = forBuild(bean)
+    internal fun hasStoredTarget(bean: AbstractBean): Boolean =
+        !bean.mappedOriginalAddress.isNullOrBlank() && !bean.mappedTargetAddress.isNullOrBlank() &&
+            bean.serverAddress == bean.mappedTargetAddress
+
+    /** Public exports dial the stored target without leaking the local rollback metadata. */
+    internal fun forPublicExport(bean: AbstractBean, privateDnsAnswer: String? = null): AbstractBean {
+        if (!hasStoredTarget(bean)) {
+            val logicalBean = forBuild(bean)
+            return logicalBean.copyForEntryAddress(privateDnsAnswer) ?: logicalBean
+        }
+        val logicalName = dnsIdentity(bean.mappedOriginalAddress!!)
+        return bean.clone().apply {
+            mappedOriginalAddress = null
+            mappedTargetAddress = null
+            mappedIdentityFields = null
+            // Free-text aliases are labels, not TLS names. A DNS/IDN source can still be
+            // used as protocol identity independently of the exported dial address.
+            if (logicalName != null) keepOriginalConnectionIdentity(logicalName, storedHostsTarget = true)
+        }
+    }
 
     /** null inherits the local subscription snapshot; explicit empty means delete all mappings. */
     fun effective(group: ProxyGroup, subscriptionSnapshot: () -> String): Map<String, List<String>> =

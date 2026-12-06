@@ -50,6 +50,80 @@ internal fun mergeDetectedDoh(current: String, chosen: String, selectable: Set<S
     }.joinToString("\n")
 }
 
+/** Interactive full-DNS picker: one choice per source row, even if two fields use the same URL. */
+internal class LocalDnsRowSelection(
+    private val profile: ClashDnsCandidates.Profile,
+    current: String,
+    suggestDefaults: Boolean,
+) {
+    private val existing = when {
+        GroupDnsPolicy.isYaml(current) -> GroupDnsPolicy.parse(current)
+        else -> GroupDnsPolicy(servers = current.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList())
+    }
+    private val selected = linkedSetOf<Int>()
+    private val defaultRows = profile.rows.indices.filter {
+        val row = profile.rows[it]
+        row.category == ClashDnsCandidates.Category.POLICY && row.selectable != null
+    }
+    private val hadSelection: Boolean
+
+    init {
+        profile.rows.forEachIndexed { index, row ->
+            val endpoint = row.selectable ?: return@forEachIndexed
+            val saved = when (row.category) {
+                ClashDnsCandidates.Category.POLICY -> row.patterns.any { endpoint in existing.rules[it].orEmpty() }
+                ClashDnsCandidates.Category.PROXY_POLICY -> row.patterns.any { endpoint in existing.serverRules[it].orEmpty() }
+                ClashDnsCandidates.Category.PROXY -> endpoint in existing.servers
+                ClashDnsCandidates.Category.BOOTSTRAP -> endpoint in existing.bootstrap
+                else -> false
+            }
+            if (saved) selected.add(index)
+        }
+        hadSelection = selected.isNotEmpty()
+        if (suggestDefaults) selected.addAll(defaultRows)
+    }
+
+    fun checked(index: Int) = index in selected
+
+    fun setChecked(index: Int, value: Boolean) {
+        if (value && profile.rows.getOrNull(index)?.selectable != null) selected.add(index)
+        else selected.remove(index)
+    }
+
+    fun clear() = selected.clear()
+    fun selectSmart() { clear(); selected.addAll(defaultRows) }
+    fun canConfirm() = selected.isNotEmpty() || hadSelection
+    fun endpoints() = profile.rows.mapIndexedNotNull { index, row -> row.selectable.takeIf { index in selected } }.toSet()
+
+    fun editorText(): String {
+        fun mergeRules(saved: Map<String, List<String>>, category: ClashDnsCandidates.Category): Map<String, List<String>> {
+            val source = linkedMapOf<String, MutableList<String>>()
+            profile.rows.forEachIndexed { index, row ->
+                val endpoint = row.selectable ?: return@forEachIndexed
+                if (row.category == category) row.patterns.forEach { pattern ->
+                    val chain = source.getOrPut(pattern) { mutableListOf() }
+                    if (index in selected) chain.add(endpoint)
+                }
+            }
+            return buildMap {
+                source.forEach { (pattern, chain) -> if (chain.isNotEmpty()) put(pattern, chain) }
+                saved.forEach { (pattern, chain) -> if (pattern !in source) put(pattern, chain) }
+            }
+        }
+        fun mergeList(saved: List<String>, category: ClashDnsCandidates.Category): List<String> {
+            val source = profile.rows.withIndex().filter { it.value.category == category && it.value.selectable != null }
+            val candidates = source.mapNotNull { it.value.selectable }.toSet()
+            return source.filter { it.index in selected }.mapNotNull { it.value.selectable } + saved.filterNot { it in candidates }
+        }
+        return GroupDnsPolicy(mergeRules(existing.rules, ClashDnsCandidates.Category.POLICY),
+            mergeRules(existing.serverRules, ClashDnsCandidates.Category.PROXY_POLICY),
+            mergeList(existing.servers, ClashDnsCandidates.Category.PROXY),
+            mergeList(existing.bootstrap, ClashDnsCandidates.Category.BOOTSTRAP)).toEditorText().also { text ->
+                if (text.isNotEmpty()) GroupDnsPolicy.parse(text)
+            }
+    }
+}
+
 /** One ordered selection even when the same resolver appears in several categories. */
 internal class GroupDnsCandidateSelection(
     profile: ClashDnsCandidates.Profile,

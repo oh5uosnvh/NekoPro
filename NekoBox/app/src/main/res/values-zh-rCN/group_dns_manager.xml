@@ -28,5 +28,7 @@
     <string name="group_dns_manager_swap_failed">无法切换节点地址，请检查 Hosts 映射。</string>
     <string name="group_dns_manager_hosts_candidates">Hosts 候选</string>
     <string name="group_dns_manager_empty_candidates">当前分组没有匹配的条目。</string>
-    <string name="group_dns_manager_candidates_help">从本地 YAML 的 nameserver-policy 中勾选解析器，保留每条规则中的原有顺序。</string>
+    <string name="group_dns_manager_candidates_help">检测本地 YAML 的整个 DNS 区域。「智能」只勾选 nameserver-policy 中可用的条目，并保留每条规则的原有顺序。</string>
+    <string name="group_dns_candidates_matching_policy">策略：%1$s · 匹配节点地址</string>
+    <string name="group_dns_candidates_display_only">仅供查看，分组 DNS 不会应用这项规则。</string>
 </resources>

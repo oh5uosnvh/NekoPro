@@ -1,13 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:interpolator="@android:anim/decelerate_interpolator"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:interpolator="@interpolator/ui_page_exit_progress"
+    android:showBackdrop="true"
+    android:backdropColor="@color/surge_canvas"
+    tools:targetApi="33"
     android:shareInterpolator="true">
     <alpha
-        android:duration="410"
+        android:duration="240"
         android:fromAlpha="1.0"
         android:toAlpha="0.0" />
     <scale
-        android:duration="410"
+        android:duration="240"
         android:fromXScale="1.0"
         android:fromYScale="1.0"
         android:pivotX="50%"

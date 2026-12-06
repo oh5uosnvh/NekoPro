@@ -5,6 +5,8 @@ import android.animation.ValueAnimator
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
+import android.view.animation.AnimationUtils
+import android.view.animation.Transformation
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +23,26 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
+    @Test fun windowAndFragmentPagesNeverDrawBothContentsAtTheSameTime() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val incoming = AnimationUtils.loadAnimation(context, R.anim.ui_unified_activity_enter)
+        val outgoing = AnimationUtils.loadAnimation(context, R.anim.ui_unified_activity_exit)
+        val start = 1000L
+        for (animation in listOf(incoming, outgoing)) {
+            animation.initialize(320, 640, 320, 640)
+            animation.startTime = start
+            assertEquals(240L, animation.computeDurationHint())
+        }
+        for (time in 0..240) {
+            val into = Transformation().also { incoming.getTransformation(start + time, it) }.alpha
+            val out = Transformation().also { outgoing.getTransformation(start + time, it) }.alpha
+            assertTrue("window content overlaps at ${time}ms ($into/$out)", minOf(into, out) < .015f)
+            val section = time / 240f
+            assertEquals("incoming timing at $time", UiPageMotion.phase(section, true), into, .035f)
+            assertEquals("outgoing timing at $time", 1f - UiPageMotion.phase(section, false), out, .035f)
+        }
+    }
+
     @Test fun jumpButtonFadesAndShrinksBeforeChangingPagerOrSelection() = verifyJump(interrupt = false)
 
     @Test fun aNewDestinationCancelsThePendingGroupSelection() = verifyJump(interrupt = true)

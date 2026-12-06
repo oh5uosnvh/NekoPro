@@ -111,6 +111,33 @@ class CrashShareInstrumentedTest {
         }
     }
 
+    @Test fun recentTestExitIsShareableFromNoticeButHistoricalAndUnrelatedExitsStayQuiet() {
+        val dir = File(context.noBackupFilesDir, "crash-reports").apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        fun fixture(time: Long, pid: Int, extra: String) = File(dir, "crash-$time-$pid-native.log").apply {
+            writeText("NekoPro test\ntimeEpochMs=$time\nsdk=35\nprocess=${context.packageName}\nkind=native\n$extra")
+        }
+        val recent = fixture(now - 1_000, 401, "duringLatencyTest=TCP\n")
+        val unrelated = fixture(now, 402, "status=6\n")
+        val old = fixture(now - 3_600_000, 403, "duringLatencyTest=URL\n")
+        try {
+            assertNull(CrashReports.shareIntent(context, recent.name))
+            assertNull(CrashReports.shareIntent(context, unrelated.name, fromLatencyNotice = true))
+            assertNull(CrashReports.shareIntent(context, old.name, fromLatencyNotice = true))
+            assertEquals(recent.name, CrashReports.pendingLatencyExit(context))
+            assertEquals(Intent.ACTION_CHOOSER, CrashReports.shareIntent(context, recent.name, fromLatencyNotice = true)?.action)
+            CrashReports.acknowledge(context, recent.name)
+            assertNull(CrashReports.pendingLatencyExit(context))
+            assertTrue(recent.isFile)
+        } finally {
+            for (file in listOf(recent, unrelated, old)) {
+                file.delete()
+                File(dir, "${file.name}.shown").delete()
+                File(context.cacheDir, "crash-share/${file.name}").delete()
+            }
+        }
+    }
+
     private fun assertReadOnlyGrant(intent: Intent) {
         assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         val disallowed = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or

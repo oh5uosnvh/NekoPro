@@ -68,7 +68,7 @@ class GroupAndUndoWiringTest {
         val fragment = source("ui/ConfigurationFragment")
         val staging = fragment.substringAfter("internal fun stageGroupClear(").substringBefore("private suspend fun stageNodeDeletion(")
         assertTrue(staging.contains("getIdsByGroup(groupId)"))
-        assertTrue(staging.contains("stageNodeDeletion(ids, groupId)"))
+        assertTrue(staging.contains("stageNodeDeletion(ids, groupId, review = review)"))
         assertTrue(fragment.contains("membership.removals.asReversed().forEach { notifyItemRangeRemoved("))
         assertTrue(fragment.contains("membership.insertions.forEach { notifyItemRangeInserted("))
     }

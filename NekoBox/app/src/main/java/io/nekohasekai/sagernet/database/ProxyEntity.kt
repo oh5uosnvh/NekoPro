@@ -388,6 +388,8 @@ data class ProxyEntity(
 
     fun toStdLink(compact: Boolean = false): String = standardLink(GroupHostMapping.forPublicExport(requireBean()))
 
+    internal fun localStandardLink(allowNekoEch: Boolean = false): String = standardLink(requireBean(), allowNekoEch)
+
     /** Encode a standard link from the original node or an independent export copy. */
     private fun standardLink(bean: AbstractBean, allowNekoEch: Boolean = false): String = with(bean) {
         when (this) {
@@ -417,16 +419,16 @@ data class ProxyEntity(
      * not from display metadata. An absent or unsuitable answer leaves the original link unchanged.
      */
     fun exportLink(universal: Boolean, privateDnsAnswer: String? = null, allowNekoEch: Boolean = false): String {
-        val original = GroupHostMapping.forPublicExport(requireBean())
-        val bean = original.copyForEntryAddress(privateDnsAnswer) ?: original
+        val bean = GroupHostMapping.forPublicExport(requireBean(), privateDnsAnswer)
         return if (universal) bean.toUniversalLink() else standardLink(bean, allowNekoEch)
     }
 
     /** Build the same configuration for a copied root profile when a group DNS answer exists. */
     fun exportConfig(privateDnsAnswer: String? = null): Pair<String, String> {
         var name = "${requireBean().displayName()}.json"
-        val source = GroupHostMapping.forPublicExport(requireBean())
-        val profile = copy().putBean(source.copyForEntryAddress(privateDnsAnswer) ?: source.clone())
+        val source = requireBean()
+        val projected = GroupHostMapping.forPublicExport(source, privateDnsAnswer)
+        val profile = copy().putBean(if (projected === source) source.clone() else projected)
 
         return with(profile.requireBean()) {
             StringBuilder().apply {

@@ -23,7 +23,10 @@ class BlankActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val chooser = withContext(Dispatchers.IO) { CrashReports.shareIntent(context, name) }
-                if (chooser != null && !isFinishing) startActivity(chooser)
+                if (chooser != null && !isFinishing) {
+                    startActivity(chooser)
+                    withContext(Dispatchers.IO) { CrashReports.acknowledge(context, name) }
+                }
             } catch (_: ActivityNotFoundException) {
                 Log.w("NekoCrash", "No system sharesheet available")
             } finally {

@@ -29,19 +29,18 @@ class GroupDnsTargetPolicyTest {
         assertFalse(GroupDnsTargetPolicy.canPick(group.copy(type = -999), retained))
     }
 
-    @Test fun yamlRemainsEligibleWithNoCandidatesAndDetectionUsesOnlyNameserverPolicy() {
+    @Test fun yamlCanBeInspectedEvenWhenTheDnsSectionHasNoCandidates() {
         val group = ProxyGroup(id = 2)
-        for (header in listOf("", "dns: {nameserver: [https://dns.example/dns-query]}\n",
-            "dns: {proxy-server-nameserver-policy: {node.example: tcp://192.0.2.53}}\n",
-            "dns: {enable: false, nameserver-policy: {node.example: tcp://192.0.2.53}}\n",
-        )) {
+        for (header in listOf("", "dns: {enable: false, nameserver-policy: {node.example: tcp://192.0.2.53}}\n")) {
             val source = requireNotNull(LocalGroupDnsSource.parse(header + proxies))
             assertTrue(GroupDnsTargetPolicy.canPick(group, source))
             assertNull(source.dnsCandidates())
         }
         val source = requireNotNull(LocalGroupDnsSource.parse(policy + proxies))
         assertTrue(GroupDnsTargetPolicy.canPick(group, source))
-        assertEquals(mapOf("node.example" to listOf("tcp://192.0.2.53")), source.dnsCandidates()?.privatePolicy?.rules)
+        val candidates = requireNotNull(source.dnsCandidates())
+        val selected = LocalDnsRowSelection(candidates, "", suggestDefaults = true).editorText()
+        assertEquals(mapOf("node.example" to listOf("tcp://192.0.2.53")), io.nekohasekai.sagernet.group.GroupDnsPolicy.parse(selected).rules)
     }
 
     @Test fun providerOnlyAndSourceFallbackDoNotNeedInlineNodes() {

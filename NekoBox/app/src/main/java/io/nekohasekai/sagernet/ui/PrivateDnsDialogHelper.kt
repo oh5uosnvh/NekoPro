@@ -226,7 +226,7 @@ object PrivateDnsDialogHelper {
         // The active editor view (including a link-only/empty draft) is authoritative.
         val source = if (fromEditor) editorSource else LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id))
         if (requireClash && !GroupDnsTargetPolicy.canPick(group, source)) return null
-        val profile = source?.dnsCandidates()
+        val profile = source?.let { it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) }) }
         val override = group.dohOverride ?: group.manualNodeDns()
         val readHosts = {
             val inherited = GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))
@@ -238,8 +238,10 @@ object PrivateDnsDialogHelper {
             HostsTarget(hosts, candidates)
         }
         val initialHosts = if (includeHosts) readHosts() else null
-        return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(),
-            profile?.privatePolicy?.toEditorText().takeIf { override == null }.orEmpty(),
+        val preview = if (profile == null || override != null) "" else runCatching {
+            LocalDnsRowSelection(profile, "", suggestDefaults = true).editorText()
+        }.getOrDefault("")
+        return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(), preview,
             hasClashSource = source != null), profile, readHosts, initialHosts)
     }
 
@@ -350,6 +352,7 @@ object PrivateDnsDialogHelper {
         managerSheet: LargeEditorSheet? = null,
         actionsRow: View? = null,
         preserveSourceOrder: Boolean = false,
+        localSelection: LocalDnsRowSelection? = null,
         onSelected: (String) -> Unit,
     ): BottomChoiceSheet {
         val context = activity
@@ -374,37 +377,40 @@ object PrivateDnsDialogHelper {
         }
 
         val selection = GroupDnsCandidateSelection(profile, initialEndpoints, suggestDefaults)
-        val checkBoxes = ArrayList<Pair<String, CheckBox>>()
+        val checkBoxes = ArrayList<Triple<Int, String, CheckBox>>()
         lateinit var picker: BottomChoiceSheet
 
         fun refreshOrderLabels() {
             val orderByEndpoint = selection.chosen.withIndex().associate { it.value to (it.index + 1) }
-            for ((endpoint, checkBox) in checkBoxes) {
+            for ((index, endpoint, checkBox) in checkBoxes) {
                 val orderIndex = orderByEndpoint[endpoint]
-                checkBox.isChecked = orderIndex != null
+                checkBox.isChecked = localSelection?.checked(index) ?: (orderIndex != null)
                 checkBox.text = if (preserveSourceOrder || orderIndex == null) {
                     endpoint
                 } else {
                     context.getString(R.string.group_dns_candidates_order, orderIndex, endpoint)
                 }
             }
-            picker.confirmButton?.isEnabled = selection.canConfirm(allowEmpty = manager)
+            picker.confirmButton?.isEnabled = localSelection?.canConfirm() ?: selection.canConfirm(allowEmpty = manager)
         }
 
         picker = candidateSheet(activity, R.string.group_dns_candidates_title, container, managerSheet, actionsRow,
-            onClear = { selection.clear(); refreshOrderLabels() },
-            onSmart = { selection.selectSmart(); refreshOrderLabels() },
+            onClear = { if (localSelection != null) localSelection.clear() else selection.clear(); refreshOrderLabels() },
+            onSmart = { if (localSelection != null) localSelection.selectSmart() else selection.selectSmart(); refreshOrderLabels() },
         ) {
-            if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
+            if (localSelection != null) {
+                if (localSelection.canConfirm()) onSelected(localSelection.endpoints().joinToString("\n"))
+            } else if (selection.canConfirm(allowEmpty = manager)) onSelected(selection.chosen.joinToString("\n"))
         }
 
         var previousCategory: ClashDnsCandidates.Category? = null
-        for (row in profile.rows) {
+        for ((index, row) in profile.rows.withIndex()) {
             if (row.category != previousCategory) {
                 addParagraph(row.category.key, isBold = true)
                 previousCategory = row.category
             }
-            row.policy?.let { addParagraph(context.getString(R.string.group_dns_candidates_policy, it)) }
+            row.policy?.let { addParagraph(context.getString(if (row.matchesNode && row.category == ClashDnsCandidates.Category.POLICY)
+                R.string.group_dns_candidates_matching_policy else R.string.group_dns_candidates_policy, it)) }
             val endpoint = row.selectable
             if (endpoint != null) {
                 val box = CheckBox(context).apply {
@@ -412,16 +418,18 @@ object PrivateDnsDialogHelper {
                     wrapCandidate()
                     setTextColor(context.getColour(R.color.surge_text_primary))
                     setOnClickListener {
-                        selection.setChecked(endpoint, isChecked)
+                        if (localSelection != null) localSelection.setChecked(index, isChecked)
+                        else selection.setChecked(endpoint, isChecked)
                         refreshOrderLabels()
                     }
                 }
                 container.addView(box, LinearLayout.LayoutParams(-1, -2))
-                checkBoxes.add(endpoint to box)
+                checkBoxes.add(Triple(index, endpoint, box))
             } else {
                 val reasonRes = when (row.status) {
                     ClashDnsCandidates.Status.SELF_REFERENCE -> R.string.group_dns_candidates_self
                     ClashDnsCandidates.Status.LOCAL -> R.string.group_dns_candidates_local
+                    ClashDnsCandidates.Status.DISPLAY_ONLY -> R.string.group_dns_candidates_display_only
                     ClashDnsCandidates.Status.UNSUPPORTED -> R.string.group_dns_candidates_unsupported
                     ClashDnsCandidates.Status.UNSAFE -> R.string.group_dns_candidates_unsafe
                     else -> R.string.group_dns_candidates_invalid
@@ -747,14 +755,16 @@ object PrivateDnsDialogHelper {
                     dialog.showNotice(R.string.group_dns_manager_empty_candidates)
                     return
                 }
-                candidatePicker = showCandidatePickerDialog(activity, profile, selectedPolicyEndpoints(draft.doh.text),
+                val local = runCatching { LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies) }
+                    .getOrElse { dialog.showNotice(R.string.group_dns_manager_save_failed); return }
+                candidatePicker = showCandidatePickerDialog(activity, profile, "",
                     manager = true, suggestDefaults = draft.doh.canAutofill, managerSheet = dialog,
-                    actionsRow = actionsRow, preserveSourceOrder = true,
+                    actionsRow = actionsRow, preserveSourceOrder = true, localSelection = local,
                 ) { text ->
                     if (!dialog.isShowing) return@showCandidatePickerDialog
                     val choices = text.lineSequence().filter(String::isNotEmpty).toSet()
                     val selected = runCatching {
-                        mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)
+                        local.editorText()
                     }.getOrElse {
                         dialog.showNotice(R.string.group_dns_manager_save_failed)
                         return@showCandidatePickerDialog

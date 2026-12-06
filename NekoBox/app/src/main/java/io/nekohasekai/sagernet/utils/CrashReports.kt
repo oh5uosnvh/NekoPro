@@ -23,10 +23,26 @@ internal object CrashReports {
     private const val CRASH_DIR = "crash-reports"
     private const val SHARE_DIR = "crash-share"
     private const val SHARE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000L
+    @Volatile private var activeLatencySummary: String? = null
+
+    // A short allowlisted marker, never a node name, URL, resolver or payload.
+    fun setLatencyDiagnostic(context: Context, tcp: Boolean?) {
+        val marker = when (tcp) {
+            true -> "neko.latency.v1.tcp"
+            false -> "neko.latency.v1.url"
+            null -> null
+        }
+        activeLatencySummary = marker
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) runCatching {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            manager.setProcessStateSummary(marker?.encodeToByteArray())
+        }
+    }
 
     fun recordJavaCrash(context: Context, process: String, thread: Thread, error: Throwable): String {
         val now = System.currentTimeMillis()
-        val report = header(now, process) + "kind=java\nthreadId=${thread.id}\n" + CrashTrace.format(error)
+        val report = header(now, process) + "kind=java\n" + latencyLine(activeLatencySummary) +
+            "threadId=${thread.id}\n" + CrashTrace.format(error)
         val name = "crash-$now-${Process.myPid()}-java.log"
         write(context, name, report)
         return name
@@ -46,9 +62,12 @@ internal object CrashReports {
     fun latest(context: Context): File? = reports(context).firstOrNull()
 
     @Synchronized
-    fun shareIntent(context: Context, name: String): Intent? {
-        if (CrashReportSelection.parse(name)?.kind != "java") return null
+    fun shareIntent(context: Context, name: String, fromLatencyNotice: Boolean = false): Intent? {
+        val id = CrashReportSelection.parse(name) ?: return null
         val report = reportNamed(context, name)?.takeIf { isUiReport(context, it) } ?: return null
+        if (fromLatencyNotice) {
+            if (!CrashReportSelection.isRecent(id, System.currentTimeMillis()) || !hasLatencyContext(report)) return null
+        } else if (id.kind != "java") return null
         return runCatching {
             val shareDir = File(context.cacheDir, SHARE_DIR)
             shareDir.mkdirs()
@@ -89,46 +108,77 @@ internal object CrashReports {
 
     private fun shownMarker(report: File) = File(report.parentFile, "${report.name}.shown")
 
-    private fun isUiReport(context: Context, report: File) = try {
+    private fun latencyLine(summary: String?) = CrashReportSelection.latencyMethod(summary)
+        ?.let { "duringLatencyTest=$it\n" }.orEmpty()
+
+    private fun hasLatencyContext(report: File) = runCatching {
+        report.bufferedReader().use { lines ->
+            repeat(5) { lines.readLine() }
+            lines.readLine() in setOf("duringLatencyTest=TCP", "duringLatencyTest=URL")
+        }
+    }.getOrDefault(false)
+
+    @Synchronized
+    fun pendingLatencyExit(context: Context): String? {
+        collectSystemCrashes(context)
+        val now = System.currentTimeMillis()
+        return reports(context).firstOrNull { report ->
+            val id = CrashReportSelection.parse(report.name) ?: return@firstOrNull false
+            CrashReportSelection.isRecent(id, now) && !shownMarker(report).exists() &&
+                isUiReport(context, report) && hasLatencyContext(report)
+        }?.name
+    }
+
+    fun acknowledge(context: Context, name: String) {
+        reportNamed(context, name)?.let { runCatching { shownMarker(it).createNewFile() } }
+    }
+
+    private fun isUiReport(context: Context, report: File) = reportProcess(report) == context.packageName
+
+    private fun reportProcess(report: File): String? = try {
         // Older reports use the same four-line header. Do not consult settings or exception text.
         report.bufferedReader().use {
             repeat(3) { _ -> it.readLine() }
-            it.readLine() == "process=${context.packageName}"
+            it.readLine()?.takeIf { line -> line.startsWith("process=") }?.removePrefix("process=")
         }
     } catch (_: IOException) {
-        false
+        null
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
     private fun collectExitHistory(context: Context) {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val prefs = context.getSharedPreferences(CRASH_DIR, Context.MODE_PRIVATE)
-        val seen = prefs.getLong("last_exit_timestamp", 0L)
         val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, HISTORY)
-        val existing = reports(context).mapNotNull { CrashReportSelection.parse(it.name) }
-        for (exit in exits.sortedBy { it.timestamp }) {
-            if (exit.timestamp <= seen) continue
-            if (exit.processName == "${context.packageName}:crash_report" ||
-                exit.processName == "${context.packageName}:phoenix") continue
+        val existing = reports(context)
+        val reportNames = existing.mapTo(HashSet()) { it.name }
+        val javaReports = existing.mapNotNull { file ->
+            CrashReportSelection.parse(file.name)?.takeIf { it.kind == "java" }?.let { id ->
+                reportProcess(file)?.let { id to it }
+            }
+        }
+        for (exit in exits) {
+            val process = exit.processName
+            if (process == "${context.packageName}:crash_report" || process == "${context.packageName}:phoenix") continue
             val kind = when (exit.reason) {
                 ApplicationExitInfo.REASON_CRASH -> "java-system"
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "native"
                 ApplicationExitInfo.REASON_ANR -> "anr"
-                ApplicationExitInfo.REASON_LOW_MEMORY -> if (exit.processName == context.packageName) "low-memory" else continue
+                ApplicationExitInfo.REASON_LOW_MEMORY -> if (process == context.packageName) "low-memory" else continue
+                // Android can report even LMK as SIGKILL on some devices; signal alone does not identify the cause.
+                ApplicationExitInfo.REASON_SIGNALED -> if (process == context.packageName) "signal" else continue
                 else -> continue
             }
-            // The synchronous handler has the useful Java stack. Keep it ahead of an OS summary.
-            if (kind == "java-system" && existing.any { file ->
-                    CrashReportSelection.matchesJavaExit(file, exit.pid, exit.timestamp)
-                }) continue
+            // Phoenix and the Java handler itself can terminate the already-recorded process with SIGKILL.
+            if (CrashReportSelection.isRedundantJavaExit(kind, exit.status, process, exit.pid, exit.timestamp, javaReports)) continue
             val name = "crash-${exit.timestamp}-${exit.pid}-$kind.log"
-            val text = header(exit.timestamp, exit.processName) +
-                "kind=$kind\nstatus=${exit.status}\nimportance=${exit.importance}\n" +
+            // Match by event, not only timestamp: Android may publish older records after newer ones.
+            if (!reportNames.add(name)) continue
+            val text = header(exit.timestamp, process) +
+                "kind=$kind\n" + latencyLine(exit.processStateSummary?.decodeToString()) +
+                "androidExitReason=${exit.reason}\nstatus=${exit.status}\nimportance=${exit.importance}\n" +
                 "pssKiB=${exit.pss}\nrssKiB=${exit.rss}\n"
             write(context, name, text)
         }
-        val newest = exits.maxOfOrNull { it.timestamp } ?: return
-        if (newest > seen) prefs.edit().putLong("last_exit_timestamp", newest).apply()
     }
 
     private fun directory(context: Context) = File(context.noBackupFilesDir, CRASH_DIR)

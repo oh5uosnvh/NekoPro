@@ -150,7 +150,7 @@ class NativeConfigurationBehaviorTest {
         assertTrue(batch.contains("request.method == LatencyTestMethod.TCP"))
         assertFalse(batch.contains("GlobalScope"))
         assertFalse(batch.contains("getByGroup(request.groupId)"))
-        assertTrue(Regex("finally\\s*\\{\\s*finishLatencyTest\\(test, request.groupId, completed\\)").containsMatchIn(batch))
+        assertTrue(Regex("finally\\s*\\{\\s*if \\(recording\\) CrashReports.setLatencyDiagnostic\\(app, null\\)\\s*finishLatencyTest\\(test, request.groupId, completed\\)").containsMatchIn(batch))
         val persistence = source.substringAfter("private suspend fun persistLatencyResults(").substringBefore("private class SupersededLatencyResults")
         assertTrue(persistence.contains("runInTransaction"))
         assertTrue(persistence.contains("dao.updateLatency(measured.id, groupId"))
@@ -181,8 +181,9 @@ class NativeConfigurationBehaviorTest {
         assertTrue(binding.contains("val id = group.id"))
         assertTrue(binding.contains("firstOrNull { it.id == id }"))
         val closeMenu = source.substringAfter("fun closeGroupMenu(").substringBefore("fun menuItem(")
-        assertTrue(closeMenu.contains("popupRef?.dismissAnimated(action)"))
-        assertFalse(closeMenu.contains("action()"))
+        assertTrue(closeMenu.contains("popupRef?.dismissAnimated { if (valid()) action() }"))
+        assertTrue(binding.indexOf("TooltipCompat.setTooltipText(tab.view, null)") in 0 until binding.indexOf("QuickLongPress(tab.view)"))
+        assertTrue(binding.contains("id in duplicateGroupIds"))
         val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
             "addRow { dashedDivider() }", "R.string.action_export_clipboard", "R.string.action_export_file",
             "R.string.group_export_yaml", "addRow { dashedDivider() }",

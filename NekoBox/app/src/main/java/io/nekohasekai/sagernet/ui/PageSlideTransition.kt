@@ -5,7 +5,6 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.view.View
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.motionEnabled
 
@@ -46,13 +45,15 @@ internal class PageSlideTransition {
             PropertyValuesHolder.ofFloat(View.SCALE_X, UiPageMotion.scale(start), UiPageMotion.scale(end)),
             PropertyValuesHolder.ofFloat(View.SCALE_Y, UiPageMotion.scale(start), UiPageMotion.scale(end)),
         ).apply {
-            duration = if (enabled) DURATION_MS else 0L
-            interpolator = easing
+            duration = if (enabled) UiPageMotion.TOTAL_MS else 0L
+            // Keep both effects on the same clock, but never draw both page contents together.
+            interpolator = android.animation.TimeInterpolator { fraction -> UiPageMotion.phase(fraction, enter) }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
 
                 override fun onAnimationStart(animation: Animator) {
                     running.add(animation)
+                    if (enter && enabled) UiPageMotion.apply(view, 0f)
                 }
 
                 override fun onAnimationCancel(animation: Animator) {
@@ -75,8 +76,4 @@ internal class PageSlideTransition {
         running.toList().forEach { it.end() }
     }
 
-    companion object {
-        const val DURATION_MS = 260L + UiPageMotion.EXTRA_MS
-        private val easing = FastOutSlowInInterpolator()
-    }
 }

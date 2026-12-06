@@ -17,7 +17,7 @@ internal class GroupDnsPolicy(
             GroupHosts.bestMatch(rules, host) != null)
     }
 
-    fun toEditorText(): String = if (isEmpty) "" else GroupHosts.dump(linkedMapOf<String, Any>().apply {
+    fun toEditorText(): String = if (isEmpty && bootstrap.isEmpty()) "" else GroupHosts.dump(linkedMapOf<String, Any>().apply {
         if (rules.isNotEmpty()) put(POLICY, rules)
         if (serverRules.isNotEmpty()) put(SERVER_POLICY, serverRules)
         if (servers.isNotEmpty()) put(SERVERS, servers)

@@ -10,6 +10,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LocalGroupDnsSourceTest {
+    @Test fun scansWholeDnsAndDefaultsOnlyToNameserverPolicyEvenWithJustOneTcpResolver() {
+        val tcp = "tcp://entry-resolver.example.test:8080"
+        val source = requireNotNull(LocalGroupDnsSource.parse("""
+            proxies: [{type: socks5, server: edge.entry.example.test, port: 1080}]
+            dns:
+              nameserver: [https://default.example.test/dns-query]
+              fallback: [https://fallback.example.test/dns-query]
+              default-nameserver: [1.1.1.1]
+              proxy-server-nameserver: [$tcp]
+              proxy-server-nameserver-policy: {edge.entry.example.test: '$tcp'}
+              nameserver-policy:
+                '+.entry.example.test': [$tcp]
+                unrelated.example.test: 'tcp://other.example.test:5353'
+        """.trimIndent()))
+        val detected = requireNotNull(source.dnsCandidates())
+        val rows = detected.rows
+        assertEquals(setOf("nameserver", "fallback", "default-nameserver", "proxy-server-nameserver",
+            "proxy-server-nameserver-policy", "nameserver-policy"), rows.map { it.category.key }.toSet())
+        assertTrue(rows[0].matchesNode)
+        assertFalse(rows[1].matchesNode)
+        assertEquals(tcp, rows[0].selectable)
+        val chosen = LocalDnsRowSelection(detected, "", suggestDefaults = true)
+        assertTrue(chosen.checked(0) && chosen.checked(1))
+        assertTrue(rows.indices.drop(2).none(chosen::checked))
+        val policy = GroupDnsPolicy.parse(chosen.editorText())
+        assertEquals(listOf(tcp), policy.rules["+.entry.example.test"])
+        assertTrue(policy.serverRules.isEmpty() && policy.servers.isEmpty() && policy.bootstrap.isEmpty())
+        chosen.setChecked(rows.indexOfFirst { it.category.key == "proxy-server-nameserver" }, true)
+        assertEquals(listOf(tcp), GroupDnsPolicy.parse(chosen.editorText()).servers)
+        chosen.selectSmart()
+        assertTrue(GroupDnsPolicy.parse(chosen.editorText()).servers.isEmpty())
+
+        val single = requireNotNull(LocalGroupDnsSource.parse("dns: {nameserver-policy: {'+.unknown.example': '$tcp'}}\n" +
+            "proxies: [{server: no-match.example.test}]"))
+        val singleRow = requireNotNull(single.dnsCandidates())
+        assertFalse(singleRow.rows.single().matchesNode)
+        assertTrue(LocalDnsRowSelection(singleRow, "", suggestDefaults = true).checked(0))
+    }
     @Test fun fullEditorDoesNotTreatLegacyDnsFragmentsAsDocuments() {
         val hosts = "hosts: {node.example: 192.0.2.1}"
         val dns = "dns: {nameserver: [https://private.example/dns-query]}"

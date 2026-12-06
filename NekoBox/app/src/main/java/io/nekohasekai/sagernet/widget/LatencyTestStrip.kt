@@ -25,7 +25,17 @@ import kotlin.math.roundToInt
 class LatencyTestStrip @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null,
 ) : FrameLayout(context, attrs) {
-    enum class State { HIDDEN, RUNNING, RESULT, EMPTY }
+    enum class State { HIDDEN, PREPARING, RUNNING, RESULT, EMPTY }
+
+    private data class Content(
+        val state: State,
+        val counter: String,
+        val failed: String,
+        val counterWidth: Float,
+        val failedWidth: Float,
+        val summary: List<Pair<String, Int>>,
+        val summaryWidth: Float,
+    )
 
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val spinner = LatencySpinnerView(context, R.drawable.latency_spinner_strip)
@@ -45,6 +55,7 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var cancelPressed = false
     private var onCancel: (() -> Unit)? = null
     private var retire: Runnable? = null
+    private var retirementHeld = false
     private var travelAnimator: ValueAnimator? = null
     private var contentAnimator: ValueAnimator? = null
     private var travel = 1f
@@ -52,7 +63,12 @@ class LatencyTestStrip @JvmOverloads constructor(
     private var entering = false
     private var contentProgress = 1f
     private var restingY = 0
-    private var collapseRunning = false
+    private var outgoing: Content? = null
+    private var outgoingOpacity = 1f
+    private val testingLabel = context.getString(R.string.connection_test_testing)
+
+    private val State.isSummary get() = this == State.RESULT || this == State.EMPTY
+    private val State.canCancel get() = this == State.RUNNING || this == State.PREPARING
 
     var state = State.HIDDEN
         private set
@@ -104,18 +120,52 @@ class LatencyTestStrip @JvmOverloads constructor(
         }
     }
 
-    fun updateRunning(done: Int, total: Int, failed: Int) {
-        val starting = state != State.RUNNING
-        if (starting) {
+    // The menu dispatches after its exit animation. Pin only an existing summary while
+    // that selection is pending; a dismissed popup gives the old summary its timer back.
+    internal fun holdForRetest() {
+        if (!state.isSummary || exiting) return
+        retirementHeld = true
+        clearRetire()
+    }
+
+    internal fun releaseRetestHold() {
+        if (!retirementHeld) return
+        retirementHeld = false
+        scheduleRetire()
+    }
+
+    internal fun beginRetest(): Boolean {
+        if (!state.isSummary || visibility != VISIBLE || exiting) return false
+        val previous = visibleContent()
+        displayedDone = 0
+        displayedTotal = 0
+        displayedAvailable = 0
+        displayedFailed = 0
+        displayedMessage = ""
+        ViewCompat.setAccessibilityPaneTitle(this, testingLabel)
+        contentDescription = "$testingLabel 可取消"
+        changeContent(State.PREPARING, previous)
+        return true
+    }
+
+    internal fun finishRetestPreparation(interrupted: Boolean, showSummary: Boolean) {
+        if (state != State.PREPARING) return // An empty result may already have replaced preparation.
+        if (showSummary) {
+            showResult(0, 0, interrupted)
+        } else {
             stopPendingWork()
-            state = State.RUNNING
-            isClickable = true
-            displayedMessage = ""
-            displayedAvailable = 0
-            ViewCompat.setAccessibilityPaneTitle(this, "延迟测试进行中")
-            showStrip()
-            spinner.setActive(true)
+            state = State.HIDDEN
+            isClickable = false
+            cancelPressed = false
+            syncSpinner()
+            retract()
         }
+    }
+
+    fun updateRunning(done: Int, total: Int, failed: Int) {
+        val wasPreparing = state == State.PREPARING
+        val starting = state != State.RUNNING
+        val previous = if (state.isSummary && !exiting) visibleContent() else null
         if (!starting && displayedDone == done && displayedTotal == total && displayedFailed == failed) return
         if (starting || displayedTotal != total) {
             val digit = ('0'..'9').maxOf { textPaint.measureText(it.toString()) }
@@ -125,9 +175,18 @@ class LatencyTestStrip @JvmOverloads constructor(
         displayedDone = done.coerceAtLeast(0)
         displayedTotal = total.coerceAtLeast(0)
         displayedFailed = failed.coerceAtLeast(0)
+        displayedMessage = ""
+        displayedAvailable = 0
         counterText = "$displayedDone/$displayedTotal"
         failedText = displayedFailed.toString()
+        if (starting) ViewCompat.setAccessibilityPaneTitle(this, "延迟测试进行中")
         contentDescription = "延迟测试：$counterText，失败 $failedText，可取消"
+        if (wasPreparing) {
+            // Feed real counts into the incoming slot, without restarting the swap.
+            state = State.RUNNING
+        } else if (starting) {
+            changeContent(State.RUNNING, previous, animateEntrance = previous != null)
+        }
         invalidate()
     }
 
@@ -152,59 +211,106 @@ class LatencyTestStrip @JvmOverloads constructor(
 
     private fun showSummary(next: State, title: CharSequence, description: CharSequence,
                             text: List<Pair<String, Int>>) {
-        val wasRunning = state == State.RUNNING
-        stopPendingWork()
-        state = next
-        isClickable = false
-        cancelPressed = false
+        val previous = if (state.canCancel && !exiting) visibleContent() else null
         resultText = text
         resultWidth = text.fold(0f) { width, (part, _) -> width + textPaint.measureText(part) } +
             textGap * (text.size - 1)
         ViewCompat.setAccessibilityPaneTitle(this, title)
         contentDescription = description
-        collapseRunning = wasRunning
-        if (!wasRunning) spinner.setActive(false)
-        contentProgress = if (wasRunning) 0f else COLLAPSE_END
-        showStrip()
-        // Fast tests can finish during entrance. Keep the surface still during the content swap.
-        startSummaryWhenSettled()
+        changeContent(next, previous)
     }
 
-    private fun startSummaryWhenSettled() {
-        if (entering || travelAnimator != null || contentAnimator != null || contentProgress >= 1f) return
-        if (!canAnimateContent()) {
-            collapseRunning = false
-            spinner.setActive(false)
-            contentProgress = 1f
-            invalidate()
-            scheduleRetire()
+    private fun snapshot() = Content(state, counterText, failedText, counterWidth, failedWidth, resultText, resultWidth)
+
+    private fun visibleContent(): Pair<Content, Float> {
+        val old = outgoing
+        return if (old != null) old to exitOpacity() else snapshot() to enterOpacity()
+    }
+
+    private fun changeContent(next: State, previous: Pair<Content, Float>?, animateEntrance: Boolean = true) {
+        stopPendingWork()
+        state = next
+        isClickable = next.canCancel
+        cancelPressed = false
+        outgoing = previous?.first?.takeIf { previous.second > 0f }
+        outgoingOpacity = previous?.second ?: 1f
+        contentProgress = when {
+            outgoing != null -> 0f
+            animateEntrance -> COLLAPSE_END
+            else -> 1f
+        }
+        syncSpinner()
+        showStrip()
+        // When a test finishes during the initial travel, finish moving the shell before swapping pixels.
+        startContentWhenSettled()
+        invalidate()
+    }
+
+    private fun startContentWhenSettled() {
+        if (entering || travelAnimator != null || contentAnimator != null) return
+        if (contentProgress >= 1f || !canAnimateContent()) {
+            settleContent()
             return
         }
-        contentAnimator = ValueAnimator.ofFloat(contentProgress, 1f).apply {
-            duration = if (collapseRunning) ContentMotion.EXIT_MS + ContentMotion.ENTER_MS else ContentMotion.ENTER_MS
+        val motion = ValueAnimator.ofFloat(contentProgress, 1f).apply {
+            duration = if (outgoing != null) ContentMotion.EXIT_MS + ContentMotion.ENTER_MS else ContentMotion.ENTER_MS
             interpolator = LinearInterpolator()
             addUpdateListener {
-                contentProgress = it.animatedValue as Float
-                if (collapseRunning && contentProgress >= COLLAPSE_END) {
-                    collapseRunning = false
-                    spinner.setActive(false)
+                if (contentAnimator === it) {
+                    contentProgress = it.animatedValue as Float
+                    if (outgoing != null && contentProgress >= COLLAPSE_END) {
+                        outgoing = null
+                        syncSpinner()
+                    }
+                    invalidate()
                 }
-                invalidate()
             }
             onFinished {
-                contentAnimator = null
-                scheduleRetire()
+                if (contentAnimator === this) {
+                    contentAnimator = null
+                    settleContent()
+                }
             }
         }
-        contentAnimator?.start()
+        contentAnimator = motion
+        motion.start()
     }
+
+    private fun settleContent() {
+        outgoing = null
+        contentProgress = 1f
+        syncSpinner()
+        invalidate()
+        scheduleRetire()
+    }
+
+    private fun syncSpinner() = spinner.setActive((outgoing?.state ?: state).canCancel)
 
     private fun scheduleRetire() {
-        retire = Runnable(::retract).also { postDelayed(it, 2000L) }
+        if (!state.isSummary || retirementHeld || exiting || entering || travelAnimator != null ||
+            contentProgress < 1f || retire != null) return
+        val task = object : Runnable {
+            override fun run() {
+                if (retire !== this || retirementHeld || !state.isSummary) return
+                retire = null
+                retract()
+            }
+        }
+        retire = task
+        postDelayed(task, 2000L)
     }
 
-    private fun enterOpacity(phase: Float) = ContentMotion.easing.getInterpolation(
-        ((phase - COLLAPSE_END) / (1f - COLLAPSE_END)).coerceIn(0f, 1f),
+    private fun clearRetire() {
+        retire?.let(::removeCallbacks)
+        retire = null
+    }
+
+    private fun exitOpacity() = outgoingOpacity * (1f - ContentMotion.easing.getInterpolation(
+        (contentProgress / COLLAPSE_END).coerceIn(0f, 1f),
+    ))
+
+    private fun enterOpacity() = ContentMotion.easing.getInterpolation(
+        ((contentProgress - COLLAPSE_END) / (1f - COLLAPSE_END)).coerceIn(0f, 1f),
     )
 
     private fun showStrip() {
@@ -213,13 +319,12 @@ class LatencyTestStrip @JvmOverloads constructor(
             visibility = VISIBLE
             entering = reference != null
         }
-        if (!entering && travel < 1f && (travelAnimator == null || exiting)) revealFromBaseline()
+        if (!entering && (exiting || travel < 1f && travelAnimator == null)) revealFromBaseline()
     }
 
-    private fun revealFromBaseline() = animateTravel(1f, 330L, ::startSummaryWhenSettled)
+    private fun revealFromBaseline() = animateTravel(1f, 330L, ::startContentWhenSettled)
 
     private fun retract() {
-        retire = null
         entering = false
         animateTravel(0f, 290L) {
             visibility = GONE
@@ -229,8 +334,9 @@ class LatencyTestStrip @JvmOverloads constructor(
     }
 
     private fun animateTravel(target: Float, millis: Long, end: () -> Unit = {}) {
-        travelAnimator?.cancel()
+        val previousTravel = travelAnimator
         travelAnimator = null
+        previousTravel?.cancel()
         exiting = target == 0f
         if (!context.motionEnabled()) {
             travel = target
@@ -242,12 +348,16 @@ class LatencyTestStrip @JvmOverloads constructor(
             duration = millis
             interpolator = FastOutSlowInInterpolator()
             addUpdateListener {
-                travel = it.animatedValue as Float
-                applyTravel()
+                if (travelAnimator === it) {
+                    travel = it.animatedValue as Float
+                    applyTravel()
+                }
             }
             onFinished {
-                travelAnimator = null
-                end()
+                if (travelAnimator === this) {
+                    travelAnimator = null
+                    end()
+                }
             }
         }
         travelAnimator?.start()
@@ -281,10 +391,10 @@ class LatencyTestStrip @JvmOverloads constructor(
             kotlin.math.ceil(textPaint.fontMetrics.descent - textPaint.fontMetrics.ascent).toInt() + dp(8)))
 
     override fun dispatchDraw(canvas: Canvas) {
+        val old = outgoing
+        val opacity = if (old != null) exitOpacity() else enterOpacity()
         val cy = height / 2f
-        val collapsed = collapseRunning
-        val save = if (collapsed) {
-            val opacity = 1f - ContentMotion.easing.getInterpolation(contentProgress / COLLAPSE_END)
+        val save = if (opacity < 1f) {
             val layer = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(),
                 (opacity * 255f).roundToInt())
             val scale = ContentMotion.scale(opacity)
@@ -292,43 +402,50 @@ class LatencyTestStrip @JvmOverloads constructor(
             layer
         } else canvas.save()
 
-        if (state == State.RUNNING || collapsed) {
-            drawRunning(canvas, cy)
-        } else if (state != State.HIDDEN) {
-            drawResult(canvas, cy)
+        when (old?.state ?: state) {
+            State.RUNNING -> drawRunning(canvas, cy, old)
+            State.PREPARING -> drawRunning(canvas, cy, old, preparing = true)
+            State.RESULT, State.EMPTY -> drawResult(canvas, cy, old)
+            State.HIDDEN -> Unit
         }
         super.dispatchDraw(canvas)
         canvas.restoreToCount(save)
     }
 
-    private fun drawRunning(canvas: Canvas, cy: Float) {
+    private fun drawRunning(canvas: Canvas, cy: Float, old: Content?, preparing: Boolean = false) {
         val start = textInset + spinner.measuredWidth + textGap
         val cancel = cancelPosition()
         val available = (cancel - textGap - start).coerceAtLeast(1f)
-        val scale = (available / (counterWidth + textGap + failedWidth)).coerceAtMost(1f)
+        val counter = old?.counter ?: counterText
+        val failed = old?.failed ?: failedText
+        val counterRoom = old?.counterWidth ?: counterWidth
+        val failedRoom = old?.failedWidth ?: failedWidth
+        val textWidth = if (preparing) textPaint.measureText(testingLabel) else counterRoom + textGap + failedRoom
         val save = canvas.save()
-        canvas.scale(scale, 1f, start, cy)
-        paintText(canvas, counterText, start, cy, ink)
-        paintText(canvas, failedText, start + counterWidth + textGap, cy, red)
+        canvas.scale((available / textWidth.coerceAtLeast(1f)).coerceAtMost(1f), 1f, start, cy)
+        if (preparing) {
+            paintText(canvas, testingLabel, start, cy, ink)
+        } else {
+            paintText(canvas, counter, start, cy, ink)
+            paintText(canvas, failed, start + counterRoom + textGap, cy, red)
+        }
         canvas.restoreToCount(save)
         paintText(canvas, "取消", cancel, cy, ink)
     }
 
-    private fun drawResult(canvas: Canvas, cy: Float) {
-        val opacity = enterOpacity(contentProgress)
-        val scale = ContentMotion.scale(opacity)
+    private fun drawResult(canvas: Canvas, cy: Float, old: Content?) {
         val room = (width - 2f * textInset).coerceAtLeast(1f)
-        canvas.scale(scale * (room / resultWidth.coerceAtLeast(1f)).coerceAtMost(1f), scale, textInset.toFloat(), cy)
+        val summaryWidth = old?.summaryWidth ?: resultWidth
+        canvas.scale((room / summaryWidth.coerceAtLeast(1f)).coerceAtMost(1f), 1f, textInset.toFloat(), cy)
         var x = textInset.toFloat()
-        for ((text, color) in resultText) {
-            paintText(canvas, text, x, cy, color, opacity)
+        for ((text, color) in old?.summary ?: resultText) {
+            paintText(canvas, text, x, cy, color)
             x += textPaint.measureText(text) + textGap
         }
     }
 
-    private fun paintText(canvas: Canvas, text: String, x: Float, cy: Float, color: Int, opacity: Float = 1f) {
+    private fun paintText(canvas: Canvas, text: String, x: Float, cy: Float, color: Int) {
         textPaint.color = color
-        if (opacity < 1f) textPaint.alpha = (textPaint.alpha * opacity).roundToInt()
         canvas.drawText(text, x, cy - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
     }
 
@@ -336,7 +453,7 @@ class LatencyTestStrip @JvmOverloads constructor(
     private fun cancelPosition() = width - textInset - cancelWidth
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (state != State.RUNNING) return false
+        if (!state.canCancel) return false
         val overCancel = event.x >= cancelPosition() - dp(8) && event.x <= width && event.y in 0f..height.toFloat()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> cancelPressed = overCancel
@@ -352,28 +469,33 @@ class LatencyTestStrip @JvmOverloads constructor(
     }
 
     override fun performClick(): Boolean {
-        if (state != State.RUNNING) return false
+        if (!state.canCancel) return false
         super.performClick()
         onCancel?.invoke()
         return true
     }
 
     private fun stopPendingWork() {
-        retire?.let(::removeCallbacks)
-        retire = null
-        contentAnimator?.cancel()
+        retirementHeld = false
+        clearRetire()
+        val previousContent = contentAnimator
         contentAnimator = null
-        collapseRunning = false
+        previousContent?.cancel()
+        outgoing = null
         contentProgress = 1f
     }
 
     fun release() {
         stopPendingWork()
         entering = false
-        travelAnimator?.cancel()
+        val previousTravel = travelAnimator
         travelAnimator = null
+        previousTravel?.cancel()
+        exiting = false
         spinner.setActive(false)
         state = State.HIDDEN
+        cancelPressed = false
+        isClickable = false
         onCancel = null
         visibility = GONE
     }

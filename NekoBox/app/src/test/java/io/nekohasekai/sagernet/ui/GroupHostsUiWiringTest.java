@@ -29,8 +29,9 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("GroupDnsTargetPolicy.canPick(group, LocalGroupDnsSource.fromSnapshot(SubscriptionConfigStore.read(group.id)))"));
         assertTrue(helper.contains("GroupHosts.nodeRelevantHosts(inherited, addresses)"));
         assertTrue(helper.contains("draft.doh.autofill(target.detectedDoh)"));
-        assertTrue(helper.contains("mergeDetectedPolicy(draft.doh.text, profile.privatePolicy, choices)"));
-        assertTrue(helper.contains("val profile = source?.dnsCandidates()"));
+        assertTrue(helper.contains("LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies)"));
+        assertTrue(helper.contains("local.editorText()"));
+        assertTrue(helper.contains("it.dnsCandidates(it.inlineNodes.ifEmpty { GroupDnsManagement.nodeAddresses(group.id) })"));
         assertTrue(helper.contains("detect.visibility = if (target.hasClashSource) View.VISIBLE else View.GONE"));
         assertTrue(helper.contains("dialog.showNotice(R.string.group_dns_manager_empty_candidates)"));
         assertTrue(helper.contains("preserveSourceOrder = true"));

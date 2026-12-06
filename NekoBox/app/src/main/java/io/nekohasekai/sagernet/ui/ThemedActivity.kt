@@ -39,6 +39,11 @@ abstract class ThemedActivity : AppCompatActivity,
 
         uiMode = resources.configuration.uiMode
         if (!isDialog) {
+            // The app canvas already supplies contrast. A second system scrim can look like a separate bar.
+            if (Build.VERSION.SDK_INT >= 29) {
+                window.isStatusBarContrastEnforced = false
+                window.isNavigationBarContrastEnforced = false
+            }
             // WHY: Surge surfaces use a crisp light bar in Day mode and dark slate in Night mode,
             // so system status/nav icons must follow the active Day/Night contrast automatically.
             val isLightMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES

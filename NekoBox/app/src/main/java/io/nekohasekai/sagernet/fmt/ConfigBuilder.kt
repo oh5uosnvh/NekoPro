@@ -345,14 +345,14 @@ fun buildConfig(
 
             profileList.forEachIndexed { index, proxyEntity ->
                 val entityGroup = environment.group(proxyEntity.groupId)
-                // Public JSON export must not silently carry a user's private hosts or mapped IPs.
+                // Export stored endpoints, not the group's private runtime Hosts table.
                 val groupHosts = if (forExport || entityGroup == null) emptyMap() else
                     groupHostsCache.getOrPut(entityGroup.id) { environment.groupHosts(entityGroup) }
                 val sourceBean = proxyEntity.requireBean()
                 val external = proxyEntity.needExternal()
                 // ⇆ only changes the persisted card. Build from the logical protocol settings;
                 // the runtime dial target is chosen independently of address persistence.
-                val logicalBean = GroupHostMapping.forBuild(sourceBean)
+                val logicalBean = if (forExport) GroupHostMapping.forPublicExport(sourceBean) else GroupHostMapping.forBuild(sourceBean)
                 val bean = if (external && logicalBean === sourceBean) sourceBean.clone() else logicalBean
                 if (bean is ConfigBean) bean.refreshOutboundAddress()
 

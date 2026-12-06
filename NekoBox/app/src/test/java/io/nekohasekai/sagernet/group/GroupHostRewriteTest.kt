@@ -39,7 +39,7 @@ class GroupHostRewriteTest {
             GroupDnsManagement.mergeDetectedHosts(current, candidates, candidates.keys))
         assertEquals(current - "kept.example", GroupDnsManagement.mergeDetectedHosts(current, candidates, emptySet()))
     }
-    @Test fun rewritingPersistsAcrossCloneAndExportRestoresTheSourceAddress() {
+    @Test fun exportPreservesTheStoredTargetWithoutChangingRuntimeIdentity() {
         val bean = TrojanBean().apply {
             initializeDefaultValues()
             serverAddress = "node.example"
@@ -52,7 +52,11 @@ class GroupHostRewriteTest {
         assertEquals("node.example", GroupHostMapping.forBuild(mapped).serverAddress)
         assertEquals("192.0.2.5", GroupHostMapping.dialAddress("node.example", hosts))
         assertEquals("node.example", GroupHostMapping.originalAddress(mapped))
-        assertEquals("node.example", GroupHostMapping.forPublicExport(mapped).serverAddress)
+        val exported = GroupHostMapping.forPublicExport(mapped, "192.0.2.77") as TrojanBean
+        assertEquals("192.0.2.5", exported.serverAddress)
+        assertEquals("node.example", exported.sni)
+        assertNull(exported.mappedOriginalAddress)
+        assertEquals("node.example", mapped.mappedOriginalAddress)
         assertEquals("192.0.2.5", mapped.serverAddress)
 
         mapped.sni = "manual.example"
@@ -60,6 +64,7 @@ class GroupHostRewriteTest {
         assertEquals("node.example", mapped.serverAddress)
         assertEquals("manual.example", mapped.sni)
         assertNull(mapped.mappedOriginalAddress)
+        assertEquals("node.example", GroupHostMapping.forPublicExport(mapped).serverAddress)
     }
 
     @Test fun subscriptionAndImportShareOnlyTheProvenPolicyAndKeepOptOuts() {

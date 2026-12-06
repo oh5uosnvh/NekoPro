@@ -28,5 +28,7 @@
     <string name="group_dns_manager_swap_failed">Could not switch node addresses. Check the Hosts mappings.</string>
     <string name="group_dns_manager_hosts_candidates">Hosts candidates</string>
     <string name="group_dns_manager_empty_candidates">No matching entries found for this group.</string>
-    <string name="group_dns_manager_candidates_help">Choose resolvers from nameserver-policy in the local YAML. The order in each rule is preserved.</string>
+    <string name="group_dns_manager_candidates_help">Inspect the full DNS section in local YAML. Smart selects only valid nameserver-policy entries. The order in each rule is preserved.</string>
+    <string name="group_dns_candidates_matching_policy">Policy: %1$s (matches a node)</string>
+    <string name="group_dns_candidates_display_only">Shown for reference; this rule is not applied by the group DNS editor.</string>
 </resources>

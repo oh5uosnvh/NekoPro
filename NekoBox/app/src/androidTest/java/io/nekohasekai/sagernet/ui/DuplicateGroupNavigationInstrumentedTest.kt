@@ -26,6 +26,60 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DuplicateGroupNavigationInstrumentedTest {
+    @Test fun firstScanHasNoCapsuleAndRescanKeepsTheExistingCapsuleStill() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var review: DuplicateGroupReviewViews
+            lateinit var root: android.widget.LinearLayout
+            fun render(result: DuplicateGroupSession.Result, keep: Boolean = false) = review.render(
+                DuplicateGroupSession.State(result = result, showResults = true, keepRescanCapsule = keep), false,
+            )
+            scenario.onActivity { host ->
+                root = android.widget.LinearLayout(host).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                val appBar = android.widget.FrameLayout(host)
+                val toolbar = androidx.appcompat.widget.Toolbar(host)
+                appBar.addView(toolbar)
+                root.addView(appBar, -1, 56)
+                val listPanel = android.widget.FrameLayout(host)
+                val list = RecyclerView(host)
+                listPanel.addView(list)
+                root.addView(listPanel, -1, 360)
+                host.findViewById<android.widget.FrameLayout>(android.R.id.content).addView(root)
+                review = DuplicateGroupReviewViews(list, toolbar, host.duplicateGroupSession) {}
+                render(DuplicateGroupSession.Result.Scanning)
+                assertEquals(View.GONE, root.findViewById<View>(R.id.duplicate_group_rescan).visibility)
+            }
+            await(scenario, "initial scanning message layout") {
+                root.findViewById<View>(R.id.duplicate_group_status).isLaidOut
+            }
+            scenario.onActivity { render(DuplicateGroupSession.Result.Ready(emptyList())) }
+            val buttonBounds = Rect()
+            await(scenario, "completed empty result capsule") {
+                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
+                button.isShown && !root.isLayoutRequested && button.getGlobalVisibleRect(buttonBounds)
+            }
+            scenario.onActivity {
+                render(DuplicateGroupSession.Result.Scanning, keep = true)
+                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
+                assertTrue(button.isShown)
+                assertFalse(button.isClickable)
+                assertEquals(1f, button.alpha, 0f)
+                assertEquals(1f, button.scaleX, 0f)
+            }
+            await(scenario, "rescan keeps the capsule in place") {
+                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
+                val rect = Rect()
+                if (root.isLayoutRequested || !button.getGlobalVisibleRect(rect)) return@await false
+                assertEquals(buttonBounds, rect)
+                true
+            }
+            scenario.onActivity { review.close() }
+        }
+    }
+
     private data class Family(val primary: Long, val copies: List<Long>) {
         val all get() = listOf(primary) + copies
     }
@@ -98,6 +152,19 @@ class DuplicateGroupNavigationInstrumentedTest {
                     clickRowControl(scenario, R.id.duplicate_group_detail_list, family.copies[copy],
                         R.id.group_jump, "round $step detail")
                     awaitBrowse(scenario, family, family.copies[copy], initial)
+                    if (step == 0) scenario.onActivity { host ->
+                        val page = requireNotNull(findConfig(host))
+                        val tab = requireNotNull(page.tabLayout.getTabAt(page.groupPager.currentItem)).view
+                        if (Build.VERSION.SDK_INT >= 26) assertNull(tab.tooltipText)
+                        assertTrue(tab.performLongClick())
+                        val popup = requireNotNull(page.tabGroupPopup)
+                        assertTrue(popup.isShowing)
+                        val menuLabels = arrayListOf<View>()
+                        popup.contentView.findViewsWithText(menuLabels, host.getText(R.string.configuration_edit_group),
+                            View.FIND_VIEWS_WITH_TEXT)
+                        assertTrue(menuLabels.isNotEmpty())
+                        popup.cancelImmediately()
+                    }
                     scenario.onActivity { host ->
                         assertTrue(findConfig(host)!!.requireView().findViewById<View>(R.id.native_topbar_jump).performClick())
                     }
@@ -123,7 +190,9 @@ class DuplicateGroupNavigationInstrumentedTest {
                 }
                 scenario.onActivity { host ->
                     val toolbar = checkNotNull(findGroups(host)?.duplicateReviewToolbar)
-                    assertTrue(toolbar.menu.performIdentifierAction(R.id.action_duplicate_group_exit, 0))
+                    assertEquals(1, toolbar.menu.size())
+                    assertTrue(toolbar.menu.findItem(R.id.action_duplicate_group_delete_all).isVisible)
+                    clickBack(host, requireNotNull(findGroups(host)))
                 }
                 await(scenario, "exit restores the ordinary Groups page") { host ->
                     val page = findGroups(host) ?: return@await false
