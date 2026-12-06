@@ -8,7 +8,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewTreeObserver
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -170,29 +169,18 @@ class CardSwipeDeletionInstrumentedTest {
     private class GroupSwipeMotion {
         lateinit var card: View
             private set
-        private lateinit var recycler: RecyclerView
-        private var peak = 0f
-        private var direction = 0f
+        private lateinit var holder: GroupFragment.GroupHolder
         var sawReturn = false
             private set
-        private val listener = ViewTreeObserver.OnPreDrawListener {
-            val distance = direction * card.translationX
-            // Take samples while it comes back on the original side, not merely at rest.
-            if (peak >= card.width * .9f && distance > card.width * .05f && distance < card.width * .75f) {
-                sawReturn = true
-            }
-            peak = maxOf(peak, distance)
-            true
-        }
 
         fun track(list: RecyclerView, view: View, rtl: Boolean) {
-            recycler = list
             card = view
-            direction = if (rtl) 1f else -1f
-            recycler.viewTreeObserver.addOnPreDrawListener(listener)
+            holder = list.getChildViewHolder(view) as GroupFragment.GroupHolder
+            val direction = if (rtl) 1f else -1f
+            holder.swipeReturnStarted = { offset -> sawReturn = direction * offset >= card.width * .9f }
         }
 
-        fun stop() = recycler.viewTreeObserver.removeOnPreDrawListener(listener)
+        fun stop() { holder.swipeReturnStarted = null }
     }
 
     private fun swipe(scenario: ActivityScenario<MainActivity>, id: Long, list: (MainActivity) -> RecyclerView?,

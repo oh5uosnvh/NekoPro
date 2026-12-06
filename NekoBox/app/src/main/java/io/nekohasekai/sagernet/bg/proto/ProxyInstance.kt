@@ -72,10 +72,11 @@ class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = 
     }
 
     override fun close() {
-        runBlocking {
-            looper?.stop()
+        try {
+            runBlocking { looper?.stop() }
+        } finally {
             looper = null
+            super.close()
         }
-        super.close()
     }
 }

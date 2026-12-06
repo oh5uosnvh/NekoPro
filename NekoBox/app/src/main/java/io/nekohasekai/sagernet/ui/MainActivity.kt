@@ -601,6 +601,7 @@ class MainActivity : ThemedActivity(),
             supportFragmentManager.isStateSaved || isFinishing || isDestroyed) return false
         duplicateGroupLookup?.cancel()
         duplicateGroupSession.finishBrowse(returnToResults = true) ?: return false
+        retainedConfigurationFragment()?.invalidateReviewActions(null)
         val groups = supportFragmentManager.findFragmentByTag(TAG_SECONDARY_FRAGMENT) as? GroupFragment ?: GroupFragment()
         displayFragment(groups) {
             if (activeToolbarFragment() === groups) completeDuplicateResultReturn()

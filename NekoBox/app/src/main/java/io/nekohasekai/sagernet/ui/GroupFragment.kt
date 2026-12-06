@@ -1351,6 +1351,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
         private var swipeReturn: ObjectAnimator? = null
         internal val isReturningFromSwipe: Boolean get() = swipeReturn != null
+        internal var swipeReturnStarted: ((Float) -> Unit)? = null
 
         internal fun returnFromSwipe(offset: Float) {
             if (offset == 0f) return
@@ -1364,6 +1365,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     groupAnimator.releaseFromTouch(this@GroupHolder)
                 }
             }
+            swipeReturnStarted?.invoke(offset)
             swipeReturn?.start()
         }
 
@@ -1401,10 +1403,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 R.id.action_export_clipboard -> {
                     val groupId = menuGroup.id
                     val name = menuGroup.displayName()
+                    val origin = duplicateDetail.takeIf { reviewOnly }
                     viewLifecycleOwner.lifecycleScope.launch {
                         try {
                             val (links, unresolved) = groupExport(groupId, clipboardOnly = true)
                             if (view == null || isHidden || !isResumed) return@launch
+                            val current = activity.duplicateGroupSession.state.value
+                            if (reviewOnly && (origin == null || current.detail !== origin || !current.showResults)) return@launch
                             if (links?.isEmpty() == true) {
                                 snackbar(R.string.group_export_yaml_empty).show()
                                 return@launch

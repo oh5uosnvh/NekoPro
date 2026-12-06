@@ -239,10 +239,10 @@ abstract class BoxInstance(
 
         deleteCacheFiles()
 
-        if (::processes.isInitialized) processes.close(GlobalScope + Dispatchers.IO)
-
-        if (::box.isInitialized) {
-            box.close()
+        try {
+            if (::processes.isInitialized) processes.close(GlobalScope + Dispatchers.IO)
+        } finally {
+            if (::box.isInitialized) box.close()
         }
     }
 

@@ -31,6 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
 class BaseService {
 
     companion object {
+        // Both Android services share the native main instance in :bg. Main thread only.
+        private var coreOwner: Interface? = null
         private const val EXTRA_REASON = "reload_reason"
         private const val EXTRA_PROFILE_ID = "reload_profile_id"
 
@@ -107,6 +109,7 @@ class BaseService {
 
         val binder = Binder(this)
         var connectingJob: Job? = null
+        var stoppingJob: Job? = null
         private val serviceJob = SupervisorJob()
         val serviceScope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
         var generation = 0L
@@ -276,13 +279,16 @@ class BaseService {
         }
 
         fun killProcesses() {
-            data.proxy?.close()
-            wakeLock?.apply {
-                release()
+            try {
+                data.proxy?.close()
+            } finally {
+                val lock = wakeLock
                 wakeLock = null
-            }
-            runOnDefaultDispatcher {
-                DefaultNetworkListener.stop(this)
+                try {
+                    lock?.release()
+                } finally {
+                    runOnDefaultDispatcher { DefaultNetworkListener.stop(this) }
+                }
             }
         }
 
@@ -304,7 +310,7 @@ class BaseService {
             data.changeState(State.Stopping)
             data.generation++
 
-            data.serviceScope.launch {
+            val stopping = data.serviceScope.launch(start = CoroutineStart.LAZY) {
                 data.connectingJob?.cancelAndJoin() // ensure stop connecting first
                 // run blocking teardown off the main thread
                 // Never strand State.Stopping if native close or plugin teardown fails.
@@ -317,16 +323,22 @@ class BaseService {
                     data.closeReceiverRegistered = false
                 }
                 data.proxy = null
+                if (coreOwner === this@Interface) coreOwner = null
 
                 val shouldRestart = data.pendingRestart
                 data.pendingRestart = false
                 // change the state
                 data.changeState(State.Stopped, msg)
                 // stop the service if nothing has bound to it
-                if (shouldRestart) startRunner() else {
+                if (shouldRestart && DataStore.serviceMode == serviceMode) startRunner() else {
                     stopSelf()
                 }
             }
+            data.stoppingJob = stopping
+            stopping.invokeOnCompletion {
+                if (data.stoppingJob === stopping) data.stoppingJob = null
+            }
+            stopping.start()
         }
 
         fun persistStats() {
@@ -393,8 +405,6 @@ class BaseService {
                 }
                 return Service.START_NOT_STICKY
             }
-            DataStore.baseService = this
-
             if (data.state != State.Stopped) {
                 // WHY: If `startForegroundService()` was called while `State.Stopping` had already
                 // destroyed the previous notification, we MUST call `startForeground()` synchronously
@@ -409,6 +419,9 @@ class BaseService {
                 }
                 return Service.START_NOT_STICKY
             }
+            val oldOwner = coreOwner?.takeUnless { it === this }
+            if (oldOwner != null && oldOwner.data.state != State.Stopping) oldOwner.stopRunner()
+            val oldTeardown = oldOwner?.data?.stoppingJob
             val profile = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
             this as Context
             if (profile == null) { // gracefully shutdown: https://stackoverflow.com/q/47337857/2245107
@@ -457,6 +470,14 @@ class BaseService {
             }
             val connectingJob = data.serviceScope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    oldTeardown?.join()
+                    if (DataStore.serviceMode != serviceMode) {
+                        stopRunner()
+                        return@launch
+                    }
+                    check(coreOwner == null || coreOwner === this@Interface)
+                    coreOwner = this@Interface
+                    DataStore.baseService = this@Interface
                     Executable.killAll()    // clean up old processes
                     preInit()
                     proxy.init()

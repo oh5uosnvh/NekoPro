@@ -79,7 +79,7 @@ class ConfigBuildResult(
 fun buildConfig(
     proxy: ProxyEntity, forTest: Boolean = false, forExport: Boolean = false,
     environment: ConfigBuildEnvironment = AndroidConfigBuildEnvironment,
-    serviceMode: String = environment.serviceMode,
+    serviceMode: String? = null,
 ): ConfigBuildResult {
 
     proxy.normalizeLegacyProtocol()
@@ -169,7 +169,7 @@ fun buildConfig(
     val userDNSRuleList = mutableListOf<DNSRule_DefaultOptions>()
     val domainListDNSDirectForce = mutableListOf<String>()
     val bypassDNSBeans = hashSetOf<AbstractBean>()
-    val isVPN = serviceMode == Key.MODE_VPN
+    val isVPN = (serviceMode ?: environment.serviceMode) == Key.MODE_VPN
     val bind = if (!forTest && environment.allowAccess) "0.0.0.0" else LOCALHOST
     val directDnsSettings = group?.directDnsOverride?.takeUnless { forExport || it.isBlank() } ?: environment.directDns
     val directDNS = directDnsSettings.split('\n', ',')

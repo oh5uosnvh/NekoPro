@@ -371,7 +371,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         duplicateActionPopup = null
     }
 
-    private fun invalidateReviewActions(next: DuplicateGroupSession.Browse?) {
+    internal fun invalidateReviewActions(next: DuplicateGroupSession.Browse?) {
         duplicateBrowseScope = next?.let { Any() }
         dismissReviewPopup()
         duplicateCleanupDialog?.dismiss()
