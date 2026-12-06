@@ -162,6 +162,12 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         ProfileManager.addListener(ruleAdapter)
         ruleListView.adapter = ruleAdapter
         ruleTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN, ItemTouchHelper.START) {
+            private var draggingHolder: RecyclerView.ViewHolder? = null
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) draggingHolder = viewHolder
+                super.onSelectedChanged(viewHolder, actionState)
+            }
 
             override fun getSwipeDirs(
                 recyclerView: RecyclerView,
@@ -187,7 +193,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     pendingRuleDeletion.stage(viewHolder.rule.id)) return
                 // ItemTouchHelper retains a successfully swiped view until it is detached.
                 // Recycle the rejected holder so it cannot leave an off-screen/blank row.
-                ruleListView.swapAdapter(ruleAdapter, true)
+                if (viewHolder.itemView.parent === ruleListView) {
+                    ruleTouchHelper?.onChildViewDetachedFromWindow(viewHolder.itemView)
+                }
+                if (viewHolder is RuleAdapter.RuleHolder) ruleAdapter.rebindRule(viewHolder.rule.id)
             }
 
             override fun onMove(
@@ -203,7 +212,10 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 viewHolder: RecyclerView.ViewHolder,
             ) {
                 super.clearView(recyclerView, viewHolder)
-                ruleAdapter.commitMove()
+                if (draggingHolder === viewHolder) {
+                    draggingHolder = null
+                    ruleAdapter.commitMove()
+                }
             }
 
             // REQ-04：与配置页/分组页统一——拖到列表边缘匀速自动滚动（不随停留
@@ -328,6 +340,11 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
 
         fun containsVisibleRule(id: Long): Boolean = ruleList.any { it.id == id }
+
+        fun rebindRule(id: Long) {
+            val index = ruleList.indexOfFirst { it.id == id }
+            if (index >= 0) notifyItemChanged(index + 1, rowChanged)
+        }
 
         fun isCurrentHolder(holder: RuleHolder): Boolean =
             ruleList.getOrNull(holder.bindingAdapterPosition - 1)?.id == holder.rule.id &&

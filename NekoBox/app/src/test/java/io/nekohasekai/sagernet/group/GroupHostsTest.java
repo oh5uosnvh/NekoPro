@@ -75,4 +75,14 @@ public class GroupHostsTest {
         assertFalse(GroupHosts.isIp("example.com"));
         assertTrue(GroupHosts.isIp("2001:db8::1"));
     }
+
+    @Test public void freeAliasRejectsEmbeddedControlCharactersAndDelimiters() {
+        assertEquals("测试 🐯", GroupHosts.hostsPattern(" 测试 🐯 "));
+        for (char control : new char[] { 0, 9, 10, 31, 127, 128, 159 }) {
+            assertThrows(IllegalArgumentException.class, () -> GroupHosts.hostsPattern("A" + control + "B"));
+        }
+        for (char delimiter : ":/\\*?#".toCharArray()) {
+            assertThrows(IllegalArgumentException.class, () -> GroupHosts.hostsPattern("A " + delimiter + "B"));
+        }
+    }
 }

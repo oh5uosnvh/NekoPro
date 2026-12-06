@@ -23,6 +23,35 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CardSwipeDeletionInstrumentedTest {
+    @Test fun replacingAnUndoBarDoesNotCommitUntilTheLatestBarTimesOut() {
+        val commits = java.util.concurrent.CopyOnWriteArrayList<Set<Long>>()
+        val firstShown = java.util.concurrent.atomic.AtomicBoolean(false)
+        launchPage(R.id.nav_group) { scenario ->
+            lateinit var queue: PendingCardDeletion
+            scenario.onActivity { host ->
+                queue = PendingCardDeletion(
+                    makeSnackbar = { count -> host.snackbar("Queued $count").addCallback(
+                        object : com.google.android.material.snackbar.Snackbar.Callback() {
+                            override fun onShown(bar: com.google.android.material.snackbar.Snackbar) {
+                                if (count == 1) firstShown.set(true)
+                            }
+                        },
+                    ) },
+                    refresh = {}, commit = { ids -> commits.add(ids); ids }, rejected = {}, duration = 2_000,
+                )
+                queue.stage(10L)
+            }
+            await(scenario, "replace the first visible undo bar") {
+                if (!firstShown.get()) return@await false
+                assertTrue(queue.stage(20L))
+                assertTrue(commits.isEmpty())
+                true
+            }
+            await(scenario, "one commit after the new bar times out") { commits.isNotEmpty() }
+            assertEquals(listOf(setOf(10L, 20L)), commits.toList())
+        }
+    }
+
     @Test fun protectedGroupReturnsAndConsecutiveGroupSwipesUndoTogether() {
         val groups = SagerDatabase.groupDao
         val profiles = SagerDatabase.proxyDao
@@ -49,7 +78,8 @@ class CardSwipeDeletionInstrumentedTest {
                     val recycler = list(host) ?: return@await false
                     val card = holder(recycler, protected)?.itemView ?: return@await false
                     val message = host.findViewById<android.widget.TextView>(com.google.android.material.R.id.snackbar_text)
-                    card.translationX == 0f && card.top == top && card.isShown &&
+                    !recycler.hasPendingAdapterUpdates() && !recycler.isAnimating &&
+                        card.translationX == 0f && card.top == top && card.isShown &&
                         message?.text?.toString() == host.getString(R.string.durable_delete_unavailable)
                 }
                 assertNotNull(groups.getById(protected))
@@ -107,7 +137,8 @@ class CardSwipeDeletionInstrumentedTest {
         await(scenario, "swipeable fixture $id") { host ->
             val recycler = list(host) ?: return@await false
             val position = position(recycler, id)
-            if (position < 0 || recycler.hasPendingAdapterUpdates() || recycler.isLayoutRequested) return@await false
+            if (position < 0 || host.pageSlideTransition.isRunning || recycler.hasPendingAdapterUpdates() ||
+                recycler.isLayoutRequested || recycler.scrollState != RecyclerView.SCROLL_STATE_IDLE) return@await false
             val card = holder(recycler, id)?.itemView
             val height = recycler.height
             if (card == null || card.bottom > height || card.top < recycler.paddingTop) {
@@ -117,10 +148,13 @@ class CardSwipeDeletionInstrumentedTest {
             if (!card.isShown || card.width < 48 || recycler.isAnimating) return@await false
             top = card.top
             val y = (card.top + card.bottom) / 2f
+            val rtl = recycler.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val start = card.left + card.width * if (rtl) .25f else .75f
+            val distance = recycler.width * if (rtl) .75f else -.75f
             val down = SystemClock.uptimeMillis() - 180L
             for (step in 0..9) {
                 val action = when (step) { 0 -> MotionEvent.ACTION_DOWN; 9 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
-                val x = card.left + card.width * (.92f - .84f * step / 9f)
+                val x = start + distance * step / 9f
                 MotionEvent.obtain(down, down + step * 20L, action, x, y, 0).also {
                     try { recycler.dispatchTouchEvent(it) } finally { it.recycle() }
                 }

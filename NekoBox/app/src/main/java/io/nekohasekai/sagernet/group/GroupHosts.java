@@ -193,14 +193,20 @@ public final class GroupHosts {
     public static String hostsPattern(Object raw) {
         if (!(raw instanceof String)) throw invalid("Hosts source must be a string");
         String value = ((String) raw).trim();
+        // ISO controls are all in the BMP; no Java streams or API 24 dependency.
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) throw invalid("Invalid Hosts source alias");
+        }
         if (isWildcard(value)) return pattern(value);
         try {
             return domain(value);
         } catch (IllegalArgumentException e) {
             // Keep free labels exact. Do not admit URLs, addresses with ports, wildcard
             // syntax, or control characters into the text alias namespace.
-            if (value.isEmpty() || value.length() > 253 || value.matches(".*[\\p{Cc}:/\\\\*?#].*") ||
-                    value.codePoints().anyMatch(Character::isISOControl)) throw invalid("Invalid Hosts source alias");
+            if (value.isEmpty() || value.length() > 253) throw invalid("Invalid Hosts source alias");
+            for (int i = 0; i < value.length(); i++) {
+                if (":/\\*?#".indexOf(value.charAt(i)) >= 0) throw invalid("Invalid Hosts source alias");
+            }
             return value;
         }
     }

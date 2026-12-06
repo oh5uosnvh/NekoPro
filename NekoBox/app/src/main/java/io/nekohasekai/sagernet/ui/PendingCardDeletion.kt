@@ -10,6 +10,7 @@ internal class PendingCardDeletion(
     private val refresh: () -> Unit,
     private val commit: suspend (Set<Long>) -> Set<Long>,
     private val rejected: () -> Unit,
+    private val duration: Int = Snackbar.LENGTH_LONG,
 ) {
     private val pending = PendingNodeDeletion<Unit>()
     private var bar: Snackbar? = null
@@ -20,9 +21,8 @@ internal class PendingCardDeletion(
     fun stage(id: Long): Boolean {
         if (pending.stage(mapOf(id to Unit)).isEmpty()) return false
         refresh()
-        val previous = bar
         val expected = session ?: Any().also { session = it }
-        val next = makeSnackbar(count).setDuration(Snackbar.LENGTH_LONG)
+        val next = makeSnackbar(count).setDuration(duration)
         next.setAction(R.string.undo) {
             if (session === expected) {
                 val current = bar
@@ -46,7 +46,7 @@ internal class PendingCardDeletion(
             }
         })
         bar = next
-        previous?.dismiss()
+        // Material replaces the previous bar; its late callback no longer owns the queue.
         next.show()
         return true
     }
