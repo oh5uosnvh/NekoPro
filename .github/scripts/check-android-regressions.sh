@@ -21,6 +21,7 @@ bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroid
 instrumentation_status=0
 extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupDnsManagerSheetInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.ConfigSavedToastInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.ThemePickerInstrumentedTest
 extra+=,io.nekohasekai.sagernet.widget.NodeFeedbackMotionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.database.DeleteUndoInstrumentedTest
