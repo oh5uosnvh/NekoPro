@@ -8,6 +8,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
 import io.nekohasekai.sagernet.fmt.v2ray.hasAutomaticVlessXhttpEch
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.StringReader
+import java.nio.charset.CharacterCodingException
 import kotlinx.coroutines.CancellationException
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import kotlinx.coroutines.currentCoroutineContext
@@ -98,14 +99,19 @@ internal object SubscriptionEditorFormat {
     }
 
     private fun unwrap(text: String): String? {
-        val decoded = text.removePrefix("\uFEFF").decodeBase64()?.toByteArray() ?: return null
+        val decoded = text.removePrefix("\uFEFF").decodeBase64() ?: return null
         require(decoded.size <= limit)
-        val plain = try {
-            decoded.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
-        } catch (_: java.nio.charset.CharacterCodingException) {
-            return null
+        val plain = decoded.utf8()
+        // The platform decoder uses a replacement character for malformed input.
+        // Only that uncommon case needs a second, strict decode; a literal U+FFFD is valid.
+        if ('\uFFFD' in plain) {
+            try {
+                Charsets.UTF_8.newDecoder().decode(decoded.asByteBuffer())
+            } catch (_: CharacterCodingException) {
+                return null
+            }
         }
-        return plain.takeIf(::isLinkDocument)
+        return plain.removePrefix("\uFEFF").takeIf(::isLinkDocument)
     }
 
     /** A known node-list cache may be replaced; an opaque source or sideband cannot. */

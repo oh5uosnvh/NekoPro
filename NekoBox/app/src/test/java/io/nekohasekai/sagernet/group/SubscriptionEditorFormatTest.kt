@@ -127,6 +127,15 @@ class SubscriptionEditorFormatTest {
         assertEquals(mixed, SubscriptionEditorFormat.edited(mixed, Format.LINKS, null).text)
     }
 
+    @Test fun storedLinksRejectMalformedUtf8WithoutRejectingLiteralReplacementCharacter() {
+        val raw = "socks5://example.test:1080#A\uFFFDB"
+        val valid = raw.encodeUtf8().base64()
+        assertEquals(raw, SubscriptionEditorFormat.storedLinks(valid))
+        val malformed = "socks5://example.test:1080#A".encodeToByteArray() + byteArrayOf(0xc3.toByte(), 0x28)
+        val invalid = java.util.Base64.getEncoder().encodeToString(malformed)
+        assertNull(SubscriptionEditorFormat.storedLinks(invalid))
+    }
+
     @Test fun savesAndReopensEitherRepresentationWhileKeepingDnsAndHosts() = runBlocking {
         val store = SubscriptionConfigFileStore(temp.newFolder("editor"))
         val opened = SubscriptionEditorFormat.open(yaml)

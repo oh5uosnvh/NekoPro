@@ -190,7 +190,11 @@ object RawUpdater : GroupUpdater() {
             (oldLinks != null || group.type == GroupType.SUBSCRIPTION && group.subscription != null))
         val text = recovered?.content ?: oldLinks.orEmpty()
         val sideband = stored?.configurationText?.takeIf(GroupConfigSource::isDnsFragment)
-        return EditableGroupConfig(group, stored, SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC),
+        val draft = if (recovered == null && oldLinks != null) {
+            // storedLinks already checked the original size and the entire decoded document.
+            SubscriptionEditorFormat.Draft(oldLinks, SubscriptionEditorFormat.Format.LINKS, sideband)
+        } else SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC)
+        return EditableGroupConfig(group, stored, draft,
             canSave, recovered = recovered != null,
             recoveredRevision = if (recovered != null && canSave) RecoveredGroupConfig.revision(group, profiles) else null,
             excludedProfiles = profiles.size - (recovered?.profileIds?.size ?: 0), sourceText = text)
