@@ -610,6 +610,14 @@ internal class LargeEditorSheet(
         input.resetScroll()
     }
 
+    /** Non-editor sheets own the entire available body, not the half-height editor details slot. */
+    fun setBody(body: View) {
+        input.visibility = View.GONE
+        panel.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply {
+            setMargins(inset, context.editorDp(8), inset, context.editorDp(8))
+        })
+    }
+
     /** Allow manager controls to scroll on compact screens while leaving room for the editor. */
     fun setDetails(details: View) {
         val scroll = NestedScrollView(context).apply {

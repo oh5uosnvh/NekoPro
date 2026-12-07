@@ -1,0 +1,97 @@
+package io.nekohasekai.sagernet.ipinfo
+
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import io.nekohasekai.sagernet.R
+import java.util.Locale
+
+internal data class ProbeReply(val code: Int, val url: HttpUrl, val headers: Headers, val body: String)
+internal interface ProbeTransport {
+    suspend fun fetch(url: String, follow: Boolean = true, head: Boolean = false, limit: Long = 0): ProbeReply?
+}
+
+internal enum class QueryPage { REPORT, AI, STREAMING }
+internal enum class ProbeStatus { AVAILABLE, BLOCKED, LIMITED, UNKNOWN }
+internal data class ProbeResult(val status: ProbeStatus, val region: String = "", val ms: Long = -1)
+
+internal enum class QueryService(val page: QueryPage, val label: String, val icon: Int, val traceHost: String? = null) {
+    OPENAI(QueryPage.AI, "ChatGPT", R.drawable.query_openai, "chatgpt.com"),
+    CLAUDE(QueryPage.AI, "Claude", R.drawable.query_claude, "api.anthropic.com"),
+    GEMINI(QueryPage.AI, "Gemini", R.drawable.query_googlegemini),
+    GROK(QueryPage.AI, "Grok", R.drawable.query_x, "api.x.ai"),
+    PERPLEXITY(QueryPage.AI, "Perplexity", R.drawable.query_perplexity, "www.perplexity.ai"),
+    NETFLIX(QueryPage.STREAMING, "Netflix", R.drawable.query_netflix),
+    YOUTUBE(QueryPage.STREAMING, "YouTube", R.drawable.query_youtube),
+    DISNEY(QueryPage.STREAMING, "Disney+", R.drawable.query_disney),
+    SPOTIFY(QueryPage.STREAMING, "Spotify", R.drawable.query_spotify),
+    TIKTOK(QueryPage.STREAMING, "TikTok", R.drawable.query_tiktok),
+}
+
+/** Region/reachability probes, not a playback or authenticated account test. */
+internal object ServiceProbe {
+    private val openAiBlocked = "CN HK MO RU IR KP SY CU VE BY AF SS YE ZW MM SD SO CF".split(' ')
+    private val claudeBlocked = "CN HK MO RU IR KP SY CU BY VN TR AF SS YE ZW MM SD SO CF VE".split(' ')
+    private val iso = Locale.getISOCountries().toSet()
+    private fun region(code: String?) = code?.uppercase(Locale.ROOT)?.takeIf { it in iso }.orEmpty()
+    private fun match(pattern: String, text: String) = Regex(pattern).find(text)?.groupValues?.get(1)
+
+    suspend fun check(service: QueryService, net: ProbeTransport): ProbeResult {
+        val start = System.nanoTime()
+        fun result(ok: Boolean?, cc: String? = null) = ProbeResult(when (ok) {
+            true -> ProbeStatus.AVAILABLE; false -> ProbeStatus.BLOCKED; null -> ProbeStatus.UNKNOWN
+        }, region(cc), (System.nanoTime() - start) / 1_000_000)
+        service.traceHost?.let { host ->
+            val r = net.fetch("https://$host/cdn-cgi/trace", follow = false, limit = 4096) ?: return result(null)
+            val lines = r.body.lineSequence().associate { it.substringBefore('=') to it.substringAfter('=', "").trim() }
+            val cc = region(lines["loc"])
+            if (r.code != 200 || ReportAddress.literal(lines["ip"].orEmpty()) == null || cc.isBlank()) return result(null)
+            return result(when (service) {
+                QueryService.OPENAI -> cc !in openAiBlocked
+                QueryService.CLAUDE -> cc !in claudeBlocked
+                else -> true
+            }, cc)
+        }
+        return when (service) {
+            QueryService.GEMINI -> {
+                val r = net.fetch("https://gemini.google.com/", limit = 512 * 1024) ?: return result(null)
+                val blocked = Regex("(not |isn't )(available|supported) in your country", RegexOption.IGNORE_CASE).containsMatchIn(r.body)
+                val three = match(",2,1,200,\"([A-Z]{3})\"", r.body) ?: match("\\[1,null,null,\\d+,\\d+,\"([A-Z]{3})\"", r.body)
+                val cc = iso.firstOrNull { Locale("", it).isO3Country == three }
+                result(when { blocked -> false; r.code == 200 && "\"45631641\":true" in r.body -> true; else -> null }, cc)
+            }
+            QueryService.NETFLIX -> {
+                suspend fun title(id: String) = net.fetch("https://www.netflix.com/title/$id", follow = false)
+                val r = title("70143836") ?: return result(null)
+                val loc = r.headers["Location"].orEmpty()
+                if (r.code == 200 || (r.code in 301..302 && "/title/70143836" in loc)) result(true, match("/([a-z]{2})(?:-[a-z]{2})?/title/", loc))
+                else if (r.code == 404) {
+                    val original = title("81280792") ?: return result(null)
+                    when { original.code == 200 || (original.code in 301..302 && "/title/81280792" in original.headers["Location"].orEmpty()) -> result(null).copy(status = ProbeStatus.LIMITED)
+                        original.code == 404 -> result(false); else -> result(null) }
+                } else result(null)
+            }
+            QueryService.YOUTUBE -> {
+                val r = net.fetch("https://www.youtube.com/premium", limit = 192 * 1024) ?: return result(null)
+                val cc = match("\"INNERTUBE_CONTEXT_GL\"\\s*:\\s*\"([A-Z]{2})\"", r.body)
+                result(when { "unavailable in your country" in r.body || "not available in your country" in r.body -> false
+                    r.code == 200 && cc != null -> true; else -> null }, cc)
+            }
+            QueryService.DISNEY -> {
+                val r = net.fetch("https://www.disneyplus.com/", head = true) ?: return result(null)
+                val cc = r.headers["physical-location"] ?: r.headers["region"]
+                result(when { "unavailable" in r.url.encodedPath -> false; r.code == 200 && region(cc).isNotEmpty() -> true; else -> null }, cc)
+            }
+            QueryService.SPOTIFY -> {
+                val r = net.fetch("https://www.spotify.com/signup", limit = 64 * 1024) ?: return result(null)
+                val cc = match("^/([a-z]{2})(?:-[a-z]{2})?/", r.url.encodedPath) ?: match("geoCountry\"?\\s*:\\s*\"([A-Z]{2})\"", r.body)
+                result(when { "why-not-available" in r.url.encodedPath -> false; r.code == 200 && cc != null -> true; else -> null }, cc)
+            }
+            QueryService.TIKTOK -> {
+                val r = net.fetch("https://perfops1.byteperf.com/500b-bench.jpg", follow = false, head = true) ?: return result(null)
+                val cc = match("(?i)oversea-([a-z]{2})-", r.headers["via"].orEmpty())
+                result(if (r.code == 200 && cc != null) true else null, cc)
+            }
+            else -> error("Missing trace host for $service")
+        }
+    }
+}

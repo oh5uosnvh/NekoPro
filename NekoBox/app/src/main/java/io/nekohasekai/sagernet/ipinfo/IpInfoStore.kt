@@ -548,7 +548,7 @@ object IpInfoStore {
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private suspend fun lookupEntryAsync(name: String): List<InetAddress>? {
+    internal suspend fun lookupEntryAsync(name: String): List<InetAddress>? {
         val signal = CancellationSignal()
         return awaitLatencyCallback(signal::cancel) { complete ->
             DnsResolver.getInstance().query(

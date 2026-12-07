@@ -731,7 +731,9 @@
     <string name="subscription_config_meta_uncached">Not cached locally yet — fetching remote configuration…</string>
     <string name="subscription_config_applied_toast">Saved config and updated %1$d node(s)</string>
     <string name="ip_query_title">信息查询</string>
-    <string name="ip_query_menu">信息查询…</string>
+    <string name="ip_query_menu">信息查询</string>
+    <string name="ip_query_refresh">重新检测</string>
+    <string name="ip_query_search">查询地址</string>
     <string name="ip_query_search_hint">输入 IP 或域名</string>
     <string name="ip_query_tab_report">报告</string>
     <string name="ip_query_tab_ai">AI</string>

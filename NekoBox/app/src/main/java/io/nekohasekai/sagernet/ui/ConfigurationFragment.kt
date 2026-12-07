@@ -1472,7 +1472,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             R.id.action_ip_query -> {
                 val activity = requireActivity() as? AppCompatActivity ?: return false
-                IpQueryDialog.show(activity, displayedId)
+                IpQueryDialog.show(activity)
                 return true
             }
 
