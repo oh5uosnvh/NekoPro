@@ -14,6 +14,7 @@ import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.StunActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -22,6 +23,38 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class FlMenuPagingInstrumentedTest {
+    @Test fun quickGroupExportPageDispatchesTheChosenFormat() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var anchor: View
+            scenario.onActivity { host ->
+                anchor = View(host)
+                host.setContentView(FrameLayout(host).apply {
+                    addView(anchor, FrameLayout.LayoutParams(64, 64, Gravity.TOP or Gravity.END))
+                })
+            }
+            await(scenario) { anchor.isLaidOut }
+            for (format in listOf(R.id.action_quick_export_clipboard, R.id.action_quick_export_file, R.id.action_quick_export_yaml)) {
+                var popup: FlMenuPopup? = null
+                var selected = View.NO_ID
+                try {
+                    scenario.onActivity { host ->
+                        val menu = PopupMenu(host, anchor).apply { inflate(R.menu.configuration_group_quick_menu) }.menu
+                        popup = FlMenu.showReserved(anchor, menu, { item -> selected = item.itemId; true }, null, null) as FlMenuPopup
+                    }
+                    val window = checkNotNull(popup)
+                    await(scenario) { window.visibleMenu.findViewById<View>(R.id.action_quick_export_config)?.isLaidOut == true }
+                    scenario.onActivity {
+                        assertNull(window.visibleMenu.findViewById<View>(format))
+                        window.visibleMenu.findViewById<View>(R.id.action_quick_export_config).performClick()
+                    }
+                    await(scenario) { !window.isTransitioning && window.visibleMenu.findViewById<View>(format)?.isLaidOut == true }
+                    scenario.onActivity { window.visibleMenu.findViewById<View>(format).performClick() }
+                    await(scenario) { !window.isShowing && selected == format }
+                } finally { scenario.onActivity { popup?.cancelImmediately() } }
+            }
+        }
+    }
+
     @Test fun keptOpenLeafUpdatesSelectionWithoutReplacingTheMenuPage() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             val parent = 2011

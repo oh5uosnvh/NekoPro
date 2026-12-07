@@ -31,13 +31,22 @@ internal class GroupPageTransition(
     private val onPageJumped: (Long) -> Unit = {},
     private val isPageReady: (Long) -> Boolean,
     private val releaseColdTail: (Long) -> Unit,
+    private val canAnimateLocator: (fromId: Long, toId: Long) -> Boolean = { _, _ -> true },
     private val onThumbVisibilityChanged: () -> Unit = {},
     private val durationMs: () -> Int = { pager.context.pageTransitionDurationMs() },
 ) : ViewPager2.OnPageChangeCallback() {
-    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int)
+    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int) {
+        var blocksTouches = false
+    }
+
+    private data class Request(val id: Long, val fromLocator: Boolean)
+
+    private companion object {
+        const val LOCATOR_WAIT_MS = 250L
+    }
 
     private val pages = pager.getChildAt(0) as RecyclerView
-    private var desired: Long? = null
+    private var desired: Request? = null
     private var visit: Visit? = null
     private var animator: ValueAnimator? = null
     private var frameGate: NavigationFrameGate? = null
@@ -56,32 +65,30 @@ internal class GroupPageTransition(
 
     // Coalesce requests from the same frame and hold only the last stable ID during a visit.
     private val dispatchRequest = Runnable {
-        if (!closed && !ignoreAutomaticCallbacks() && visit == null &&
+        val request = desired
+        if (request != null && !closed && !ignoreAutomaticCallbacks() &&
             pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) {
-            desired?.let(::beginClick)
+            if (request.fromLocator) clearVisit() // A locator must not wait behind a cold-page fade.
+            if (visit == null && desired === request) beginClick(request)
         }
     }
 
-    fun request(groupId: Long) {
+    fun request(groupId: Long, fromLocator: Boolean = false) {
         if (closed || ignoreAutomaticCallbacks()) return
-        desired = groupId
+        desired = Request(groupId, fromLocator)
         postRequest()
     }
 
-    fun requestAfterPageSlide(groupId: Long) {
-        if (closed || ignoreAutomaticCallbacks()) return
-        desired = groupId
-        pager.removeCallbacks(dispatchRequest)
-        dispatchRequest.run()
-    }
+    fun requestAfterPageSlide(groupId: Long) = request(groupId)
 
     private fun postRequest() {
         pager.removeCallbacks(dispatchRequest)
         pager.postOnAnimation(dispatchRequest)
     }
 
-    private fun beginClick(id: Long) {
+    private fun beginClick(request: Request) {
         desired = null
+        val id = request.id
         val groups = ids()
         val target = groups.indexOf(id)
         if (target < 0) return
@@ -92,51 +99,53 @@ internal class GroupPageTransition(
             return
         }
         val next = Visit(id, originId, origin, target)
-        restoreAccessibility = pages.importantForAccessibility
         visit = next
         tabs.manualCentering = true
-        pages.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        // ViewPager2's internal RecyclerView bypasses item touch listeners when user input is
-        // disabled. Intercept here so touches don't reach the live cards under the cover either.
-        pages.addOnItemTouchListener(blockCoveredPageTouches)
         onThumbVisibilityChanged() // Also suppress the thumb in the outgoing snapshot.
         if (visit !== next) return
         preparePage(id, abs(target - origin) > 1)
         if (visit !== next) return
+        if (!ownsPage(next, originId, origin) || ids().getOrNull(target) != id) {
+            finishVisit()
+            return
+        }
 
         val duration = durationMs().toLong()
-        if (!pager.isLaidOut || !pager.isShown || pages.width <= 0 || pages.height <= 0) {
-            pager.setCurrentItem(target, false)
-            if (visit === next) finishVisit()
-        } else if (!ownsPage(next, originId, origin) || ids().getOrNull(target) != id) {
-            finishVisit()
-        } else {
-            // Keep the entire old viewport opaque until the new page is drawable. Leave the live
-            // pager visible underneath so it can also record its first real draw before motion.
-            // This cover is useful even with system motion disabled: then it is removed atomically.
-            val cover = traced("NekoPro.groupTap.capture") { OutgoingViewport.capture(pager, pages) }
-            if (visit !== next) {
-                cover?.remove()
-                return
-            }
-            if (cover == null) {
-                // No safe handoff under memory pressure. Keep the live source rather than
-                // exposing a cold, unbound target with no cover.
-                finishVisit()
-                return
-            }
-            outgoing = cover
-            jump(next, duration)
+        // Warm, drawable ⊙ visits keep the regular card overlap. Cold/large visits must
+        // not synchronously redraw the old card tree or tie navigation to hydration.
+        val canCapture = isAligned(origin) && (!request.fromLocator ||
+            (duration > 0L && canAnimateLocator(originId, id)))
+        val cover = if (canCapture) {
+            traced("NekoPro.groupTap.capture") { OutgoingViewport.capture(pager, pages) }
+        } else null
+        if (visit !== next) {
+            cover?.remove()
+            return
         }
+        outgoing = cover
+        if (cover != null) {
+            next.blocksTouches = true
+            restoreAccessibility = pages.importantForAccessibility
+            pages.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            pages.addOnItemTouchListener(blockCoveredPageTouches)
+        }
+        jump(next, duration, request.fromLocator)
     }
 
-    private fun jump(next: Visit, duration: Long) {
+    private fun jump(next: Visit, duration: Long, fromLocator: Boolean) {
         // No smooth scroll (including ViewPager2's distant pre-positioning) for a tap.
         traced("NekoPro.groupTap.jump") { pager.setCurrentItem(next.to, false) }
         if (visit !== next) return
         onPageJumped(next.id)
         if (visit !== next) return
-        awaitPage(next, next.id, next.to, { isPageReady(next.id) }, onReady = {
+        if (outgoing == null) {
+            // Let the live RecyclerView bind normally. Don't hold selection or input until
+            // a DB result arrives, and never roll back an uncovered jump.
+            finishVisit()
+            return
+        }
+        awaitPage(next, next.id, next.to, { isPageReady(next.id) },
+            maxWaitMs = if (fromLocator) LOCATOR_WAIT_MS else NavigationFrameGate.MAX_WAIT_MS, onReady = {
             val cover = outgoing
             if (duration > 0L && cover != null) {
                 animateCrossfade(next, cover, duration)
@@ -144,7 +153,7 @@ internal class GroupPageTransition(
         }, onAborted = {
             // A failed load must not expose an unbound target. Keep the opaque cover while
             // remounting and (for distant visits) rehydrating the source too.
-            if (ownsPage(next, next.id, next.to) && ids().getOrNull(next.from) == next.fromId) {
+            if (!fromLocator && ownsPage(next, next.id, next.to) && ids().getOrNull(next.from) == next.fromId) {
                 pager.setCurrentItem(next.from, false)
                 if (visit === next) onPageJumped(next.fromId)
                 if (visit === next) awaitPage(next, next.fromId, next.from, { isPageReady(next.fromId) },
@@ -193,8 +202,10 @@ internal class GroupPageTransition(
     private fun awaitPage(
         pending: Visit, id: Long, position: Int, ready: () -> Boolean,
         onReady: () -> Unit, onAborted: () -> Unit,
+        maxWaitMs: Long = NavigationFrameGate.MAX_WAIT_MS,
     ) {
         val gate = NavigationFrameGate(pager,
+            maxWaitMs = maxWaitMs,
             isValid = { ownsPage(pending, id, position) },
             isReady = { isAligned(position) && ready() },
             onReady = {
@@ -211,7 +222,8 @@ internal class GroupPageTransition(
     }
 
     private fun isAligned(position: Int): Boolean {
-        if (pager.isLayoutRequested || pages.isLayoutRequested || pages.hasPendingAdapterUpdates() ||
+        if (!pager.isLaidOut || pages.isComputingLayout || pager.isLayoutRequested ||
+            pages.isLayoutRequested || pages.hasPendingAdapterUpdates() ||
             pager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return false
         val layout = pages.layoutManager ?: return false
         val page = layout.findViewByPosition(position) ?: return false
@@ -240,8 +252,10 @@ internal class GroupPageTransition(
         visualState = null
         outgoing?.remove()
         outgoing = null
-        pages.removeOnItemTouchListener(blockCoveredPageTouches)
-        pages.importantForAccessibility = restoreAccessibility
+        if (previous.blocksTouches) {
+            pages.removeOnItemTouchListener(blockCoveredPageTouches)
+            pages.importantForAccessibility = restoreAccessibility
+        }
         tabs.manualCentering = false
         if (closed || ignoreAutomaticCallbacks()) tabs.settleSelection(pager.currentItem)
         releaseColdTail(previous.id)

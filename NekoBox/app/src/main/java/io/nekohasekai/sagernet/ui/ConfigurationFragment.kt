@@ -16,7 +16,6 @@ import android.view.Menu
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.widget.QuickLongPress
-import io.nekohasekai.sagernet.widget.AnimatedPopupWindow
 import android.view.MenuItem
 import android.view.View
 import android.view.Gravity
@@ -186,7 +185,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var groupHeaderHeight = 0
     private var groupCapsuleBottom = 0
     private val tabLongPressBindings = java.util.WeakHashMap<View, QuickLongPress>()
-    internal var tabGroupPopup: AnimatedPopupWindow? = null
+    internal var tabGroupPopup: FlMenuPopup? = null
         private set
     private val groupActions = ConfigurationGroupActions(this)
     private var searchQueryText = ""
@@ -503,7 +502,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         // Keep both neighboring fragments resident; each warms its card rows in onViewCreated.
         groupPager.offscreenPageLimit = 1
         // GroupPageTransition alone owns the strip during clicks and real pager swipes.
-        tabLayout.onGroupTap = ::requestGroupPage
+        tabLayout.onGroupTap = { requestGroupPage(it) }
         resetPageTransition()
         view.post { applyPendingGroupSelection() }
         if (!select) {
@@ -616,11 +615,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         selectedCardScroller?.close()
         selectedCardScroller = null
     }
-    fun requestGroupPage(position: Int) {
+    fun requestGroupPage(position: Int, fromLocator: Boolean = false) {
         if (restoringPager || groupSelection.pendingId != null) return
+        val id = adapter.groupList.getOrNull(position)?.id ?: return
         tabGroupPopup?.cancelImmediately()
         groupPillMotion?.finish()
-        adapter.groupList.getOrNull(position)?.let { pageTransition?.request(it.id) }
+        pageTransition?.request(id, fromLocator)
     }
 
     internal fun isDuplicateGroupSettled(id: Long): Boolean =
@@ -721,6 +721,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 // onSettled callback will clear the target's cold marker in that case.
                 if (coldPageId == id) coldPageId = null
                 groupFragment(id)?.adapter?.releaseColdTail()
+            },
+            canAnimateLocator = { fromId, toId ->
+                fun isWarmAndSmall(id: Long): Boolean {
+                    val cards = groupFragment(id)?.adapter ?: return false
+                    return cards.itemCount <= GroupCardLoading.BATCH_SIZE * 3 &&
+                        cards.isPageReady(searchQueryText, searchAcrossGroups)
+                }
+                isWarmAndSmall(fromId) && isWarmAndSmall(toId)
             },
             onThumbVisibilityChanged = ::updatePageThumbVisibility,
             onSettled = { position ->
@@ -1586,170 +1594,39 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
-        fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
-
-        fun themeColor(attr: Int): Int {
-            val ta = context.obtainStyledAttributes(intArrayOf(attr))
-            val c = ta.getColor(0, 0xFF888888.toInt())
-            ta.recycle()
-            return c
-        }
-
-        var popupRef: AnimatedPopupWindow? = null
-
-        fun closeGroupMenu(action: () -> Unit) {
-            popupRef?.dismissAnimated { if (valid()) action() }
-        }
-
-        fun menuItem(label: String, action: () -> Unit): TextView {
-            val item = TextView(context)
-            item.text = label
-            item.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-            item.setTextColor(themeColor(android.R.attr.textColorPrimary))
-            val ripple = android.util.TypedValue()
-            context.theme.resolveAttribute(
-                android.R.attr.selectableItemBackground, ripple, true
-            )
-            item.background = androidx.core.content.ContextCompat.getDrawable(
-                context, ripple.resourceId
-            )
-            item.setPadding(dp(16), dp(11), dp(16), dp(11))
-            item.isClickable = true
-            item.setOnClickListener {
-                closeGroupMenu(action)
-            }
-            return item
-        }
-
-        // Draw dashes explicitly so they render consistently on hardware canvases.
-        fun dashedDivider(): View {
-            val view = object : View(context) {
-                private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0x33888888
-                    strokeWidth = dp(1).toFloat()
-                }
-
-                override fun onDraw(canvas: android.graphics.Canvas) {
-                    super.onDraw(canvas)
-                    val y = height / 2f
-                    val end = width - dp(16)
-                    val dash = dp(4)
-                    val period = (dash + dp(3)).coerceAtLeast(1)
-                    for (x in dp(16) until end step period) {
-                        canvas.drawLine(x.toFloat(), y, minOf(x + dash, end).toFloat(), y, paint)
-                    }
-                }
-            }
-            view.layoutParams = android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(9)
-            )
-            return view
-        }
-
-        val column = android.widget.LinearLayout(context).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-            background = io.nekohasekai.sagernet.widget.MenuAppearance.popupBackground(context)
-        }
-
-        val rows = arrayListOf<View>()
-        fun addRow(build: () -> View) {
-            val v = build()
-            rows.add(v)
-            column.addView(v)
-        }
-        addRow {
-            menuItem(getString(R.string.configuration_edit_group)) {
-                context.startActivity(
+        val menu = PopupMenu(anchor.context, anchor).apply { inflate(R.menu.configuration_group_quick_menu) }.menu
+        lateinit var popup: FlMenuPopup
+        popup = FlMenuPopup(anchor, menu, onItem = action@{ item ->
+            if (!valid()) return@action false
+            when (item.itemId) {
+                R.id.action_quick_edit_group -> context.startActivity(
                     Intent(context, GroupSettingsActivity::class.java)
                         .putExtra(GroupSettingsActivity.EXTRA_GROUP_ID, group.id)
                 )
-            }
-        }
-        addRow {
-            menuItem(getString(R.string.edit_config)) {
-                startActivity(Intent(context, SubscriptionConfigActivity::class.java)
-                    .putExtra(SubscriptionConfigActivity.EXTRA_GROUP_ID, group.id))
-            }
-        }
-        addRow {
-            menuItem(getString(R.string.jump_to_group)) {
-                groupActions.openGroup(group.id)
-            }
-        }
-        addRow { dashedDivider() }
-        addRow {
-            menuItem(getString(R.string.action_export_clipboard)) {
-                export { groupActions.toClipboard(group.displayName(), it) }
-            }
-        }
-        addRow {
-            menuItem(getString(R.string.action_export_file)) {
-                export { groupActions.toFile(group.displayName(), it) }
-            }
-        }
-        addRow {
-            menuItem(getString(R.string.group_export_yaml)) {
-                export { groupActions.toYaml(group.displayName(), it) }
-            }
-        }
-        addRow { dashedDivider() }
-        addRow {
-            menuItem(getString(R.string.configuration_clear_group)) {
-                if (review == null) groupActions.clear(group)
-                else MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
-                    .setMessage(R.string.clear_profiles_message)
-                    .setPositiveButton(R.string.yes) { _, _ -> if (valid()) clearGroupNodes(group.id, review) }
-                    .setNegativeButton(android.R.string.cancel, null).show()
-            }
-        }
-        addRow {
-            menuItem(getString(R.string.configuration_delete_group)) {
-                MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
+                R.id.action_quick_edit_config -> openSubscriptionConfigFromMainMenu(group.id)
+                R.id.action_quick_jump_group -> groupActions.openGroup(group.id)
+                R.id.action_quick_export_clipboard -> export { groupActions.toClipboard(group.displayName(), it) }
+                R.id.action_quick_export_file -> export { groupActions.toFile(group.displayName(), it) }
+                R.id.action_quick_export_yaml -> export { groupActions.toYaml(group.displayName(), it) }
+                R.id.action_quick_clear_group -> {
+                    if (review == null) groupActions.clear(group)
+                    else MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
+                        .setMessage(R.string.clear_profiles_message)
+                        .setPositiveButton(R.string.yes) { _, _ -> if (valid()) clearGroupNodes(group.id, review) }
+                        .setNegativeButton(android.R.string.cancel, null).show()
+                }
+                R.id.action_quick_delete_group -> MaterialAlertDialogBuilder(context).setTitle(R.string.confirm)
                     .setMessage(R.string.delete_group_prompt)
                     .setPositiveButton(R.string.yes) { _, _ -> if (valid()) groupActions.delete(group) }
                     .setNegativeButton(android.R.string.cancel, null).show()
+                else -> return@action false
             }
-        }
-
-        // 统一行宽 = 最宽行实测宽：面板宽度随内容收紧，右侧不再留白
-        val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        var maxW = 0
-        for (row in rows) {
-            row.measure(spec, spec)
-            maxW = maxOf(maxW, row.measuredWidth)
-        }
-        for (row in rows) {
-            val lp = row.layoutParams as android.widget.LinearLayout.LayoutParams
-            lp.width = maxW
-            row.layoutParams = lp
-        }
-
-        val popup = AnimatedPopupWindow(
-            column,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-            true,
-            anchor,
-        ).apply {
-            isOutsideTouchable = true
-            elevation = dp(8).toFloat()
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0x00000000))
-        }
-        popupRef = popup
-        tabGroupPopup = popup
-        popup.setOnDismissListener {
-            if (popupRef === popup) popupRef = null
+            true
+        }, onBeforeItem = null, onCancelled = null, onDismissed = {
             if (tabGroupPopup === popup) tabGroupPopup = null
-        }
-        popup.showAsDropDown(anchor, 0, dp(4))
-        io.nekohasekai.sagernet.widget.PopupEntrance.animate(column, popup.isAboveAnchor, anchor)
-
-        // 面板超出屏幕右缘时整体左移（-1 = 宽高不变）
-        val loc = IntArray(2)
-        anchor.getLocationOnScreen(loc)
-        val overflow = loc[0] + maxW + dp(8) - resources.displayMetrics.widthPixels
-        if (overflow > 0) popup.update(anchor, -overflow, dp(4), -1, -1)
+        })
+        tabGroupPopup = popup
+        popup.show()
     }
 
     private var pendingLatencyRequest: LatencyTestRequest? = null
@@ -1869,7 +1746,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun openSubscriptionConfigFromMainMenu(groupId: Long?) {
-        if (groupId != null) startActivity(SubscriptionConfigActivity.intent(requireContext(), groupId))
+        val host = activity as? MainActivity ?: return
+        if (groupId != null) ConfigurationEditorMotion.open(host, SubscriptionConfigActivity.intent(host, groupId))
     }
 
     private fun setConfigurationLayout(mode: Int) {
@@ -3716,7 +3594,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             private fun editNode(profile: ProxyEntity, target: ReviewTarget?) {
                 if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
                 if (target == null && profile.groupId == proxyGroup.id) {
-                    view.context.startActivity(profile.settingIntent(view.context, proxyGroup.type == GroupType.SUBSCRIPTION))
+                    val host = activity as? MainActivity ?: return
+                    ConfigurationEditorMotion.open(host, profile.settingIntent(host, proxyGroup.type == GroupType.SUBSCRIPTION))
                     return
                 }
                 viewLifecycleOwner.lifecycleScope.launch {
@@ -3725,7 +3604,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (latest?.groupId == profile.groupId) SagerDatabase.groupDao.getById(profile.groupId) else null
                     } ?: return@launch
                     if (actionAllowed(profile, target) && !isRunningProfile(profile)) {
-                        view.context.startActivity(profile.settingIntent(view.context, owner.type == GroupType.SUBSCRIPTION))
+                        val host = activity as? MainActivity ?: return@launch
+                        ConfigurationEditorMotion.open(host, profile.settingIntent(host, owner.type == GroupType.SUBSCRIPTION))
                     }
                 }
             }

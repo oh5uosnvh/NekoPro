@@ -621,7 +621,7 @@ internal class TopBarController(
             return
         }
         val target = index.coerceIn(0, list.size - 1)
-        host.requestGroupPage(target)
+        host.requestGroupPage(target, fromLocator = true)
     }
 
     private fun jumpToFirstGroup() = jumpTo(0)

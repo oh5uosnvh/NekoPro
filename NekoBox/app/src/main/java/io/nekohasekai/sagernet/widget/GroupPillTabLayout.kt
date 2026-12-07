@@ -256,14 +256,15 @@ class GroupPillTabLayout @JvmOverloads constructor(
         val view = tab.view
         val row = getChildAt(0)
         if (view.parent !== row || label.width <= 0 || label.height <= 0) return false
-        val center = row.left + view.x + label.left + label.width / 2f + label.labelCenterOffset
+        val center = row.left + view.x + label.left + label.width / 2f
         val y = row.top + view.top + label.top + label.height / 2f
         val halfWidth = label.selectionWidth() / 2f
         // Fit the selected corners inside the outer capsule even at either end.
         val halfHeight = label.height / 2f
         val extension = label.updateExtension
-        out.set(center - halfWidth + minOf(0f, extension), y - halfHeight,
-            center + halfWidth + maxOf(0f, extension), y + halfHeight)
+        // This is draw-only: left edge, label center and scroll range never change
+        // during an update. Selection and ViewPager listeners see identical tab sizes.
+        out.set(center - halfWidth, y - halfHeight, center + halfWidth + extension, y + halfHeight)
         return true
     }
 
@@ -334,7 +335,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
         for (index in 0 until tabCount) {
             val tab = getTabAt(index) ?: continue
             val pill = label(tab) ?: continue
-            if (!pill.isUpdateSlotReserved) continue
+            if (!pill.hasUpdateDecoration) continue
             hasDecoration = true
             if (pill.alpha <= 0f || pill.updateExtension == 0f) continue
             if (tab === activeTab && swipeTab == null && motionFraction == 1f) continue
@@ -375,6 +376,17 @@ class GroupPillTabLayout @JvmOverloads constructor(
         drawUpdatingPillBackgrounds(canvas)
         if (indicatorBounds()) drawSelection(canvas, indicator)
         super.dispatchDraw(canvas)
+        if (subscriptionDecorated) {
+            for (index in 0 until tabCount) {
+                val tab = getTabAt(index) ?: continue
+                val pill = label(tab) ?: continue
+                if (!pill.hasUpdateDecoration || pill.alpha <= 0f || pill.updateExtension == 0f) continue
+                if (!bounds(tab, updatingPill) || updatingPill.right <= track.left || updatingPill.left >= track.right) continue
+                // Do not draw the badge at the viewport edge for a label mostly off-screen.
+                if (updatingPill.right - pill.updateExtension >= track.right) continue
+                pill.drawUpdateRing(canvas, updatingPill.right, updatingPill.centerY(), track.right)
+            }
+        }
         // Departing labels use viewport coordinates but share the shell's clip.
         drawLeavingPills?.let { draw ->
             val labelsSave = canvas.save()

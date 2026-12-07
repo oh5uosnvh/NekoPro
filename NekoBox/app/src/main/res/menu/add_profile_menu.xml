@@ -42,9 +42,19 @@
     </item>
     <item android:id="@+id/action_misc" android:icon="@drawable/ic_baseline_more_vert_24" android:title="@string/more_options" app:showAsAction="always">
         <menu>
-            <item android:id="@+id/action_update_subscription" android:title="@string/update_current_subscription" />
-            <item android:id="@+id/action_clear_traffic_statistics" android:title="@string/compact_clear_traffic" />
-            <item android:id="@+id/action_remove_duplicate" android:title="@string/compact_remove_duplicates" />
+            <item android:id="@+id/action_update_subscription" android:title="@string/config_menu_update_subscription" />
+            <item android:id="@+id/action_clear_configuration_info" android:title="@string/config_menu_clear_info">
+                <menu>
+                    <item android:id="@+id/action_clear_traffic_statistics" android:title="@string/compact_clear_traffic" />
+                    <item android:id="@+id/action_connection_test_clear_results" android:title="@string/config_menu_clear_test_results" />
+                </menu>
+            </item>
+            <item android:id="@+id/action_delete_configurations" android:title="@string/config_menu_delete_configs">
+                <menu>
+                    <item android:id="@+id/action_remove_duplicate" android:title="@string/compact_remove_duplicates" />
+                    <item android:id="@+id/action_connection_test_delete_unavailable" android:title="@string/config_menu_delete_unavailable" />
+                </menu>
+            </item>
             <item android:id="@+id/action_connection_tcp_ping" android:title="@string/connection_test_tcp_ping">
                 <menu>
                     <item android:id="@+id/action_tcp_ping_all" android:title="@string/native_test_all" />
@@ -59,23 +69,20 @@
                     <item android:id="@+id/action_url_test_untested" android:title="@string/native_test_untested" />
                 </menu>
             </item>
-            <item android:id="@+id/action_connection_test_clear_results" android:title="@string/connection_test_clear_results" />
-            <item android:id="@+id/action_connection_test_delete_unavailable" android:title="@string/connection_test_delete_unavailable" />
-            <item android:id="@+id/action_always_show_address" android:title="@string/compact_always_show_address" android:checkable="true" />
-            <item android:id="@+id/action_group_private_dns" android:title="@string/compact_doh_hosts" />
             <item android:id="@+id/action_order" android:title="@string/compact_sort_appearance">
                 <menu>
                     <group android:id="@+id/group_order_items" android:checkableBehavior="single">
                         <item android:id="@+id/action_order_origin" android:title="@string/group_order_origin" android:checked="true" />
                         <item android:id="@+id/action_order_by_name" android:title="@string/group_order_by_name" />
-                        <item android:id="@+id/action_order_by_delay" android:title="@string/group_order_by_delay" />
+                        <item android:id="@+id/action_order_by_delay" android:title="@string/config_menu_sort_by_delay" />
                     </group>
                     <group android:id="@+id/group_layout_items" android:checkableBehavior="single">
                         <item android:id="@+id/action_layout_single" android:title="@string/layout_single" />
                         <item android:id="@+id/action_layout_double" android:title="@string/layout_double" />
                     </group>
                     <group android:id="@+id/group_node_visibility">
-                        <item android:id="@+id/action_hide_failed_nodes" android:title="@string/node_hide_failed" android:checkable="true" />
+                        <item android:id="@+id/action_hide_failed_nodes" android:title="@string/config_menu_hide_timeouts" android:checkable="true" />
+                        <item android:id="@+id/action_always_show_address" android:title="@string/compact_always_show_address" android:checkable="true" />
                     </group>
                 </menu>
             </item>
@@ -85,6 +92,7 @@
                     <item android:id="@+id/action_node_filter" android:title="@string/node_custom_filter" android:checkable="true" />
                 </menu>
             </item>
+            <item android:id="@+id/action_group_private_dns" android:title="@string/compact_doh_hosts" />
         </menu>
     </item>
 </menu>

@@ -5,10 +5,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
+import android.view.View
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.viewpager2.widget.ViewPager2
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.backup.BackupRepository
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
@@ -44,6 +46,7 @@ class GroupTimingStressInstrumentedTest {
         )
         val oldDuration = DataStore.pageTransitionDurationMs
         val oldGroup = DataStore.selectedGroup
+        val oldProxy = DataStore.selectedProxy
         val groups = JSONArray()
         val profiles = JSONArray()
         var sequence = 0L
@@ -81,6 +84,30 @@ class GroupTimingStressInstrumentedTest {
                 }
                 val largest = groupSizes.indices.maxBy { groupSizes[it] }
                 val empty = groupSizes.indexOf(0)
+                val target = imported[largest].id
+                val targetProxy = SagerDatabase.proxyDao.getIdsByGroup(target).first()
+                // Exercise the real locator from a cold distant group and back, not a
+                // direct request to its transition coordinator.
+                var firstGroupId = 0L
+                scenario.onActivity {
+                    firstGroupId = page.adapter.groupList.first().id
+                    DataStore.selectedProxy = targetProxy
+                }
+                fun locateAndSettle(id: Long) {
+                    scenario.onActivity {
+                        val locator = page.requireView().findViewById<View>(R.id.native_topbar_jump)
+                        assertTrue(locator.isShown)
+                        assertTrue(locator.performClick())
+                    }
+                    await(scenario, "top bar locator: $id") {
+                        page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id == id &&
+                            page.adapter.groupList.getOrNull(page.tabLayout.selectedTabPosition)?.id == id &&
+                            page.groupPager.isUserInputEnabled && page.groupPager.scrollState == ViewPager2.SCROLL_STATE_IDLE &&
+                            DataStore.selectedGroup == id
+                    }
+                }
+                locateAndSettle(target)
+                locateAndSettle(firstGroupId)
                 val frames = FrameIntervals()
                 for (duration in PageTransitionTiming.MIN_MS..PageTransitionTiming.MAX_MS step PageTransitionTiming.STEP_MS) {
                     scenario.onActivity { frames.start() }
@@ -115,6 +142,7 @@ class GroupTimingStressInstrumentedTest {
             }
         } finally {
             DataStore.pageTransitionDurationMs = oldDuration
+            DataStore.selectedProxy = oldProxy
             DataStore.selectedGroup = oldGroup
             SagerDatabase.instance.runInTransaction {
                 SagerDatabase.proxyDao.deleteByGroup(imported.map { it.id }.toLongArray())

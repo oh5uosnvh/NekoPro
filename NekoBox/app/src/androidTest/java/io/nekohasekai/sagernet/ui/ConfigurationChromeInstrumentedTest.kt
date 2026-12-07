@@ -7,7 +7,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.ContextThemeWrapper
+import android.view.PixelCopy
+import android.view.Window
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -19,8 +23,12 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.GroupOrder
 import io.nekohasekai.sagernet.R
@@ -96,19 +104,41 @@ class ConfigurationChromeInstrumentedTest {
         labels[0].bindSubscription(strip, 11L)
         labels[1].bindSubscription(strip, 22L)
         layout(strip, 960, 160)
-        assertTrue(labels.none { it.isUpdateSlotReserved })
+        strip.settleSelection(0)
+        val row = strip.getChildAt(0)
+        val views = listOf(strip, row) + tabs.map { it.view } + labels
+        val geometry = views.map { listOf(it.left, it.width, it.scrollX) }
+        val selectionScroll = strip.selectionScrollX(0)
+        fun accentEdges(): Pair<Int, Int> {
+            val attr = context.obtainStyledAttributes(intArrayOf(R.attr.colorMaterial300))
+            val accent = try { attr.getColor(0, Color.TRANSPARENT) } finally { attr.recycle() }
+            val frame = draw(strip)
+            val label = labels[0]
+            val y = row.top + tabs[0].view.top + label.top + label.height / 2
+            val xs = (0 until frame.width).filter { frame.getPixel(it, y) == accent }
+            frame.recycle()
+            assertTrue("selected capsule was not drawn", xs.isNotEmpty())
+            return xs.first() to xs.last()
+        }
+        val original = accentEdges()
+        assertTrue(labels.none { it.hasUpdateDecoration })
         strip.renderSubscriptionUpdates(setOf(22L), animate = false)
-        layout(strip, 960, 160)
-        assertFalse(labels[0].isUpdateSlotReserved)
-        assertTrue(labels[1].isUpdateSlotReserved)
+        assertFalse(labels[0].hasUpdateDecoration)
+        assertTrue(labels[1].hasUpdateDecoration)
         assertTrue(labels[1].updateExtension > 0f)
         assertEquals(0, strip.selectedTabPosition)
         strip.renderSubscriptionUpdates(setOf(11L, 22L), animate = false)
-        assertTrue(labels.all { it.isUpdateSlotReserved })
+        assertTrue(labels.all { it.hasUpdateDecoration })
+        val expanded = accentEdges()
+        assertEquals(original.first, expanded.first)
+        assertTrue(expanded.second > original.second)
+        assertEquals(geometry, views.map { listOf(it.left, it.width, it.scrollX) })
+        assertEquals(selectionScroll, strip.selectionScrollX(0))
+        assertFalse("subscription animation requested layout", views.any { it.isLayoutRequested })
         strip.renderSubscriptionUpdates(emptySet(), animate = false)
-        layout(strip, 960, 160)
-        assertTrue(labels.none { it.isUpdateSlotReserved })
+        assertTrue(labels.none { it.hasUpdateDecoration })
         assertTrue(labels.all { it.updateExtension == 0f })
+        assertEquals(original, accentEdges())
     }
 
     @Test fun groupPickerUsesPhysicalRightEdgeEvenInAnOffsetWindow() {
@@ -425,6 +455,73 @@ class ConfigurationChromeInstrumentedTest {
             assertEquals(stroke, bitmap.getPixel(50, 35))
             bitmap.recycle()
             scope.detach()
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 26)
+    @Test fun groupLabelsAreVisibleOnTheHardwareWindowAtRestAndMidTransition() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var strip: GroupPillTabLayout
+            lateinit var window: Window
+            lateinit var labels: List<GroupTabPill>
+            val background = Color.rgb(32, 32, 32)
+            scenario.onActivity { activity ->
+                val config = Configuration(activity.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+                }
+                val context = ContextThemeWrapper(activity.createConfigurationContext(config), R.style.Theme_SagerNet)
+                window = activity.window
+                strip = configurationStrip(context).apply {
+                    setBackgroundColor(background)
+                    val tabs = listOf("配置甲", "Group B").map { name ->
+                        newTab().apply { GroupTabPill.bindTab(this, name) }.also { addTab(it, tabCount == 0) }
+                    }
+                    labels = tabs.map { it.customView as GroupTabPill }
+                    labels.forEach { it.setTextColor(Color.WHITE) }
+                    settleSelection(0)
+                }
+                activity.setContentView(android.widget.FrameLayout(activity).apply { addView(strip) })
+                strip.layoutParams = android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            for (middle in listOf(false, true)) {
+                val ready = CountDownLatch(1)
+                scenario.onActivity {
+                    if (middle) {
+                        strip.beginPageSelection(0, 1)
+                        strip.renderPageSelection(.5f)
+                    }
+                    // Allow the updated display list to be presented before copying it.
+                    strip.postOnAnimation { strip.postOnAnimation { ready.countDown() } }
+                    strip.invalidate()
+                }
+                assertTrue("no window frames", ready.await(3, TimeUnit.SECONDS))
+                for ((index, label) in labels.withIndex()) {
+                    val bounds = Rect()
+                    scenario.onActivity {
+                        assertTrue(label.isHardwareAccelerated)
+                        val position = IntArray(2)
+                        label.getLocationInWindow(position)
+                        bounds.set(position[0], position[1], position[0] + label.width, position[1] + label.height)
+                    }
+                    val bitmap = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
+                    try {
+                        val done = CountDownLatch(1)
+                        var status = PixelCopy.ERROR_UNKNOWN
+                        scenario.onActivity {
+                            PixelCopy.request(window, bounds, bitmap, { status = it; done.countDown() }, Handler(Looper.getMainLooper()))
+                        }
+                        assertTrue(done.await(3, TimeUnit.SECONDS))
+                        assertEquals(PixelCopy.SUCCESS, status)
+                        val pixels = IntArray(bitmap.width * bitmap.height)
+                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                        assertTrue("label $index missing (mid-transition=$middle)", pixels.count {
+                            Color.red(it) >= 165 && Color.green(it) >= 165 && Color.blue(it) >= 165
+                        } >= 12)
+                    } finally { bitmap.recycle() }
+                }
+            }
         }
     }
 

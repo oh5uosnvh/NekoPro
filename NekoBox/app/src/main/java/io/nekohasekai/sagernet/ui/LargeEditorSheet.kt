@@ -389,8 +389,13 @@ internal class BottomChoiceSheet(
     parentSheet: RoundedBottomSheet? = null,
     onClear: (() -> Unit)? = null,
     onSmart: (() -> Unit)? = null,
+    useLargeEditorMotion: Boolean = false,
     onConfirm: () -> Unit = {},
-) : RoundedBottomSheet(activity, title, anchor, heightFraction, parentSheet) {
+) : RoundedBottomSheet(
+    activity, title, anchor, heightFraction, parentSheet,
+    theme = if (useLargeEditorMotion) R.style.ThemeOverlay_NekoPro_LargeEditorSheet
+        else R.style.ThemeOverlay_NekoPro_BottomChoiceSheet,
+) {
     private val inset = activity.resources.getDimensionPixelSize(R.dimen.settings_card_heading_inset)
     val confirmButton = confirmLabel.takeIf { it != 0 }?.let {
         action(android.R.id.button1, it, R.attr.buttonBarPositiveButtonStyle) {

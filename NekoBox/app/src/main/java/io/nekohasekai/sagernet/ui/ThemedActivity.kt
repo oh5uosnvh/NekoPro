@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.Animation
 import android.view.animation.AnimationUtils
@@ -48,6 +49,7 @@ abstract class ThemedActivity : AppCompatActivity,
             revealPageOnResume = savedInstanceState == null && intent.getBooleanExtra(EXTRA_REVEAL_PAGE, false)
         }
         io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.created(this, savedInstanceState)
+        ConfigurationEditorMotion.created(this, savedInstanceState)
 
         uiMode = resources.configuration.uiMode
         if (!isDialog) {
@@ -87,6 +89,7 @@ abstract class ThemedActivity : AppCompatActivity,
 
     override fun onResume() {
         super.onResume()
+        ConfigurationEditorMotion.resumed(this)
         val reveal = revealPageOnResume || coveredByOpaquePage
         revealPageOnResume = false
         launchedOpaquePage = false
@@ -105,6 +108,7 @@ abstract class ThemedActivity : AppCompatActivity,
     }
 
     override fun onPause() {
+        ConfigurationEditorMotion.paused(this)
         if (pageReveal != null) {
             findViewById<View>(android.R.id.content)?.let { content ->
                 if (content.animation === pageReveal) content.clearAnimation()
@@ -149,6 +153,24 @@ abstract class ThemedActivity : AppCompatActivity,
         else intent
         super.startActivityForResult(launchIntent, requestCode, options)
         if (reveal) launchedOpaquePage = true
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean =
+        ConfigurationEditorMotion.blocksTouch(this) || super.dispatchTouchEvent(ev)
+
+    override fun finish() {
+        // Profile Apply can finish from Dispatchers.Default; never capture a View there.
+        if (ConfigurationEditorMotion.isEntry(this) && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { finishWithEditorMotion() }
+        } else {
+            finishWithEditorMotion()
+        }
+    }
+
+    private fun finishWithEditorMotion() {
+        val editorReturn = ConfigurationEditorMotion.finishing(this)
+        super.finish()
+        if (editorReturn) ConfigurationEditorMotion.suppressLegacyWindowMotion(this)
     }
 
     override fun setTheme(resId: Int) {
@@ -200,6 +222,7 @@ abstract class ThemedActivity : AppCompatActivity,
     }
 
     override fun onDestroy() {
+        ConfigurationEditorMotion.destroyed(this)
         io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.destroyed(this)
         super.onDestroy()
     }

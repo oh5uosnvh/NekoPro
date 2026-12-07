@@ -777,6 +777,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 installOriginalText(draft.text, document)
                 ready = true
                 updateActions()
+                ConfigurationEditorMotion.contentReady(this@SubscriptionConfigActivity)
                 if (focusDnsOnLoad) binding.editor.post { jumpToDnsSection() }
             } catch (e: CancellationException) {
                 throw e

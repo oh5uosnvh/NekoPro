@@ -156,6 +156,7 @@ class ConfigurationGroupMotionInstrumentedTest {
 
     @Test fun distantReadinessTimeoutRollsBackUnderTheSameCover() = withFixture { scenario, f ->
         var rollbacks = 0
+        var reachedTarget = false
         scenario.onActivity {
             f.readyIds.add(1L)
             f.onSelected = { position ->
@@ -163,19 +164,36 @@ class ConfigurationGroupMotionInstrumentedTest {
                     assertEquals(255, f.transition.outgoingAlpha)
                     assertEquals(0, f.strip.selectedTabPosition)
                     rollbacks++
+                } else if (position == 5) {
+                    assertEquals(255, f.transition.outgoingAlpha)
+                    reachedTarget = true
                 }
             }
             f.transition.requestAfterPageSlide(6L)
-            assertEquals(5, f.pager.currentItem)
-            assertEquals(255, f.transition.outgoingAlpha)
         }
-        waitUntil(scenario) { !f.transition.isActive && f.pager.currentItem == 0 }
+        waitUntil(scenario) { reachedTarget && !f.transition.isActive && f.pager.currentItem == 0 }
         scenario.onActivity {
             assertEquals(1, rollbacks)
             assertEquals(listOf(6L), f.released)
             assertTrue(f.offsets.all { it == 0f })
             assertTrue(f.frames.all { it.outgoingAlpha == 255 })
             assertEquals(Color.BLUE, f.renderedCenter())
+            f.assertRestored()
+        }
+    }
+
+    @Test fun locatorReleasesTheCoverWithoutRollingBackWhenTargetIsNotReady() = withFixture { scenario, f ->
+        var accessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        scenario.onActivity {
+            accessibility = f.pages.importantForAccessibility
+            f.transition.request(6L, fromLocator = true)
+        }
+        waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
+        scenario.onActivity {
+            assertEquals(5, f.pager.currentItem)
+            assertEquals(5, f.strip.selectedTabPosition)
+            assertEquals(accessibility, f.pages.importantForAccessibility)
+            assertEquals(listOf(6L), f.released)
             f.assertRestored()
         }
     }

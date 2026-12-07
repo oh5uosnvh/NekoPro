@@ -81,6 +81,7 @@ internal class FlMenuPopup(
     private val navigation: Boolean = false,
     private val compact: Boolean = false,
     private val keepOpen: Set<Int> = emptySet(),
+    private val onDismissed: (() -> Unit)? = null,
 ) : PopupWindow(anchor.context) {
     private val density = anchor.context.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
@@ -170,6 +171,7 @@ internal class FlMenuPopup(
             stopPageAnimation()
             PopupEntrance.cancel(surface)
             anchor.removeOnAttachStateChangeListener(anchorAttach)
+            onDismissed?.invoke()
             if (item != null) {
                 reservationActive = false
                 dispatchItem(item)
@@ -351,7 +353,7 @@ internal class FlMenuPopup(
         for (i in 0 until level.size()) {
             val item = level.getItem(i)
             if (!item.isVisible) continue
-            if (any && item.groupId != previousGroup && item.groupId in setOf(R.id.group_layout_items, R.id.group_node_visibility)) {
+            if (any && item.groupId != previousGroup && item.groupId in dividedGroups) {
                 rows.addView(View(context).apply {
                     background = GradientDrawable().apply {
                         setColor(Color.TRANSPARENT)
@@ -685,6 +687,10 @@ internal class FlMenuPopup(
 
     companion object {
         const val PAGE_DURATION_MS = 300L
+        private val dividedGroups = setOf(
+            R.id.group_layout_items, R.id.group_node_visibility,
+            R.id.group_quick_export, R.id.group_quick_cleanup,
+        )
     }
 }
 

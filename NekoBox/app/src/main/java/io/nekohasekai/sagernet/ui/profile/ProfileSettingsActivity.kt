@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.component1
 import androidx.activity.result.component2
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +41,7 @@ import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeLi
 import io.nekohasekai.sagernet.databinding.LayoutGroupItemBinding
 import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.ui.ConfigurationEditorMotion
 import io.nekohasekai.sagernet.ui.Pre26PreferenceFragment
 import io.nekohasekai.sagernet.ui.ThemedActivity
 import io.nekohasekai.sagernet.widget.FlMenu
@@ -103,6 +105,10 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
             setDisplayHomeAsUpEnabled(true)
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
+
+        // The dispatcher may handle system/gesture Back without calling onBackPressed().
+        // Force this in-task editor's committed Back through the same finish/dirty flow as X.
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { closeEditor() }
 
         isSubscription = intent.getBooleanExtra(EXTRA_IS_SUBSCRIPTION, false)
         if (savedInstanceState == null) {
@@ -232,8 +238,17 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
             .show(supportFragmentManager, null) else super.onBackPressed()
     }
 
-    override fun onSupportNavigateUp(): Boolean {
+    private fun closeEditor() {
         if (DataStore.dirty) {
+            UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
+        } else {
+            finish()
+        }
+    }
+
+    override fun onSupportNavigateUp(): Boolean {
+        if (ConfigurationEditorMotion.isEntry(this)) closeEditor()
+        else if (DataStore.dirty) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
         } else if (!super.onSupportNavigateUp()) {
             finish()
@@ -296,6 +311,7 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
                     DataStore.dirty = false
                 }
                 DataStore.profileCacheStore.registerChangeListener(this)
+                ConfigurationEditorMotion.contentReady(this)
             }
         }
 

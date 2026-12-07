@@ -4,7 +4,6 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -42,39 +41,33 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
     private val bold = Typeface.create(typeface, Typeface.BOLD)
     private val measuringPaint = TextPaint()
     private var boldWidth = 0
-    private var rasters: LabelRasters? = null
-    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var labelLines: LabelLines? = null
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val extraWidth = dp(GroupTabUpdateMotion.SLOT_DP)
     internal var subscriptionGroupId: Long? = null
         private set
     private var updating = false
-    private var slotReserved = false
     private var updateProgress = 0f
     private var angle = 0f
     private var updateMotion: ValueAnimator? = null
     private var rotation: ValueAnimator? = null
-    private var measuredSlot = 0
     private var updateStrip: GroupPillTabLayout? = null
-    private val directionSign get() = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
-    internal val labelCenterOffset get() = -directionSign * measuredSlot / 2f
-    internal val isUpdateSlotReserved get() = slotReserved
+    internal val hasUpdateDecoration get() = updating || updateProgress > 0f
     internal val updateExtensionFraction get() = GroupTabUpdateMotion.extension(updateProgress)
-    internal val updateExtension get() = directionSign * measuredSlot * updateExtensionFraction
-    private val addPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+    internal val updateExtension get() = extraWidth * updateExtensionFraction
+    private val addPaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
     }
     internal var selectionWeight = 0f
         private set
 
-    private class LabelRasters(
+    private class LabelLines(
         val text: CharSequence,
         val available: Int,
         val textSize: Float,
         val color: Int,
-        val normal: Bitmap,
-        val bold: Bitmap,
-        val baseline: Int,
+        val normal: Layout,
+        val bold: Layout,
     )
 
     init {
@@ -97,12 +90,11 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         // move the surrounding names or change the horizontal scroll range.
         boldWidth = labelWidth(bold) + paddingLeft + paddingRight
         val width = maxOf(labelWidth(regular) + paddingLeft + paddingRight, boldWidth)
-        val measured = resolveSize(width + if (slotReserved) extraWidth else 0, widthMeasureSpec)
-        measuredSlot = if (slotReserved) minOf(extraWidth, measured / 3) else 0
+        val measured = resolveSize(width, widthMeasureSpec)
         super.onMeasure(View.MeasureSpec.makeMeasureSpec(measured, View.MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
-    internal fun selectionWidth(): Int = minOf(width - measuredSlot, boldWidth)
+    internal fun selectionWidth(): Int = minOf(width, boldWidth)
 
     private fun labelWidth(face: Typeface): Int {
         measuringPaint.set(paint)
@@ -111,45 +103,27 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         return kotlin.math.ceil(Layout.getDesiredWidth(displayText ?: "", measuringPaint).toDouble()).toInt()
     }
 
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
+    private fun linesForDrawing(): LabelLines? {
         val displayText = transformationMethod?.getTransformation(text, this) ?: text ?: ""
-        val available = width - measuredSlot - compoundPaddingLeft - compoundPaddingRight
-        if (available <= 0 || displayText.isEmpty()) {
-            rasters = null
-            return
-        }
+        val available = width - compoundPaddingLeft - compoundPaddingRight
+        if (available <= 0 || displayText.isEmpty()) return null
         val color = currentTextColor
-        val cached = rasters
-        if (cached != null && displayText === cached.text && available == cached.available &&
-            textSize == cached.textSize && color == cached.color) return
+        val cached = labelLines
+        if (cached != null && TextUtils.equals(displayText, cached.text) && available == cached.available &&
+            textSize == cached.textSize && color == cached.color) return cached
 
         val normalPaint = TextPaint().apply { set(paint); typeface = regular; this.color = color }
         val boldPaint = TextPaint().apply { set(paint); typeface = bold; this.color = color }
-        // If a narrow slot constrains the text further, draw the same ellipsized run at both
-        // weights. Shape full runs (not individual glyphs) for fallback fonts, emoji and bidi.
+        // Shape complete runs on the destination canvas (including font fallback and emoji).
+        // Do not cache offscreen text bitmaps: their density and software rasterization can
+        // differ from the hardware-accelerated window used by the tab strip.
         val normalText = TextUtils.ellipsize(displayText, normalPaint, available.toFloat(), TextUtils.TruncateAt.END)
         val boldText = TextUtils.ellipsize(displayText, boldPaint, available.toFloat(), TextUtils.TruncateAt.END)
         val visible = if (normalText.length <= boldText.length) normalText else boldText
-        if (visible.isEmpty()) {
-            rasters = null
-            return
-        }
-        val textWidth = kotlin.math.ceil(maxOf(Layout.getDesiredWidth(visible, normalPaint),
-            Layout.getDesiredWidth(visible, boldPaint))).toInt().coerceIn(1, available)
-        val normalLine = textLine(visible, normalPaint, textWidth)
-        val boldLine = textLine(visible, boldPaint, textWidth)
-        val baseline = maxOf(normalLine.getLineBaseline(0), boldLine.getLineBaseline(0))
-        val textHeight = baseline + maxOf(normalLine.height - normalLine.getLineBaseline(0),
-            boldLine.height - boldLine.getLineBaseline(0))
-        fun raster(line: Layout): Bitmap {
-            val bitmap = Bitmap.createBitmap(textWidth, textHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.translate(0f, (baseline - line.getLineBaseline(0)).toFloat())
-            line.draw(canvas)
-            return bitmap
-        }
-        rasters = LabelRasters(displayText, available, textSize, color, raster(normalLine), raster(boldLine), baseline)
+        if (visible.isEmpty()) return null
+        return LabelLines(displayText.toString(), available, textSize, color,
+            textLine(visible, normalPaint, available), textLine(visible, boldPaint, available)
+        ).also { labelLines = it }
     }
 
     @Suppress("DEPRECATION") // StaticLayout.Builder is API 23.
@@ -166,26 +140,42 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         }
 
     override fun onDraw(canvas: Canvas) {
-        drawUpdateRing(canvas)
-        val layers = rasters ?: return
-        val x = ((width + compoundPaddingLeft - compoundPaddingRight - layers.normal.width) / 2f + labelCenterOffset)
-            .roundToInt().toFloat()
-        val top = (baseline - layers.baseline).toFloat()
-        val alpha = (selectionWeight * 255f).roundToInt()
-        bitmapPaint.alpha = 255
-        when (alpha) {
-            0 -> canvas.drawBitmap(layers.normal, x, top, bitmapPaint)
-            255 -> canvas.drawBitmap(layers.bold, x, top, bitmapPaint)
+        val lines = linesForDrawing()
+        val base = baseline
+        if (lines == null || base < 0) {
+            super.onDraw(canvas)
+            return
+        }
+        val opacity = Color.alpha(lines.color)
+        val weight = selectionWeight.coerceIn(0f, 1f)
+        when (weight) {
+            0f -> drawLine(canvas, lines.normal, base, opacity)
+            1f -> drawLine(canvas, lines.bold, base, opacity)
             else -> {
-                // Blend the premultiplied endpoint images before compositing onto the moving
-                // capsule. SRC_OVER for both would make overlapping strokes fade at midpoint.
-                val save = canvas.saveLayer(x, top, x + layers.normal.width, top + layers.normal.height, null)
-                bitmapPaint.alpha = 255 - alpha
-                addPaint.alpha = alpha
-                canvas.drawBitmap(layers.normal, x, top, bitmapPaint)
-                canvas.drawBitmap(layers.bold, x, top, addPaint)
-                canvas.restoreToCount(save)
+                // Blend the runs before compositing onto the moving capsule. Two SRC_OVER
+                // passes would dim the overlapping strokes halfway through the transition.
+                val bounds = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+                val boldAlpha = (opacity * weight).roundToInt()
+                drawLine(canvas, lines.normal, base, opacity - boldAlpha)
+                val additive = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), addPaint)
+                drawLine(canvas, lines.bold, base, boldAlpha)
+                canvas.restoreToCount(additive)
+                canvas.restoreToCount(bounds)
             }
+        }
+    }
+
+    private fun drawLine(canvas: Canvas, line: Layout, base: Int, alpha: Int) {
+        val save = canvas.save()
+        val paint = line.paint
+        val initialAlpha = paint.alpha
+        try {
+            paint.alpha = alpha
+            canvas.translate(compoundPaddingLeft.toFloat(), (base - line.getLineBaseline(0)).toFloat())
+            line.draw(canvas)
+        } finally {
+            paint.alpha = initialAlpha
+            canvas.restoreToCount(save)
         }
     }
 
@@ -201,7 +191,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         if (animate && updating == active) return
         updating = active
         cancelUpdateMotion()
-        if (active) reserveUpdateSlot(true)
+        if (active) updateStrip?.subscriptionDecorated = true
         if (!animate || !canAnimateContent() || updateProgress == target) {
             settleUpdate()
             return
@@ -231,15 +221,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
 
     private fun settleUpdate() {
         cancelUpdateMotion()
-        if (!updating) reserveUpdateSlot(false)
         renderUpdateProgress(GroupTabUpdateMotion.target(updating))
-    }
-
-    private fun reserveUpdateSlot(reserve: Boolean) {
-        if (reserve) updateStrip?.subscriptionDecorated = true
-        if (slotReserved == reserve) return
-        slotReserved = reserve
-        requestLayout()
     }
 
     private fun syncRotation() {
@@ -253,7 +235,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
                 interpolator = LinearInterpolator()
                 addUpdateListener {
                     angle = (it.animatedValue as Float) % 360f
-                    invalidate()
+                    updateStrip?.invalidate()
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
@@ -279,12 +261,13 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         animation?.cancel()
     }
 
-    private fun drawUpdateRing(canvas: Canvas) {
+    internal fun drawUpdateRing(canvas: Canvas, capsuleRight: Float, y: Float, viewportRight: Float) {
         val opacity = GroupTabUpdateMotion.ring(updateProgress)
-        if (opacity <= 0f || measuredSlot == 0) return
-        val radius = measuredSlot * .29f
-        val x = if (directionSign > 0) width - measuredSlot * .78f else measuredSlot * .78f
-        val y = height / 2f
+        if (opacity <= 0f) return
+        val radius = extraWidth * .29f
+        // Prefer the extension, but keep the ring inside the rounded right edge even
+        // when this tab already sits flush with the right end of the viewport.
+        val x = minOf(capsuleRight, viewportRight) - extraWidth * .53f
         val color = currentTextColor
         val save = canvas.save()
         val scale = .65f + .35f * opacity
@@ -293,7 +276,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         dotPaint.color = color
         for (index in DOT_X.indices) {
             dotPaint.alpha = (Color.alpha(color) * opacity * (.30f + .70f * index / DOT_X.lastIndex)).roundToInt()
-            canvas.drawCircle(x + radius * DOT_X[index], y + radius * DOT_Y[index], measuredSlot * .074f, dotPaint)
+            canvas.drawCircle(x + radius * DOT_X[index], y + radius * DOT_Y[index], extraWidth * .074f, dotPaint)
         }
         canvas.restoreToCount(save)
     }
@@ -357,7 +340,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
                 parent.forceLayout()
                 parent.requestLayout()
                 if (parent is TabLayout) break
-                parent = parent.parent
+                parent = (parent as View).parent
             }
         }
     }

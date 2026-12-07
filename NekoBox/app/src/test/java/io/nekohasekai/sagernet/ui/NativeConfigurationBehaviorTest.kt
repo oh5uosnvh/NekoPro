@@ -80,17 +80,27 @@ class NativeConfigurationBehaviorTest {
         assertEquals(listOf("action_tcp_ping_all", "action_tcp_ping_failed", "action_tcp_ping_untested"), children("action_connection_tcp_ping"))
         assertEquals(listOf("action_url_test_all", "action_url_test_failed", "action_url_test_untested"), children("action_connection_url_test"))
         assertEquals(listOf(
-            "action_update_subscription", "action_clear_traffic_statistics", "action_remove_duplicate",
-            "action_connection_tcp_ping", "action_connection_url_test",
-            "action_connection_test_clear_results", "action_connection_test_delete_unavailable",
-            "action_always_show_address", "action_group_private_dns",
-            "action_order", "action_node_custom",
+            "action_update_subscription", "action_clear_configuration_info", "action_delete_configurations",
+            "action_connection_tcp_ping", "action_connection_url_test", "action_order", "action_node_custom",
+            "action_group_private_dns",
         ), children("action_misc"))
+        assertEquals(listOf("action_clear_traffic_statistics", "action_connection_test_clear_results"), children("action_clear_configuration_info"))
+        assertEquals(listOf("action_remove_duplicate", "action_connection_test_delete_unavailable"), children("action_delete_configurations"))
         assertEquals(listOf("action_order_custom", "action_node_filter"), children("action_node_custom"))
-        val order = items.getValue("action_order").getElementsByTagName("item")
-        assertEquals(listOf("action_order_origin", "action_order_by_name", "action_order_by_delay", "action_layout_single",
-            "action_layout_double", "action_hide_failed_nodes"),
-            (0 until order.length).map { id(order.item(it) as Element) })
+        val orderGroups = items.getValue("action_order").getElementsByTagName("group")
+        assertEquals(listOf("group_order_items", "group_layout_items", "group_node_visibility"),
+            (0 until orderGroups.length).map { id(orderGroups.item(it) as Element) })
+        val expectedGroups = listOf(
+            listOf("action_order_origin", "action_order_by_name", "action_order_by_delay"),
+            listOf("action_layout_single", "action_layout_double"),
+            listOf("action_hide_failed_nodes", "action_always_show_address"),
+        )
+        expectedGroups.forEachIndexed { index, expected ->
+            val group = orderGroups.item(index) as Element
+            val rows = group.getElementsByTagName("item")
+            assertEquals(expected, (0 until rows.length).map { id(rows.item(it) as Element) })
+            if (index < 2) assertEquals("single", group.getAttribute("android:checkableBehavior"))
+        }
         val original = items.getValue("action_order_origin")
         assertEquals("@string/group_order_origin", original.getAttribute("android:title"))
         assertEquals("true", original.getAttribute("android:checked"))
@@ -182,21 +192,31 @@ class NativeConfigurationBehaviorTest {
         val binding = source.substringAfter("private fun bindGroupTab(").substringBefore("private fun syncGroupTabs(")
         assertTrue(binding.contains("val id = group.id"))
         assertTrue(binding.contains("firstOrNull { it.id == id }"))
-        val closeMenu = source.substringAfter("fun closeGroupMenu(").substringBefore("fun menuItem(")
-        assertTrue(closeMenu.contains("popupRef?.dismissAnimated { if (valid()) action() }"))
         assertTrue(binding.indexOf("TooltipCompat.setTooltipText(tab.view, null)") in 0 until binding.indexOf("QuickLongPress(tab.view)"))
         assertTrue(binding.contains("id in duplicateGroupIds"))
-        val actions = listOf("R.string.configuration_edit_group", "R.string.edit_config", "R.string.jump_to_group",
-            "addRow { dashedDivider() }", "R.string.action_export_clipboard", "R.string.action_export_file",
-            "R.string.group_export_yaml", "addRow { dashedDivider() }",
-            "R.string.configuration_clear_group", "R.string.configuration_delete_group")
         val section = source.substringAfter("private fun showTabGroupMenu").substringBefore("private var pendingLatencyRequest")
-        var offset = 0
-        for (action in actions) {
-            val position = section.indexOf(action, offset)
-            assertTrue("Missing or out of order: $action", position >= offset)
-            offset = position + action.length
+        val dispatch = section.substringAfter("onItem = action@").substringBefore("onDismissed =")
+        assertTrue(dispatch.indexOf("if (!valid()) return@action false") in 0 until dispatch.indexOf("when (item.itemId)"))
+        for ((id, method) in listOf("clipboard" to "toClipboard", "file" to "toFile", "yaml" to "toYaml")) {
+            assertTrue(dispatch.contains("R.id.action_quick_export_$id -> export { groupActions.$method(group.displayName(), it) }"))
         }
-        assertEquals(2, Regex("""addRow \{ dashedDivider\(\) }""").findAll(section).count())
+        assertTrue(section.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked)"))
+    }
+
+    @Test fun tabGroupExportsAreOneSectionBetweenEditingAndCleanup() {
+        val root = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File(app, "src/main/res/menu/configuration_group_quick_menu.xml")).documentElement
+        fun children(e: Element) = (0 until e.childNodes.length).mapNotNull { e.childNodes.item(it) as? Element }
+        fun id(e: Element) = e.getAttribute("android:id").substringAfter('/')
+        val sections = children(root)
+        assertEquals(listOf("action_quick_edit_group", "action_quick_edit_config", "action_quick_jump_group",
+            "group_quick_export", "group_quick_cleanup"), sections.map(::id))
+        val export = children(sections[3]).single()
+        assertEquals("action_quick_export_config", id(export))
+        val submenu = children(export).single()
+        assertEquals("menu", submenu.tagName)
+        assertEquals(listOf("action_quick_export_clipboard", "action_quick_export_file", "action_quick_export_yaml"),
+            children(submenu).map(::id))
+        assertEquals(listOf("action_quick_clear_group", "action_quick_delete_group"), children(sections[4]).map(::id))
     }
 }

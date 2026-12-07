@@ -85,6 +85,7 @@ object PrivateDnsDialogHelper {
             subtitle = activity.getText(R.string.group_dns_manager_pick),
             anchor = activity.dnsSheetAnchor(),
             heightFraction = 0.84f,
+            useLargeEditorMotion = true,
         )
         val status = AppCompatTextView(activity).apply {
             setText(R.string.group_dns_manager_searching_groups)
