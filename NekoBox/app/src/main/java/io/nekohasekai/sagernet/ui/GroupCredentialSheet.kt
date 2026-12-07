@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.ui
 
 import android.os.Build
 import android.view.View
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -21,7 +20,6 @@ internal fun showGroupCredentialSheet(activity: AppCompatActivity, owner: Lifecy
     val anchor: View? = if (activity is MainActivity) activity.activePageAppBar() else activity.findViewById(R.id.appbar)
     val sheet = LargeEditorSheet(activity, R.string.group_replace_credentials, anchor,
         centerTitle = true, alwaysExpanded = true)
-    sheet.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     sheet.trash.visibility = View.GONE
     sheet.input.setHint(R.string.group_credentials_hint)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
