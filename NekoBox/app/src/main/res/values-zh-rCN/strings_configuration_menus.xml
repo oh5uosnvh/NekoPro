@@ -11,4 +11,8 @@
     <string name="group_menu_export_clipboard">导出剪切板</string>
     <string name="group_menu_export_file">导出文件</string>
     <string name="group_menu_export_yaml">导出 YAML</string>
+    <string name="group_replace_credentials">替换uuid/pwd</string>
+    <string name="group_credentials_cycle">分组全局循环替换</string>
+    <string name="group_credentials_hint">每行一个 uuid/pwd</string>
+    <string name="group_credentials_save_failed">无法更新此分组，请关闭并重新打开编辑器。</string>
 </resources>

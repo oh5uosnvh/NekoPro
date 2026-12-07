@@ -201,6 +201,8 @@ class NativeConfigurationBehaviorTest {
         for ((id, method) in listOf("clipboard" to "toClipboard", "file" to "toFile", "yaml" to "toYaml")) {
             assertTrue(dispatch.contains("R.id.action_quick_export_$id -> export { groupActions.$method(group.displayName(), it) }"))
         }
+        assertTrue(dispatch.contains("R.id.action_quick_replace_credentials -> showGroupCredentialSheet("))
+        assertTrue(section.contains("GroupCredentialStore.available(group.id) && tabGroupPopup === popup && valid()"))
         assertTrue(section.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked)"))
     }
 
@@ -212,7 +214,11 @@ class NativeConfigurationBehaviorTest {
         val sections = children(root)
         assertEquals(listOf("action_quick_edit_group", "action_quick_edit_config", "action_quick_jump_group",
             "group_quick_export", "group_quick_cleanup"), sections.map(::id))
-        val export = children(sections[3]).single()
+        val actions = children(sections[3])
+        assertEquals(listOf("action_quick_export_config", "action_quick_replace_credentials"), actions.map(::id))
+        assertTrue(children(actions[1]).isEmpty())
+        assertEquals("false", actions[1].getAttribute("android:enabled"))
+        val export = actions.first()
         assertEquals("action_quick_export_config", id(export))
         val submenu = children(export).single()
         assertEquals("menu", submenu.tagName)

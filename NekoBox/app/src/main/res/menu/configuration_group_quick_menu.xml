@@ -11,6 +11,7 @@
                 <item android:id="@+id/action_quick_export_yaml" android:title="@string/group_menu_export_yaml" />
             </menu>
         </item>
+        <item android:id="@+id/action_quick_replace_credentials" android:enabled="false" android:title="@string/group_replace_credentials" />
     </group>
     <group android:id="@+id/group_quick_cleanup">
         <item android:id="@+id/action_quick_clear_group" android:title="@string/configuration_clear_group" />

@@ -430,6 +430,17 @@ internal class FlMenuPopup(
         }
     }
 
+    /** Reflect an asynchronous eligibility check without delaying the rest of the menu. */
+    fun setItemEnabled(id: Int, enabled: Boolean) {
+        val item = menu.findItem(id) ?: return
+        item.isEnabled = enabled
+        val old = current?.view?.findViewById<View>(id) ?: return
+        val rows = old.parent as LinearLayout
+        val index = rows.indexOfChild(old)
+        rows.removeViewAt(index)
+        rows.addView(row(item), index, old.layoutParams)
+    }
+
     private fun row(item: MenuItem): View {
         val context = anchor.context
         val hasChildren = item.hasSubMenu()

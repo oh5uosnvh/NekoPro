@@ -72,6 +72,7 @@ import io.nekohasekai.sagernet.utils.CrashReports
 import io.nekohasekai.sagernet.bg.proto.UrlTest
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.DurableDeleteManager
+import io.nekohasekai.sagernet.database.GroupCredentialStore
 import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.NodeDeletionTarget
 import io.nekohasekai.sagernet.database.ProfileCleanupPreview
@@ -1608,6 +1609,8 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         val menu = PopupMenu(anchor.context, anchor).apply { inflate(R.menu.configuration_group_quick_menu) }.menu
+        val owner = viewLifecycleOwner
+        var eligibility: Job? = null
         lateinit var popup: FlMenuPopup
         popup = FlMenuPopup(anchor, menu, onItem = action@{ item ->
             if (!valid()) return@action false
@@ -1618,6 +1621,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 )
                 R.id.action_quick_edit_config -> openSubscriptionConfigFromMainMenu(group.id)
                 R.id.action_quick_jump_group -> groupActions.openGroup(group.id)
+                R.id.action_quick_replace_credentials -> showGroupCredentialSheet(
+                    requireActivity() as AppCompatActivity, owner, group.id, ::valid)
                 R.id.action_quick_export_clipboard -> export { groupActions.toClipboard(group.displayName(), it) }
                 R.id.action_quick_export_file -> export { groupActions.toFile(group.displayName(), it) }
                 R.id.action_quick_export_yaml -> export { groupActions.toYaml(group.displayName(), it) }
@@ -1636,10 +1641,16 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             true
         }, onBeforeItem = null, onCancelled = null, onDismissed = {
+            eligibility?.cancel()
             if (tabGroupPopup === popup) tabGroupPopup = null
         })
         tabGroupPopup = popup
         popup.show()
+        eligibility = owner.lifecycleScope.launch {
+            if (GroupCredentialStore.available(group.id) && tabGroupPopup === popup && valid()) {
+                popup.setItemEnabled(R.id.action_quick_replace_credentials, true)
+            }
+        }
     }
 
     private var pendingLatencyRequest: LatencyTestRequest? = null

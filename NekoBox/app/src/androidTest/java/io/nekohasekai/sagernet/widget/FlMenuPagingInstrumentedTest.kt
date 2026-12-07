@@ -44,6 +44,14 @@ class FlMenuPagingInstrumentedTest {
                     val window = checkNotNull(popup)
                     await(scenario) { window.visibleMenu.findViewById<View>(R.id.action_quick_export_config)?.isLaidOut == true }
                     scenario.onActivity {
+                        val id = R.id.action_quick_replace_credentials
+                        val disabled = window.visibleMenu.findViewById<View>(id)
+                        assertFalse(disabled.isEnabled)
+                        assertTrue(disabled.alpha < 1f)
+                        disabled.performClick()
+                        assertEquals(View.NO_ID, selected)
+                        window.setItemEnabled(id, true)
+                        assertTrue(window.visibleMenu.findViewById<View>(id).isEnabled)
                         assertNull(window.visibleMenu.findViewById<View>(format))
                         window.visibleMenu.findViewById<View>(R.id.action_quick_export_config).performClick()
                     }
