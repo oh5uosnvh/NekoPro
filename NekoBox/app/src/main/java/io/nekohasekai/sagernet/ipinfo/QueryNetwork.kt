@@ -9,6 +9,8 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -37,7 +39,7 @@ internal class QueryNetwork : QuerySource {
         if (profileId <= 0) return@withContext null
         val profile = SagerDatabase.proxyDao.getById(profileId) ?: return@withContext null
         if (profile.type == ProxyEntity.TYPE_CHAIN || (profile.type == ProxyEntity.TYPE_CONFIG && profile.configBean?.type != 1)) return@withContext null
-        ReportAddress.host(profile.requireBean().serverAddress.orEmpty())
+        io.nekohasekai.sagernet.group.GroupHostMapping.entryAddresses(profile.requireBean()).singleOrNull()?.let(ReportAddress::host)
     }
 
     override suspend fun addresses(host: String): List<String> {
@@ -61,10 +63,14 @@ internal class QueryNetwork : QuerySource {
         return if (response.code == 200) AddressReport.parse(response.body, ip) else null
     }
 
-    override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? {
+    override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =
+        request(url, follow, head, limit, null)
+    override suspend fun postJson(url: String, payload: String, limit: Long): ProbeReply? =
+        request(url, false, false, limit, payload)
+    private suspend fun request(url: String, follow: Boolean, head: Boolean, limit: Long, payload: String?): ProbeReply? {
         val http = client ?: return null
         val request = Request.Builder().url(url).header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-            .header("Accept-Language", "en-US,en;q=0.9").apply { if (head) head() }.build()
+            .header("Accept-Language", "en-US,en;q=0.9").apply { if (payload != null) post(payload.toRequestBody("application/json".toMediaType())) else if (head) head() }.build()
         val call = (if (follow) http else http.newBuilder().followRedirects(false).build()).newCall(request)
         return awaitLatencyCallback(call::cancel) { done -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)

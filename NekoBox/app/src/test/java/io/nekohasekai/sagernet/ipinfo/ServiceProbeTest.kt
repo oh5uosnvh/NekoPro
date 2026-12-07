@@ -34,6 +34,18 @@ class ServiceProbeTest {
         val f = Fixture { if (it.endsWith("70143836")) response(it, 404) else response(it, 302, headers = mapOf("location" to "/jp/title/81280792")) }
         assertEquals(ProbeStatus.LIMITED, ServiceProbe.check(QueryService.NETFLIX, f).status); assertEquals(2, f.urls.size)
     }
+    @Test fun catalogCoversBothBettboxSectionsAndKeepsUnknownDistinctFromBlocked() = runTest {
+        assertEquals(9, QueryService.values().count { it.page == QueryPage.AI })
+        assertEquals(12, QueryService.values().count { it.page == QueryPage.STREAMING })
+        for (service in QueryService.values()) assertEquals(service.label, ProbeStatus.UNKNOWN,
+            ServiceProbe.check(service, Fixture { null }).status)
+        assertEquals(ProbeStatus.BLOCKED, ServiceProbe.check(QueryService.MYTVSUPER, Fixture {
+            response(it, 200, """{"supported_country":false,"country_code":"US"}""") }).status)
+        assertEquals(ProbeStatus.UNKNOWN, ServiceProbe.check(QueryService.MYTVSUPER, Fixture {
+            response(it, 200, "{}") }).status)
+        assertEquals(ProbeStatus.AVAILABLE, ServiceProbe.check(QueryService.HOYTV, Fixture {
+            response(it, 200, headers = mapOf("content-type" to "application/vnd.apple.mpegurl")) }).status)
+    }
     @Test fun noGenericLoginOrErrorPageAsPremiumSuccess() = runTest {
         val f = Fixture { response(it, 200, "<html>sign in</html>") }
         assertEquals(ProbeStatus.UNKNOWN, ServiceProbe.check(QueryService.YOUTUBE, f).status)

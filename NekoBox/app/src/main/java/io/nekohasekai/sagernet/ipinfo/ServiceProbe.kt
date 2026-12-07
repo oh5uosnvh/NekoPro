@@ -7,6 +7,7 @@ import java.util.Locale
 
 internal data class ProbeReply(val code: Int, val url: HttpUrl, val headers: Headers, val body: String)
 internal interface ProbeTransport {
+    suspend fun postJson(url: String, payload: String, limit: Long): ProbeReply? = null
     suspend fun fetch(url: String, follow: Boolean = true, head: Boolean = false, limit: Long = 0): ProbeReply?
 }
 
@@ -20,6 +21,17 @@ internal enum class QueryService(val page: QueryPage, val label: String, val ico
     GEMINI(QueryPage.AI, "Gemini", R.drawable.query_googlegemini),
     GROK(QueryPage.AI, "Grok", R.drawable.query_x, "api.x.ai"),
     PERPLEXITY(QueryPage.AI, "Perplexity", R.drawable.query_perplexity, "www.perplexity.ai"),
+    OPENROUTER(QueryPage.AI, "OpenRouter", R.drawable.query_openrouter, "openrouter.ai"),
+    OPENCODE(QueryPage.AI, "OpenCode", R.drawable.query_opencode, "opencode.ai"),
+    SUNO(QueryPage.AI, "Suno", R.drawable.query_suno, "suno.com"),
+    CLOUDFLARE(QueryPage.AI, "Cloudflare", R.drawable.query_cloudflare, "api.cloudflare.com"),
+    YOUTUBEMUSIC(QueryPage.STREAMING, "YouTube Music", R.drawable.query_youtubemusic),
+    IQIYI(QueryPage.STREAMING, "iQIYI", R.drawable.query_iqiyi),
+    CRUNCHYROLL(QueryPage.STREAMING, "Crunchyroll", R.drawable.query_crunchyroll, "crunchyroll.com"),
+    MYTVSUPER(QueryPage.STREAMING, "myTV SUPER", R.drawable.query_mytvsuper),
+    VIUTV(QueryPage.STREAMING, "ViuTV", R.drawable.query_viutv),
+    HOYTV(QueryPage.STREAMING, "HOY TV", R.drawable.query_hoytv),
+    RTHK(QueryPage.STREAMING, "RTHK", R.drawable.query_rthk),
     NETFLIX(QueryPage.STREAMING, "Netflix", R.drawable.query_netflix),
     YOUTUBE(QueryPage.STREAMING, "YouTube", R.drawable.query_youtube),
     DISNEY(QueryPage.STREAMING, "Disney+", R.drawable.query_disney),
@@ -90,6 +102,37 @@ internal object ServiceProbe {
                 val r = net.fetch("https://perfops1.byteperf.com/500b-bench.jpg", follow = false, head = true) ?: return result(null)
                 val cc = match("(?i)oversea-([a-z]{2})-", r.headers["via"].orEmpty())
                 result(if (r.code == 200 && cc != null) true else null, cc)
+            }
+            QueryService.YOUTUBEMUSIC -> {
+                val r = net.fetch("https://music.youtube.com/", limit = 150 * 1024) ?: return result(null)
+                val cc = match(""""(?:INNERTUBE_CONTEXT_GL|countryCode|GL)"\s*:\s*"([A-Z]{2})"""", r.body)
+                result(when { "unavailable" in r.url.encodedPath || cc in setOf("CN", "RU") ||
+                    listOf("not available in your area", "not available in your country", "unavailable in your country").any { it in r.body } -> false
+                    r.code == 200 && r.url.host == "music.youtube.com" && cc != null -> true; else -> null }, cc)
+            }
+            QueryService.IQIYI -> {
+                val r = net.fetch("https://www.iq.com/", head = true) ?: return result(null)
+                val cc = match("(?i)(?:^|[;,\\s])mod=([a-z]{2})(?:[;,\\s]|$)", (r.headers.values("set-cookie") + r.headers.values("x-custom-client-ip")).joinToString(";"))
+                result(when { r.code == 451 -> false; r.code == 200 && cc != null -> true; else -> null }, cc)
+            }
+            QueryService.MYTVSUPER, QueryService.VIUTV -> {
+                val viu = service == QueryService.VIUTV
+                val r = if (viu) net.postJson("https://api.viu.now.com/p8/3/getLiveURL",
+                    """{"callerReferenceNo":"${System.currentTimeMillis()}","contentId":"099","contentType":"Channel","channelno":"099","mode":"prod","deviceId":"${java.util.UUID.randomUUID().toString().replace("-", "").take(18)}","deviceType":"ANDROID_WEB"}""", 16384)
+                    else net.fetch("https://www.mytvsuper.com/api/auth/getSession/self/", limit = 16384)
+                if (r == null || r.code != 200) return result(null)
+                val body = runCatching { com.google.gson.JsonParser.parseString(r.body).asJsonObject }.getOrNull() ?: return result(null)
+                if (viu) when (body.get("responseCode")?.takeIf { it.isJsonPrimitive }?.asString) {
+                    "SUCCESS" -> result(true, "HK"); "GEO_CHECK_FAIL" -> result(false); else -> result(null)
+                } else result(body.get("supported_country")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean,
+                    body.get("country_code")?.takeIf { it.isJsonPrimitive }?.asString)
+            }
+            QueryService.HOYTV, QueryService.RTHK -> {
+                val url = if (service == QueryService.HOYTV) "https://hoytv-live-stream.hoy.tv/ch77/index-fhd.m3u8"
+                    else "https://rthktv31-live.akamaized.net/hls/live/2036818/RTHKTV31/stream1/streamPlaylist.m3u8"
+                val r = net.fetch(url, follow = false, head = true) ?: return result(null)
+                when { r.code == 200 && r.headers["Content-Type"].orEmpty().contains("mpegurl", true) -> result(true, "HK")
+                    r.code in setOf(403, 451) && r.headers["cf-mitigated"] != "challenge" -> result(false); else -> result(null) }
             }
             else -> error("Missing trace host for $service")
         }
