@@ -30,7 +30,7 @@ private class ServiceRow(ctx: Context, val service: QueryService) : LinearLayout
         val status = value?.status
         if (status != null) dot.background = editorShape(if (status == ProbeStatus.AVAILABLE) 0xff10a875.toInt() else 0xffed4646.toInt(), context.editorDp(10).toFloat())
         meta.text = if (value == null) "检测中…" else listOfNotNull(value.status.queryLabel,
-            value.region.takeIf(String::isNotBlank)?.let { "${IpOwner.countryFlag(it)} $it" },
+            value.displayRegion(service)?.let { "${IpOwner.countryFlag(it)} $it" },
             value.ms.takeIf { it >= 0 }?.let { "$it ms" }).joinToString(" · ")
     }
 }

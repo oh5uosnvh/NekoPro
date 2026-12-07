@@ -8,6 +8,13 @@ internal val ProbeStatus.queryLabel get() = when (this) {
     ProbeStatus.UNKNOWN -> "本次检测失败"
 }
 
+// These three probes test access to an HK-only service; their hard-coded HK tag is the
+// target market, not a measured region for the user. Preserve the probe, omit the inferred flag.
+internal fun ProbeResult.displayRegion(service: QueryService): String? = when (service) {
+    QueryService.VIUTV, QueryService.HOYTV, QueryService.RTHK -> null
+    else -> region.takeIf(String::isNotBlank)
+}
+
 internal fun <T> Iterable<T>.availableFirst(status: (T) -> ProbeStatus?) = sortedBy { status(it) != ProbeStatus.AVAILABLE }
 internal fun AddressReport.showExtraFacts(manual: Boolean) = !manual || country != "CN"
 

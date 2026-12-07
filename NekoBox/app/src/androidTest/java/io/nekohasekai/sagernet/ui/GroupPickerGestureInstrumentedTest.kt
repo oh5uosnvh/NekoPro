@@ -64,6 +64,9 @@ class GroupPickerGestureInstrumentedTest {
                 try { list.dispatchTouchEvent(event) } finally { event.recycle() }
             }
             try {
+                touch(MotionEvent.ACTION_DOWN, x, grip.top - 1f)
+                assertFalse("Blank space above the grip is not a drag handle", drag.isSelected)
+                touch(MotionEvent.ACTION_CANCEL, x, grip.top - 1f)
                 touch(MotionEvent.ACTION_DOWN, outside)
                 touch(MotionEvent.ACTION_MOVE, x)
                 assertFalse("Sliding onto the grip cannot start a drag", drag.isSelected)
@@ -77,10 +80,12 @@ class GroupPickerGestureInstrumentedTest {
                 // normally re-select its RecoverAnimation when the body is touched here.
                 touch(MotionEvent.ACTION_DOWN, outside)
                 assertFalse("Touching the recovering row cannot re-grab it", drag.isSelected)
-                touch(MotionEvent.ACTION_MOVE, x, y + dp(80))
+                touch(MotionEvent.ACTION_MOVE, x, y - dp(30))
+                touch(MotionEvent.ACTION_MOVE, x, y - dp(80))
                 assertFalse(drag.isSelected)
+                assertTrue("Body swipes still scroll the list", list.computeVerticalScrollOffset() > 0)
                 assertEquals((1L..8L).toList(), adapter.ids)
-                touch(MotionEvent.ACTION_UP, x, y + dp(80))
+                touch(MotionEvent.ACTION_CANCEL, x, y - dp(80))
             } finally {
                 drag.close()
                 helper.attachToRecyclerView(null)

@@ -13,6 +13,12 @@ class QueryPresentationTest {
             "D" to ProbeStatus.AVAILABLE, "E" to ProbeStatus.BLOCKED)
         assertEquals(listOf("B", "D", "A", "C", "E"), rows.availableFirst { it.second }.map { it.first })
     }
+    @Test fun targetMarketIsNotDisplayedAsMeasuredRegion() {
+        val result = ProbeResult(ProbeStatus.AVAILABLE, "HK")
+        for (service in listOf(QueryService.HOYTV, QueryService.RTHK, QueryService.VIUTV)) assertNull(result.displayRegion(service))
+        assertEquals("HK", result.displayRegion(QueryService.CLOUDFLARE))
+        assertNull(result.copy(region = "").displayRegion(QueryService.CLOUDFLARE))
+    }
     @Test fun onlyManualMainlandResultsOmitTheFourFacts() {
         val mainland = AddressReport.parse("""{"ip":"1.1.1.1","location":{"country":"CN"},"native":{"regCountry":"US"}}""", null)!!
         assertFalse(mainland.showExtraFacts(true)); assertTrue(mainland.showExtraFacts(false))
