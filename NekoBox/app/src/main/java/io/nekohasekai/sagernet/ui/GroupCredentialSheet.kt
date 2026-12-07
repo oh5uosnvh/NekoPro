@@ -3,8 +3,8 @@ package io.nekohasekai.sagernet.ui
 import android.os.Build
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -12,6 +12,7 @@ import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.GroupCredentialStore
 import io.nekohasekai.sagernet.group.CredentialDraft
+import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -26,8 +27,15 @@ internal fun showGroupCredentialSheet(activity: AppCompatActivity, owner: Lifecy
         sheet.input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         sheet.input.imeOptions = sheet.input.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
     }
-    val cycle = SwitchCompat(activity).apply { setText(R.string.group_credentials_cycle) }
-    sheet.setDetails(cycle)
+    val row = activity.layoutInflater.inflate(R.layout.layout_latency_switch_row, null)
+    val cycle = row.findViewById<ReferenceSwitch>(R.id.latency_preset_switch)
+    val label = row.findViewById<TextView>(R.id.latency_preset_label).apply {
+        setText(R.string.group_credentials_cycle)
+        setOnClickListener { cycle.performClick() }
+        isFocusable = false
+    }
+    cycle.contentDescription = label.text
+    sheet.setDetails(row)
     var busy = false
     var draft: CredentialDraft? = null
     fun validate() {
@@ -47,6 +55,7 @@ internal fun showGroupCredentialSheet(activity: AppCompatActivity, owner: Lifecy
         sheet.endEditing()
         sheet.input.isEnabled = false
         cycle.isEnabled = false
+        label.isEnabled = false
         owner.lifecycleScope.launch {
             val saved = try {
                 NodeCardOrderStore.awaitPending()
