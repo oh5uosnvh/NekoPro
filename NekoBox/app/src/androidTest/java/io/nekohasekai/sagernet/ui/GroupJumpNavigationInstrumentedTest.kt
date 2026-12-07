@@ -13,7 +13,6 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.nekohasekai.sagernet.R
@@ -27,8 +26,6 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
@@ -78,42 +75,29 @@ class GroupJumpNavigationInstrumentedTest {
         DataStore.pageTransitionDurationMs = 1000
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                lateinit var main: MainActivity
-                scenario.onActivity {
-                    main = it
-                    assertTrue(it.findViewById<View>(android.R.id.content).isShown)
-                }
                 assumeTrue(instrumentation.targetContext.pageMotionEnabled())
-                val reveals = LinkedBlockingQueue<Pair<Class<*>, Boolean>>()
-                val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-                val callback = ActivityLifecycleCallback { activity, stage ->
-                    if (stage == Stage.RESUMED) {
-                        val window = activity.window
-                        val content = activity.findViewById<View>(android.R.id.content)
-                        val onlyContentMoves = content?.animation?.computeDurationHint() == 1000L &&
-                            window.attributes.alpha == 1f && window.decorView.alpha == 1f &&
-                            window.decorView.animation == null
-                        reveals.add(activity.javaClass to onlyContentMoves)
+                lateinit var main: MainActivity
+                scenario.onActivity { main = it }
+                // Physical popup navigation is covered separately. Here isolate the Activity
+                // lifecycle and the content/surface contract for each receiving editor.
+                for (editor in listOf(GroupSettingsActivity::class.java, RouteSettingsActivity::class.java,
+                    SocksSettingsActivity::class.java)) {
+                    await(scenario) { host -> host.hasWindowFocus() && host.window.decorView.isLaidOut &&
+                        !host.pageSlideTransition.isRunning && !ConfigurationEditorMotion.blocksTouch(host) }
+                    scenario.onActivity { host ->
+                        if (editor == GroupSettingsActivity::class.java) host.launchNewGroup()
+                        else host.startActivity(Intent(host, editor))
                     }
-                }
-                instrumentation.runOnMainSync { monitor.addLifecycleCallback(callback) }
-                try {
-                    for (editor in listOf(GroupSettingsActivity::class.java, RouteSettingsActivity::class.java,
-                        SocksSettingsActivity::class.java)) {
-                        scenario.onActivity { host ->
-                            if (editor == GroupSettingsActivity::class.java) host.launchNewGroup()
-                            else host.startActivity(Intent(host, editor))
-                        }
-                        assertEquals("${editor.simpleName} open", editor to true, reveals.poll(5, TimeUnit.SECONDS))
-                        // RESUMED is where we sample the reveal, not a guarantee of input focus.
-                        // Send the real Back key only after the editor owns focus and has covered Main.
-                        awaitEditorBackTarget(main, editor)
+                    try {
+                        awaitDrawnHandoff("${editor.simpleName} open", editor, stoppedHost = main)
                         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                        assertEquals("return from ${editor.simpleName}", MainActivity::class.java to true,
-                            reveals.poll(5, TimeUnit.SECONDS))
+                        awaitDrawnHandoff("${editor.simpleName} Back", MainActivity::class.java, expectedHost = main)
+                    } finally {
+                        instrumentation.runOnMainSync {
+                            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                                .firstOrNull { it.javaClass == editor && !it.isFinishing }?.finish()
+                        }
                     }
-                } finally {
-                    instrumentation.runOnMainSync { monitor.removeLifecycleCallback(callback) }
                 }
             }
         } finally {
@@ -143,27 +127,55 @@ class GroupJumpNavigationInstrumentedTest {
         }
     }
 
-    private fun awaitEditorBackTarget(main: MainActivity, editor: Class<out ThemedActivity>) {
+    private fun awaitDrawnHandoff(
+        edge: String, receiver: Class<out ThemedActivity>, stoppedHost: MainActivity? = null,
+        expectedHost: MainActivity? = null,
+    ) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-        val deadline = SystemClock.uptimeMillis() + 5_000L
+        val deadline = SystemClock.uptimeMillis() + 8_000L
+        var overlap: ConfigurationEditorMotion.Frame? = null
+        var progressed = false
         var observed = ""
         do {
             var ready = false
+            var opaque = true
             instrumentation.runOnMainSync {
-                val mainStage = monitor.getLifecycleStageOf(main)
                 val resumed = monitor.getActivitiesInStage(Stage.RESUMED)
-                val target = resumed.singleOrNull { it.javaClass == editor }
-                val focused = target?.hasWindowFocus() == true
-                // ThemedActivity records opaque coverage in onStop, before a genuine return reveal.
-                ready = mainStage == Stage.STOPPED && focused
-                observed = "Main=$mainStage, resumed=${resumed.map { it.javaClass.simpleName }}, " +
-                    "editorFocused=$focused"
+                val target = resumed.firstOrNull { it.javaClass == receiver } as? ThemedActivity
+                if (target == null || (expectedHost != null && target !== expectedHost)) {
+                    observed = "resumed=${resumed.map { it.javaClass.simpleName }}"
+                    return@runOnMainSync
+                }
+                val root = target.window.decorView
+                val content = target.findViewById<View>(android.R.id.content) ?: return@runOnMainSync
+                // RESUMED identifies the receiver, not a frame. Cover.draw publishes this value;
+                // an animator update, a legacy XML reveal, or just reaching onResume cannot set it.
+                val frame = ConfigurationEditorMotion.lastDrawnFrame(target)
+                opaque = target.window.attributes.alpha == 1f && root.alpha == 1f && root.matrix.isIdentity &&
+                    root.animation == null && content.animation == null
+                if (frame != null && content.isShown && content.scaleX == frame.newScale &&
+                    content.scaleY == frame.newScale) {
+                    val earlier = overlap
+                    if (earlier == null && frame.oldAlpha in 1..254 && frame.canvasAlpha in 1..254 &&
+                        frame.oldScale < 1f && frame.newScale > UiPageMotion.MIN_SCALE && frame.newScale < 1f) {
+                        overlap = frame
+                    } else if (earlier != null && frame.oldAlpha < earlier.oldAlpha && frame.oldScale < earlier.oldScale &&
+                        frame.canvasAlpha < earlier.canvasAlpha && frame.newScale > earlier.newScale) progressed = true
+                }
+                val blocked = ConfigurationEditorMotion.blocksTouch(target)
+                val hostStage = stoppedHost?.let(monitor::getLifecycleStageOf)
+                ready = progressed && !blocked && target.hasWindowFocus() && content.isShown &&
+                    content.scaleX == 1f && content.scaleY == 1f && content.alpha == 1f &&
+                    (stoppedHost == null || hostStage == Stage.STOPPED)
+                observed = "frame=$frame overlap=$overlap progressed=$progressed blocked=$blocked " +
+                    "focus=${target.hasWindowFocus()} host=$hostStage scale=${content.scaleX},${content.scaleY}"
             }
+            assertTrue("$edge: activity surface transformed or legacy animation installed ($observed)", opaque)
             if (ready) return
             SystemClock.sleep(10)
         } while (SystemClock.uptimeMillis() < deadline)
-        fail("${editor.simpleName} did not become the Back target over stopped MainActivity ($observed)")
+        fail("$edge: missing drawn handoff or focused, restored destination ($observed)")
     }
 
     private fun grantNotificationPermission() {

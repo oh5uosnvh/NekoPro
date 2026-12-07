@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.platform.view.inspector.WindowInspectorCompat
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -146,24 +147,30 @@ class ConfigurationEditorMotionInstrumentedTest {
                         }
                     }
                     try {
-                        if (!group) scenario.onActivity { it.displayFragmentWithId(R.id.nav_route) }
-                        await("launcher ready") {
-                            main.takeIf { it.hasWindowFocus() && !it.pageSlideTransition.isRunning &&
-                                (group || it.supportFragmentManager.fragments.filterIsInstance<RouteFragment>()
-                                    .any { page -> page.view?.isShown == true && page.toolbar.menu.findItem(R.id.action_new_route) != null }) }
+                        if (group) {
+                            tapPageControl<ConfigurationFragment>(main, R.id.native_topbar_add)
+                        } else {
+                            tapPageControl<ConfigurationFragment>(main, R.id.compact_navigation_anchor)
+                            tapPopupRow(main, R.id.nav_route)
+                            tapPageControl<RouteFragment>(main, R.id.action_route_unified)
                         }
                         instrumentation.runOnMainSync {
                             monitor.addLifecycleCallback(callback)
                             back.watch(main)
-                            if (group) main.launchNewGroup() else {
-                                val page = main.supportFragmentManager.fragments.filterIsInstance<RouteFragment>().single()
-                                assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_new_route, 0))
-                            }
                         }
-                        await("editor fully revealed") { editor?.takeIf { open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) } }
+                        tapPopupRow(main, if (group) R.id.action_new_group else R.id.action_new_route)
+
+                        val destination = if (group) "GroupSettingsActivity" else "RouteSettingsActivity"
+                        await("$destination fully revealed") {
+                            editor?.takeIf { it.hasWindowFocus() && open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) }
+                        }
                         instrumentation.runOnMainSync { open.assertComplete() }
                         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                        await("launcher restored") { main.takeIf { it.hasWindowFocus() && back.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) } }
+                        await("return from $destination to its launching page") {
+                            main.takeIf { it.hasWindowFocus() && back.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) &&
+                                it.supportFragmentManager.fragments.any { page -> page.isVisible &&
+                                    (if (group) page is ConfigurationFragment else page is RouteFragment) } }
+                        }
                         instrumentation.runOnMainSync { back.assertComplete() }
                     } finally {
                         instrumentation.runOnMainSync {
@@ -175,6 +182,29 @@ class ConfigurationEditorMotionInstrumentedTest {
                 }
             }
         } finally { DataStore.pageTransitionDurationMs = duration }
+    }
+
+    private inline fun <reified P : ToolbarFragment> tapPageControl(main: MainActivity, id: Int) {
+        tap(await("${P::class.java.simpleName} ${main.resources.getResourceEntryName(id)}") {
+            if (!main.hasWindowFocus() || main.pageSlideTransition.isRunning) return@await null
+            main.supportFragmentManager.fragments.filterIsInstance<P>().singleOrNull { it.isVisible }
+                ?.view?.findViewById<View>(id)?.readyTapPoint()
+        })
+    }
+
+    private fun tapPopupRow(main: MainActivity, id: Int) {
+        tap(await("focused popup row ${main.resources.getResourceEntryName(id)}") {
+            // FlMenu rows live in a separate focusable window, not in the host toolbar's Menu.
+            WindowInspectorCompat.getGlobalWindowViews().singleOrNull { it !== main.window.decorView && it.hasWindowFocus() }
+                ?.findViewById<View>(id)?.readyTapPoint()
+        })
+    }
+
+    private fun View.readyTapPoint(): Pair<Float, Float>? {
+        if (!isShown || !isEnabled || !isClickable || width <= 0 || height <= 0) return null
+        // The popup springs out from its anchor. Don't inject into a still-moving row.
+        if (generateSequence(this) { it.parent as? View }.any { it.alpha != 1f || !it.matrix.isIdentity }) return null
+        return centerOnScreen()
     }
 
     private class DrawnPhases {
