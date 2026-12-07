@@ -66,7 +66,10 @@ internal object CrashReports {
         val id = CrashReportSelection.parse(name) ?: return null
         val report = reportNamed(context, name)?.takeIf { isUiReport(context, it) } ?: return null
         if (fromLatencyNotice) {
-            if (!CrashReportSelection.isRecent(id, System.currentTimeMillis()) || !hasLatencyContext(report)) return null
+            // 原来只允许有 latency context 的 java 类型，现在也允许 native
+            if (!CrashReportSelection.isRecent(id, System.currentTimeMillis())) return null
+            if (id.kind != "java" && id.kind != "native") return null
+            if (id.kind == "java" && !hasLatencyContext(report)) return null
         } else if (id.kind != "java") return null
         return runCatching {
             val shareDir = File(context.cacheDir, SHARE_DIR)
@@ -125,7 +128,8 @@ internal object CrashReports {
         return reports(context).firstOrNull { report ->
             val id = CrashReportSelection.parse(report.name) ?: return@firstOrNull false
             CrashReportSelection.isRecent(id, now) && !shownMarker(report).exists() &&
-                isUiReport(context, report) && hasLatencyContext(report)
+                isUiReport(context, report) &&
+                (hasLatencyContext(report) || id.kind == "native")  // native crash 也直接提示分享
         }?.name
     }
 
@@ -173,10 +177,16 @@ internal object CrashReports {
             val name = "crash-${exit.timestamp}-${exit.pid}-$kind.log"
             // Match by event, not only timestamp: Android may publish older records after newer ones.
             if (!reportNames.add(name)) continue
+            val tombstone = if (kind == "native") {
+                runCatching {
+                    exit.traceInputStream?.bufferedReader()?.use { it.readText().take(32768) }
+                }.getOrNull()
+            } else null
             val text = header(exit.timestamp, process) +
                 "kind=$kind\n" + latencyLine(exit.processStateSummary?.decodeToString()) +
                 "androidExitReason=${exit.reason}\nstatus=${exit.status}\nimportance=${exit.importance}\n" +
-                "pssKiB=${exit.pss}\nrssKiB=${exit.rss}\n"
+                "pssKiB=${exit.pss}\nrssKiB=${exit.rss}\n" +
+                if (tombstone != null) "\n--- Native Tombstone ---\n$tombstone\n" else ""
             write(context, name, text)
         }
     }
