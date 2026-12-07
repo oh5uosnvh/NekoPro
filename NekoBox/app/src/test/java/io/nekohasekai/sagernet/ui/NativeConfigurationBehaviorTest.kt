@@ -83,6 +83,7 @@ class NativeConfigurationBehaviorTest {
             "action_update_subscription", "action_clear_configuration_info", "action_delete_configurations",
             "action_connection_tcp_ping", "action_connection_url_test", "action_order", "action_node_custom",
             "action_group_private_dns",
+            "action_ip_query",
         ), children("action_misc"))
         assertEquals(listOf("action_clear_traffic_statistics", "action_connection_test_clear_results"), children("action_clear_configuration_info"))
         assertEquals(listOf("action_remove_duplicate", "action_connection_test_delete_unavailable"), children("action_delete_configurations"))

@@ -108,7 +108,7 @@ fun buildConfig(
     val groupHostsCache = HashMap<Long, Map<String, List<String>>>()
     val groupDnsCache = HashMap<Long, List<String>>()
     val groupDohCache = HashMap<Long, GroupDnsPolicy>()
-    fun effectiveGroupDoh(group: ProxyGroup): GroupDnsPolicy = if (forExport || forTest) GroupDnsPolicy.Empty else
+    fun effectiveGroupDoh(group: ProxyGroup): GroupDnsPolicy = if (forExport) GroupDnsPolicy.Empty else
         groupDohCache.getOrPut(group.id) { environment.scopedDoh(group) }
     val selectorNames = ArrayList<String>()
     val group = environment.group(proxy.groupId)
