@@ -21,6 +21,7 @@ internal class NavigationFrameGate(
     private val onReady: () -> Unit,
     private val onAborted: () -> Unit,
     private val maxWaitMs: Long = MAX_WAIT_MS,
+    private val throttleUnreadyFrames: Boolean = false,
 ) : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
     private var observer: ViewTreeObserver? = null
     private var cleanFrames = 0
@@ -46,13 +47,14 @@ internal class NavigationFrameGate(
         } else {
             // A child commit/adapter update landed after pre-draw. Never start into that layout.
             cleanFrames = 0
-            scheduleRetry(READY_RETRY_MS)
+            requestAnotherFrame()
         }
     }
 
-    private fun scheduleRetry(delayMs: Long) {
+    private fun requestAnotherFrame() {
         main.removeCallbacks(retry)
-        main.postDelayed(retry, delayMs)
+        if (throttleUnreadyFrames) main.postDelayed(retry, READY_RETRY_MS)
+        else host.postInvalidateOnAnimation()
     }
 
     fun await() {
@@ -83,7 +85,7 @@ internal class NavigationFrameGate(
             } else if (cleanFrames > 0) {
                 main.removeCallbacks(retry)
                 host.postInvalidateOnAnimation()
-            } else scheduleRetry(READY_RETRY_MS)
+            } else requestAnotherFrame()
         }
         return true // Never block the outgoing page/window from drawing while preparing.
     }

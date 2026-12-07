@@ -145,7 +145,8 @@ internal class GroupPageTransition(
             return
         }
         awaitPage(next, next.id, next.to, { isPageReady(next.id) },
-            maxWaitMs = if (fromLocator) LOCATOR_WAIT_MS else NavigationFrameGate.MAX_WAIT_MS, onReady = {
+            maxWaitMs = if (fromLocator) LOCATOR_WAIT_MS else NavigationFrameGate.MAX_WAIT_MS,
+            throttleUnreadyFrames = fromLocator, onReady = {
             val cover = outgoing
             if (duration > 0L && cover != null) {
                 animateCrossfade(next, cover, duration)
@@ -203,18 +204,31 @@ internal class GroupPageTransition(
         pending: Visit, id: Long, position: Int, ready: () -> Boolean,
         onReady: () -> Unit, onAborted: () -> Unit,
         maxWaitMs: Long = NavigationFrameGate.MAX_WAIT_MS,
+        throttleUnreadyFrames: Boolean = false,
     ) {
+        var lastAligned = false
+        var lastReady = false
         val gate = NavigationFrameGate(pager,
             maxWaitMs = maxWaitMs,
+            throttleUnreadyFrames = throttleUnreadyFrames,
             isValid = { ownsPage(pending, id, position) },
-            isReady = { isAligned(position) && ready() },
+            isReady = {
+                lastAligned = isAligned(position)
+                lastReady = lastAligned && ready()
+                lastReady
+            },
             onReady = {
                 frameGate = null
                 onReady()
             },
             onAborted = {
                 frameGate = null
-                if (visit === pending) onAborted()
+                if (visit === pending) {
+                    android.util.Log.w("GroupPageTransition", "Draw gate aborted: position=$position " +
+                        "current=${pager.currentItem} owned=${ownsPage(pending, id, position)} " +
+                        "aligned=$lastAligned ready=$lastReady")
+                    onAborted()
+                }
             },
         )
         frameGate = gate

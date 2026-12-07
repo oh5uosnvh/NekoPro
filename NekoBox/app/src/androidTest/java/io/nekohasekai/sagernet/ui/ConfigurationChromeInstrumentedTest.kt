@@ -477,13 +477,19 @@ class ConfigurationChromeInstrumentedTest {
                         newTab().apply { GroupTabPill.bindTab(this, name) }.also { addTab(it, tabCount == 0) }
                     }
                     labels = tabs.map { it.customView as GroupTabPill }
-                    labels.forEach { it.setTextColor(Color.WHITE) }
+                    assertTrue("dark labels must use their production foreground color",
+                        labels.all { it.currentTextColor == Color.WHITE })
                     settleSelection(0)
                 }
-                activity.setContentView(android.widget.FrameLayout(activity).apply { addView(strip) })
-                strip.layoutParams = android.widget.FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
+                // The strip comes from a nested XML layout. Move it out of that
+                // container before attaching it to the real hardware window.
+                (strip.parent as ViewGroup).removeView(strip)
+                activity.setContentView(android.widget.FrameLayout(activity).apply {
+                    addView(strip, android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.Gravity.CENTER_VERTICAL,
+                    ))
+                })
             }
             for (middle in listOf(false, true)) {
                 val ready = CountDownLatch(1)

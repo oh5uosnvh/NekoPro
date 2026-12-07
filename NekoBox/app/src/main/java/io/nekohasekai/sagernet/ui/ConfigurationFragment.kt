@@ -714,7 +714,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             },
             onPageJumped = { id -> groupFragment(id)?.adapter?.ensureLoaded(searchQueryText, searchAcrossGroups) },
             isPageReady = { id ->
-                groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true
+                groupFragment(id)?.adapter?.isPageReady(
+                    searchQueryText, searchAcrossGroups, advanceColdTailIfBlocked = coldPageId == id,
+                ) == true
             },
             releaseColdTail = { id ->
                 // On timeout the source can already be the last settled position; no new
@@ -2755,7 +2757,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 filter(query.text, query.isGlobal, membershipChanged = true)
             }
 
-            fun isPageReady(name: String, global: Boolean): Boolean {
+            fun isPageReady(name: String, global: Boolean, advanceColdTailIfBlocked: Boolean = false): Boolean {
                 val list = configurationListView
                 if (appliedSearch?.query != pageQuery(name, global) || !hasCurrentSearchResult() ||
                     !list.isAttachedToWindow || !list.isLaidOut || list.isLayoutRequested ||
@@ -2766,11 +2768,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                 // when only the first holder is bound and a later visible card is still waiting.
                 val first = layoutManager.findFirstVisibleItemPosition()
                 val last = layoutManager.findLastVisibleItemPosition()
-                if (first == RecyclerView.NO_POSITION || last !in first until itemCount) return false
-                return (first..last).all { position ->
-                    val holder = list.findViewHolderForAdapterPosition(position) as? ConfigurationHolder
-                    holder?.isWaiting == false && holder.itemView.isLaidOut && !holder.itemView.isLayoutRequested
-                }
+                val drawable = first != RecyclerView.NO_POSITION && last in first until itemCount &&
+                    (first..last).all { position ->
+                        val holder = list.findViewHolderForAdapterPosition(position) as? ConfigurationHolder
+                        holder?.isWaiting == false && holder.itemView.isLaidOut && !holder.itemView.isLayoutRequested
+                    }
+                // The first batch has already laid out; if it cannot serve the visible
+                // window, let the next batch advance without claiming this frame is ready.
+                if (!drawable && advanceColdTailIfBlocked && coldStart) releaseColdTail()
+                return drawable
             }
 
             fun ensureLoaded(name: String, global: Boolean) {

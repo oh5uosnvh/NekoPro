@@ -128,11 +128,18 @@ class GroupTimingStressInstrumentedTest {
                                     }
                                 }
                             }
-                            await(scenario, "$duration ms, route $way, group #$index") {
-                                page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id == id &&
-                                    page.adapter.groupList.getOrNull(page.tabLayout.selectedTabPosition)?.id == id &&
-                                    page.groupPager.isUserInputEnabled && page.groupPager.scrollState == ViewPager2.SCROLL_STATE_IDLE &&
-                                    DataStore.selectedGroup == id
+                            val observed = linkedSetOf<String>()
+                            await(scenario, "$duration ms, route $way, group #$index", details = {
+                                "target=$id; states=${observed.toList().takeLast(8)}"
+                            }) {
+                                val pagerId = page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id
+                                val tabId = page.adapter.groupList.getOrNull(page.tabLayout.selectedTabPosition)?.id
+                                val storedId = DataStore.selectedGroup
+                                val input = page.groupPager.isUserInputEnabled
+                                val scroll = page.groupPager.scrollState
+                                observed.add("pager=$pagerId tab=$tabId stored=$storedId input=$input scroll=$scroll")
+                                pagerId == id && tabId == id && storedId == id && input &&
+                                    scroll == ViewPager2.SCROLL_STATE_IDLE
                             }
                         }
                     } finally {
@@ -176,7 +183,12 @@ class GroupTimingStressInstrumentedTest {
         }
     }
 
-    private fun await(scenario: ActivityScenario<MainActivity>, stage: String, ready: (MainActivity) -> Boolean) {
+    private fun await(
+        scenario: ActivityScenario<MainActivity>,
+        stage: String,
+        details: () -> String = { "" },
+        ready: (MainActivity) -> Boolean,
+    ) {
         val deadline = SystemClock.uptimeMillis() + 8_000L
         do {
             var done = false
@@ -184,6 +196,6 @@ class GroupTimingStressInstrumentedTest {
             if (done) return
             SystemClock.sleep(24)
         } while (SystemClock.uptimeMillis() < deadline)
-        fail("Group timing stress timed out: $stage")
+        fail("Group timing stress timed out: $stage ${details()}")
     }
 }
