@@ -718,9 +718,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                     searchQueryText, searchAcrossGroups, advanceColdTailIfBlocked = coldPageId == id,
                 ) == true
             },
+            pageStatus = { id ->
+                groupFragment(id)?.adapter?.drawGateStatus(searchQueryText, searchAcrossGroups)
+                    ?: "group adapter not attached"
+            },
             releaseColdTail = { id ->
-                // On timeout the source can already be the last settled position; no new
-                // onSettled callback will clear the target's cold marker in that case.
+                // Cancelled visits also release their staged rows, independently of selection.
                 if (coldPageId == id) coldPageId = null
                 groupFragment(id)?.adapter?.releaseColdTail()
             },
@@ -2777,6 +2780,21 @@ class ConfigurationFragment @JvmOverloads constructor(
                 // window, let the next batch advance without claiming this frame is ready.
                 if (!drawable && advanceColdTailIfBlocked && coldStart) releaseColdTail()
                 return drawable
+            }
+
+            internal fun drawGateStatus(name: String, global: Boolean): String {
+                val list = configurationListView
+                val first = layoutManager.findFirstVisibleItemPosition()
+                val last = layoutManager.findLastVisibleItemPosition()
+                val visible = if (first >= 0 && last in first until itemCount) (first..last).map { position ->
+                    val holder = list.findViewHolderForAdapterPosition(position) as? ConfigurationHolder
+                    "${holder?.isWaiting}/${holder?.itemView?.isLaidOut}/${holder?.itemView?.isLayoutRequested}"
+                } else emptyList()
+                return "rows=$itemCount applied=${appliedSearch?.query == pageQuery(name, global)} " +
+                    "current=${hasCurrentSearchResult()} loading=${searchLoading?.isActive} " +
+                    "attached=${list.isAttachedToWindow} laidOut=${list.isLaidOut} " +
+                    "layoutRequested=${list.isLayoutRequested} pending=${list.hasPendingAdapterUpdates()} " +
+                    "visible=$first..$last holders=$visible"
             }
 
             fun ensureLoaded(name: String, global: Boolean) {

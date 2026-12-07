@@ -124,6 +124,8 @@ jobs:
     needs: go-tests
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    env:
+      NEKOPRO_ARM64_CANDIDATE: ${{ github.ref == 'refs/heads/feat/cardstyle-72-arm64' }}
     permissions:
       contents: write
       actions: read
@@ -159,7 +161,12 @@ jobs:
           NDK: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           bash ./init.sh
-          bash ./build.sh
+          if [[ "$NEKOPRO_ARM64_CANDIDATE" == true ]]; then
+            # The signed upgrade smoke and debug regressions both use x86_64.
+            bash ./build.sh android/arm64,android/amd64
+          else
+            bash ./build.sh
+          fi
       - name: Restore release keystore
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
@@ -179,13 +186,18 @@ jobs:
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
           cmake -S app/src/main/cpp/export-conversion -B "$RUNNER_TEMP/export-script-host" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/export-script-host" --parallel 2
-          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon -PexportScriptHostLibraryDir="$RUNNER_TEMP/export-script-host"
+          abi_args=()
+          if [[ ${NEKOPRO_ARM64_CANDIDATE:-false} == true ]]; then
+            abi_args+=(-PnekoproCiAbiMode=arm64-candidate)
+          fi
+          bash ./gradlew :app:testOssReleaseUnitTest :app:lintVitalOssRelease assembleOssRelease --no-daemon -PexportScriptHostLibraryDir="$RUNNER_TEMP/export-script-host" "${abi_args[@]}"
       - name: Decode application-generated private protocol configurations
         working-directory: NekoBox/libcore
         env:
           NEKOPRO_FIXTURE_DIR: ${{ runner.temp }}/nekopro-config-fixtures
         run: go test -count=1 -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,no_tailscale' -run '^TestAppGeneratedPrivateConfigs$' -v .
       - name: Verify APK signatures, 16 KB ELF alignment, and generate checksums
+        id: verify_apks
         working-directory: NekoBox/app/build/outputs/apk/oss/release
         shell: bash
         run: |
@@ -195,7 +207,19 @@ jobs:
           test -x "$apksigner"
           shopt -s nullglob
           apks=(./*.apk)
-          test "${#apks[@]}" -eq 4
+          delivery_glob='*.apk'
+          if [[ "$NEKOPRO_ARM64_CANDIDATE" == true ]]; then
+            # Both signed builds still pass verification, but only arm64 is delivered.
+            arm64_apks=(./*-arm64-v8a.apk)
+            upgrade_apks=(./*-x86_64.apk)
+            test "${#apks[@]}" -eq 2 && test "${#arm64_apks[@]}" -eq 1 && test "${#upgrade_apks[@]}" -eq 1 || {
+              echo 'Expected exactly one arm64-v8a APK and one internal x86_64 APK.' >&2
+              exit 1
+            }
+            delivery_glob='*-arm64-v8a.apk'
+          else
+            test "${#apks[@]}" -eq 4
+          fi
           for apk in "${apks[@]}"; do
             certs=$(LC_ALL=C "$apksigner" verify --verbose --print-certs "$apk")
             signer_count=0
@@ -219,17 +243,23 @@ jobs:
               exit 1
             fi
           done
-          python3 - "${apks[@]}" <<'PY'
+          python3 - "$NEKOPRO_ARM64_CANDIDATE" "${apks[@]}" <<'PY'
           import struct
           import sys
           import zipfile
 
+          candidate = sys.argv[1] == 'true'
           checked_64bit_apks = 0
-          for apk_path in sys.argv[1:]:
+          for apk_path in sys.argv[2:]:
               abi = next((abi for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64') if apk_path.endswith(f'-{abi}.apk')), None)
               with zipfile.ZipFile(apk_path, 'r') as zf:
-                  if abi is None or f'lib/{abi}/libgroup_export_js.so' not in zf.namelist():
+                  entries = zf.namelist()
+                  if abi is None or f'lib/{abi}/libgroup_export_js.so' not in entries:
                       raise SystemExit(f'Missing export conversion library in {apk_path}')
+                  if candidate:
+                      native_abis = {n.split('/')[1] for n in entries if n.startswith('lib/') and n.endswith('.so')}
+                      if native_abis != {abi} or f'lib/{abi}/libgojni.so' not in entries:
+                          raise SystemExit(f'Expected only {abi} native libraries, including libgojni.so, in {apk_path}; got {native_abis}')
               if "-arm64-v8a.apk" not in apk_path and "-x86_64.apk" not in apk_path:
                   continue
               checked_64bit_apks += 1
@@ -263,12 +293,15 @@ jobs:
           mkdir -p checksums
           aapt="$ANDROID_HOME/build-tools/35.0.1/aapt"
           test -x "$aapt"
-          for apk in "${apks[@]}"; do
+          delivery_apks=("./"$delivery_glob)
+          test "${#delivery_apks[@]}" -gt 0
+          for apk in "${delivery_apks[@]}"; do
             "$aapt" dump badging "$apk" > "checksums/$(basename "$apk").badging.txt"
             LC_ALL=C "$apksigner" verify --verbose --print-certs "$apk" > "checksums/$(basename "$apk").signature.txt"
           done
-          md5sum "${apks[@]}" > checksums/MD5SUMS.txt
-          sha256sum "${apks[@]}" > checksums/SHA256SUMS.txt
+          md5sum "${delivery_apks[@]}" > checksums/MD5SUMS.txt
+          sha256sum "${delivery_apks[@]}" > checksums/SHA256SUMS.txt
+          printf 'delivery_glob=%s\n' "$delivery_glob" >> "$GITHUB_OUTPUT"
       - name: Download previously verified MG upgrade baseline
         if: startsWith(github.ref, 'refs/heads/feat/') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -317,7 +350,7 @@ jobs:
         with:
           name: NekoPro-signed-apks
           path: |
-            NekoBox/app/build/outputs/apk/oss/release/*.apk
+            NekoBox/app/build/outputs/apk/oss/release/${{ steps.verify_apks.outputs.delivery_glob }}
             NekoBox/app/build/outputs/apk/oss/release/checksums/*.txt
           if-no-files-found: error
       - name: Resolve release metadata
@@ -448,7 +481,7 @@ jobs:
           generate_release_notes: ${{ steps.release_meta.outputs.has_notes != 'true' }}
           make_latest: ${{ steps.release_meta.outputs.make_latest }}
           files: |
-            NekoBox/app/build/outputs/apk/oss/release/*.apk
+            NekoBox/app/build/outputs/apk/oss/release/${{ steps.verify_apks.outputs.delivery_glob }}
             NekoBox/app/build/outputs/apk/oss/release/checksums/*.txt
           draft: false
           prerelease: ${{ steps.release_meta.outputs.is_prerelease == 'true' }}

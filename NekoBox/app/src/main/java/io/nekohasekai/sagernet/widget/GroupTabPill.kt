@@ -79,6 +79,9 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         setPadding(dp(14), dp(6), dp(14), dp(6))
         minHeight = dp(34)
         setSingleLine(true)
+        // TextView otherwise lays out this centered line at VERY_WIDE and scrolls
+        // to its center on pre-draw. Our custom line already fits the tab viewport.
+        setHorizontallyScrolling(false)
         ellipsize = TextUtils.TruncateAt.END
         gravity = android.view.Gravity.CENTER
         isClickable = false; isFocusable = false

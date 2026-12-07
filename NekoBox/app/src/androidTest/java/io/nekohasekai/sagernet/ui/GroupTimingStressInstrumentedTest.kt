@@ -137,9 +137,13 @@ class GroupTimingStressInstrumentedTest {
                                 val storedId = DataStore.selectedGroup
                                 val input = page.groupPager.isUserInputEnabled
                                 val scroll = page.groupPager.scrollState
-                                observed.add("pager=$pagerId tab=$tabId stored=$storedId input=$input scroll=$scroll")
+                                val cards = page.getCurrentGroupFragment()?.adapter
+                                val contentReady = pagerId == id && cards != null && cards.itemCount == groupSizes[index] &&
+                                    cards.isPageReady("", false)
+                                observed.add("pager=$pagerId tab=$tabId stored=$storedId input=$input scroll=$scroll " +
+                                    if (pagerId == id && !contentReady) cards?.drawGateStatus("", false).orEmpty() else "")
                                 pagerId == id && tabId == id && storedId == id && input &&
-                                    scroll == ViewPager2.SCROLL_STATE_IDLE
+                                    scroll == ViewPager2.SCROLL_STATE_IDLE && contentReady
                             }
                         }
                     } finally {

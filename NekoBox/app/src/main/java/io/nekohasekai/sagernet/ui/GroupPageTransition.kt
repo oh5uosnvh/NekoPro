@@ -30,12 +30,13 @@ internal class GroupPageTransition(
     private val preparePage: (Long, Boolean) -> Unit,
     private val onPageJumped: (Long) -> Unit = {},
     private val isPageReady: (Long) -> Boolean,
+    private val pageStatus: (Long) -> String = { "" },
     private val releaseColdTail: (Long) -> Unit,
     private val canAnimateLocator: (fromId: Long, toId: Long) -> Boolean = { _, _ -> true },
     private val onThumbVisibilityChanged: () -> Unit = {},
     private val durationMs: () -> Int = { pager.context.pageTransitionDurationMs() },
 ) : ViewPager2.OnPageChangeCallback() {
-    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int) {
+    private class Visit(val id: Long, val from: Int, val to: Int) {
         var blocksTouches = false
     }
 
@@ -98,7 +99,7 @@ internal class GroupPageTransition(
             settle(target)
             return
         }
-        val next = Visit(id, originId, origin, target)
+        val next = Visit(id, origin, target)
         visit = next
         tabs.manualCentering = true
         onThumbVisibilityChanged() // Also suppress the thumb in the outgoing snapshot.
@@ -152,14 +153,11 @@ internal class GroupPageTransition(
                 animateCrossfade(next, cover, duration)
             } else finishVisit()
         }, onAborted = {
-            // A failed load must not expose an unbound target. Keep the opaque cover while
-            // remounting and (for distant visits) rehydrating the source too.
-            if (!fromLocator && ownsPage(next, next.id, next.to) && ids().getOrNull(next.from) == next.fromId) {
-                pager.setCurrentItem(next.from, false)
-                if (visit === next) onPageJumped(next.fromId)
-                if (visit === next) awaitPage(next, next.fromId, next.from, { isPageReady(next.fromId) },
-                    ::finishVisit, ::finishVisit)
-            } else finishVisit()
+            // The cover gates visual motion, not navigation. If the requested page is still
+            // valid, keep it selected and let its asynchronous list render as data arrives.
+            // Rolling back here turns a slow bind into a lost click and a second blocked visit.
+            if (ownsPage(next, next.id, next.to)) onPageJumped(next.id)
+            if (visit === next) finishVisit()
         })
     }
 
@@ -226,7 +224,7 @@ internal class GroupPageTransition(
                 if (visit === pending) {
                     android.util.Log.w("GroupPageTransition", "Draw gate aborted: position=$position " +
                         "current=${pager.currentItem} owned=${ownsPage(pending, id, position)} " +
-                        "aligned=$lastAligned ready=$lastReady")
+                        "aligned=$lastAligned ready=$lastReady ${pageStatus(id)}")
                     onAborted()
                 }
             },

@@ -154,30 +154,29 @@ class ConfigurationGroupMotionInstrumentedTest {
             waitUntil(scenario) { f.pager.currentItem == 5 && !f.transition.isActive }
         }
 
-    @Test fun distantReadinessTimeoutRollsBackUnderTheSameCover() = withFixture { scenario, f ->
-        var rollbacks = 0
+    @Test fun distantReadinessTimeoutReleasesCoverButKeepsTheRequestedGroup() = withFixture { scenario, f ->
         var reachedTarget = false
+        var returnedToSource = false
         scenario.onActivity {
             f.readyIds.add(1L)
             f.onSelected = { position ->
-                if (position == 0) {
+                if (position == 5) {
                     assertEquals(255, f.transition.outgoingAlpha)
                     assertEquals(0, f.strip.selectedTabPosition)
-                    rollbacks++
-                } else if (position == 5) {
-                    assertEquals(255, f.transition.outgoingAlpha)
                     reachedTarget = true
-                }
+                } else if (position == 0 && reachedTarget) returnedToSource = true
             }
             f.transition.requestAfterPageSlide(6L)
         }
-        waitUntil(scenario) { reachedTarget && !f.transition.isActive && f.pager.currentItem == 0 }
+        waitUntil(scenario) { reachedTarget && !f.transition.isActive && f.settled.lastOrNull() == 5 }
         scenario.onActivity {
-            assertEquals(1, rollbacks)
+            assertFalse(returnedToSource)
+            assertEquals(5, f.pager.currentItem)
+            assertEquals(5, f.strip.selectedTabPosition)
             assertEquals(listOf(6L), f.released)
             assertTrue(f.offsets.all { it == 0f })
             assertTrue(f.frames.all { it.outgoingAlpha == 255 })
-            assertEquals(Color.BLUE, f.renderedCenter())
+            assertEquals(Color.GREEN, f.renderedCenter())
             f.assertRestored()
         }
     }

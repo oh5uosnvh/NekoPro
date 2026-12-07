@@ -507,6 +507,7 @@ class ConfigurationChromeInstrumentedTest {
                     val bounds = Rect()
                     scenario.onActivity {
                         assertTrue(label.isHardwareAccelerated)
+                        assertEquals("centered label content scrolled outside its hardware viewport", 0, label.scrollX)
                         val position = IntArray(2)
                         label.getLocationInWindow(position)
                         bounds.set(position[0], position[1], position[0] + label.width, position[1] + label.height)

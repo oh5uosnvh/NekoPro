@@ -12,6 +12,11 @@ fi
 source "$(dirname "$0")/ci-emulator-ui.sh"
 prepare_ci_ui_emulator "$ANDROID_SERIAL"
 
+if [[ ${NEKOPRO_ARM64_CANDIDATE:-false} == true ]]; then
+  # Applies to every Gradle invocation below, including check-editor-perf.sh.
+  export ORG_GRADLE_PROJECT_nekoproCiAbiMode=x86_64-emulator
+fi
+
 # The crash probe needs a fresh debug install and runs before any other UI tests.
 crash_status=0
 bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroidTest --no-daemon \
