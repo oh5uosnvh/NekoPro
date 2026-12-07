@@ -321,22 +321,21 @@ object IpQueryDialog {
 
     data class IpxAlResult(
         val ip: String,
-        val country: String,         // location.country  e.g. "CN"
-        val countryCode: String,     // same value used as ISO code
-        val city: String,            // location.city
-        val asn: String,             // "AS17623"
-        val org: String,             // org field
-        val nativeVerdict: String,   // native.verdict  e.g. "native" / "foreign"
-        val ipType: String,          // type.verdict  e.g. "mobile" / "datacenter" / "residential"
-        val healthScore: Int,        // health.score 0-100
-        val healthGrade: String,     // health.grade  e.g. "极佳"
-        val blacklisted: Boolean,    // health.score < 60
+        val countryCode: String,       // location.country  e.g. "CN"
+        val city: String,              // location.city
+        val asn: String,               // "AS17623"
+        val org: String,               // org field
+        val isNative: Boolean,         // native.verdict == "native"
+        val type: String,              // type.verdict  e.g. "mobile"/"datacenter"/"residential"
+        val grade: String,             // health.grade  e.g. "极佳"
+        val blacklist: Boolean,        // health.score < 60
         val registeredCountry: String, // native.regCountry
     )
 
     data class EntryIpResult(
         val ip: String,
         val location: String,   // "CN Shenzhen China Unicom" etc.
+        val label: String = "", // "IP" / "A/AAAA 1" etc.
     )
 
     data class UnlockResult(
@@ -456,7 +455,7 @@ object IpQueryDialog {
                 val aiList: List<UnlockResult>
                 val strList: List<UnlockResult>
                 coroutineScope {
-                    val exitD   = async { queryExitIp("") }
+                    val exitD   = async { queryIpxAl("") }
                     val entryD  = async { resolveEntryIps(host) }
                     val aiD     = async { checkAiUnlock() }
                     val streamD = async { checkStreamingUnlock() }
