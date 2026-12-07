@@ -29,12 +29,13 @@ object IpQueryDialog {
 
     private const val TIMEOUT_S = 10L
 
-    // ipx.al API — verified endpoint
+    // ipx.al API — real endpoints verified against live response
+    // GET /json          → current egress IP
+    // GET /json?ip=X     → query specific IP
     private const val IPX_AL_BASE = "https://ipx.al/json"
-    private const val IPX_AL_URL  = "https://ipx.al/json?ip="
+    private const val IPX_AL_QUERY = "https://ipx.al/json?ip="
 
-    // tcping.cn and antping are NOT used for domain→IP resolution (require PoW/session-key).
-    // Domain resolution uses IpInfoStore.resolveEntry() instead (sing-box/DoH backed).
+    // ── HTTP client ───────────────────────────────────────────────────────────
 
     private fun httpClient(): OkHttpClient {
         val builder = OkHttpClient.Builder()
@@ -42,7 +43,6 @@ object IpQueryDialog {
             .connectTimeout(TIMEOUT_S, TimeUnit.SECONDS)
             .readTimeout(TIMEOUT_S, TimeUnit.SECONDS)
             .followRedirects(true)
-        // 若 VPN 已连接，走 mixedPort 代理
         val isConnected = runCatching { DataStore.serviceState.connected }.getOrDefault(false)
         val mixedPort = if (isConnected) runCatching { DataStore.mixedPort }.getOrDefault(0) else 0
         if (mixedPort in 1..65535) {
@@ -51,75 +51,150 @@ object IpQueryDialog {
         return builder.build()
     }
 
-    // ipx.al 落地 IP 查询
-    suspend fun queryExitIp(ip: String): IpxAlResult? = withContext(Dispatchers.IO) {
+    // ── ipx.al query ─────────────────────────────────────────────────────────
+    // Real response shape (truncated fields shown):
+    //   ip, asn (int), org, location.{country,city}, native.{verdict,regCountry},
+    //   type.verdict, health.{score,grade,ipType}
+
+    suspend fun queryIpxAl(ip: String = ""): IpxAlResult? = withContext(Dispatchers.IO) {
         try {
-            val url = if (ip.isBlank()) IPX_AL_BASE else "$IPX_AL_URL$ip"
+            val url = if (ip.isBlank()) IPX_AL_BASE else "$IPX_AL_QUERY$ip"
             val req = Request.Builder().url(url)
                 .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
                 .header("Accept", "application/json").build()
-            val body = httpClient().newCall(req).execute().use { it.body?.string() } ?: return@withContext null
-            val obj = JsonParser.parseString(body).asJsonObject
+            val body = httpClient().newCall(req).execute().use { it.body?.string() }
+                ?: return@withContext null
+            val obj = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+                ?: return@withContext null
+            val loc = obj.getAsJsonObject("location")
+            val nat = obj.getAsJsonObject("native")
+            val typ = obj.getAsJsonObject("type")
+            val hlt = obj.getAsJsonObject("health")
             IpxAlResult(
                 ip              = obj["ip"]?.asString.orEmpty(),
-                country         = obj["country"]?.asString.orEmpty(),
-                countryCode     = obj["country_code"]?.asString.orEmpty(),
-                region          = obj["region"]?.asString.orEmpty(),
-                city            = obj["city"]?.asString.orEmpty(),
-                asn             = obj["asn"]?.asString?.let { "AS$it" }.orEmpty(),
+                countryCode     = loc?.get("country")?.asString.orEmpty(),
+                city            = loc?.get("city")?.asString.orEmpty(),
+                asn             = obj["asn"]?.asInt?.let { "AS$it" }.orEmpty(),
                 org             = obj["org"]?.asString.orEmpty(),
-                native          = obj["proxy"]?.asJsonObject?.get("type")?.asString?.contains("hosting", true) == false,
-                blacklist       = obj["proxy"]?.asJsonObject?.get("proxy")?.asBoolean == true ||
-                                  obj["abuse"]?.asJsonObject?.get("score")?.asInt?.let { it > 20 } == true,
-                registeredCountry = obj["country_code"]?.asString.orEmpty(),
+                isNative        = nat?.get("verdict")?.asString == "native",
+                type            = typ?.get("verdict")?.asString.orEmpty(),   // "residential"/"datacenter"/"mobile"
+                grade           = hlt?.get("grade")?.asString.orEmpty(),
+                blacklist       = (hlt?.get("score")?.asInt ?: 100) < 60,
+                registeredCountry = nat?.get("regCountry")?.asString.orEmpty(),
             )
         } catch (_: Exception) { null }
     }
 
-    // 入口 IP 解析（域名 → 本地物理网络 DNS 解析 → 逐个 ipx.al 查归属）
+    // ── Entry IP resolution ───────────────────────────────────────────────────
+    // 1. If host is already an IP literal → query ipx.al directly.
+    // 2. Otherwise resolve via physical network DNS (avoids TUN FakeDNS), then
+    //    query ipx.al for each resolved IP to get location/ASN info.
+
     suspend fun resolveEntryIps(host: String): List<EntryIpResult> = withContext(Dispatchers.IO) {
         if (IpInfoStore.isIpLiteral(host)) {
-            val r = queryExitIp(host) ?: return@withContext emptyList()
+            val r = queryIpxAl(host) ?: return@withContext emptyList()
             return@withContext listOf(EntryIpResult(r.ip, buildGeoLabel(r), "IP"))
         }
-        // 优先物理网络，避免 TUN FakeDNS 污染；过滤 FakeIP/保留地址
         val addresses = runCatching {
             SagerNet.underlyingNetwork?.getAllByName(host)
         }.getOrNull() ?: runCatching {
             java.net.InetAddress.getAllByName(host)
         }.getOrNull() ?: return@withContext emptyList()
+
         val ips = addresses.asSequence()
             .mapNotNull { it.hostAddress?.split("%")?.first() }
-            .filter(IpInfoStore::isUsableEntryIp)
+            .filter { IpInfoStore.isUsableEntryIp(it) }
             .distinct()
             .take(3)
             .toList()
+
         if (ips.isEmpty()) return@withContext emptyList()
-        ips.mapIndexed { index, ip ->
+
+        ips.map { ip ->
             async {
-                val r = runCatching { queryExitIp(ip) }.getOrNull()
-                EntryIpResult(ip, r?.let(::buildGeoLabel) ?: "", "A/AAAA ${index + 1}")
+                val r = runCatching { queryIpxAl(ip) }.getOrNull()
+                EntryIpResult(ip, r?.let { buildGeoLabel(it) }.orEmpty(), "")
             }
         }.awaitAll().filter { it.ip.isNotBlank() }
     }
 
     private fun buildGeoLabel(r: IpxAlResult): String {
-        val parts = listOf(r.country, r.region, r.city).filter(String::isNotBlank)
+        val parts = listOf(r.countryCode, r.city).filter(String::isNotBlank)
         val isp = r.org.ifBlank { r.asn }
-        return (parts.joinToString("") + if (isp.isNotBlank()) " $isp" else "").trim()
+        return buildString {
+            append(parts.joinToString(" "))
+            if (isp.isNotBlank()) { if (isNotEmpty()) append(" "); append(isp) }
+        }.trim()
     }
 
-    // AI 解锁检测（Gemini + ChatGPT + Claude）
+    // ── AI unlock detection ──────────────────────────────────────────────────
+
+    private val OPENAI_BLOCKED = setOf("CN","HK","MO","RU","IR","KP","SY","CU","VE","BY","AF","SS","YE","ZW","MM","SD","SO","CF")
+    private val CLAUDE_BLOCKED = setOf("CN","HK","MO","RU","IR","KP","SY","CU","BY","VN","TR","AF","SS","YE","ZW","MM","SD","SO","CF","VE")
+
     suspend fun checkAiUnlock(): List<UnlockResult> = withContext(Dispatchers.IO) {
         val client = httpClient()
         listOf(
+            async { checkCfTrace(client, "chatgpt.com", OPENAI_BLOCKED, "ChatGPT") },
+            async { checkCfTrace(client, "api.anthropic.com", CLAUDE_BLOCKED, "Claude") },
             async { checkGemini(client) },
-            async { checkChatGPT(client) },
-            async { checkClaude(client) },
+            async { checkCfTrace(client, "api.x.ai", emptySet(), "Grok") },
+            async { checkCfTrace(client, "www.perplexity.ai", emptySet(), "Perplexity") },
         ).awaitAll()
     }
 
-    // 流媒体解锁检测（Netflix + YouTube + Disney+ + Spotify + TikTok）
+    private suspend fun checkCfTrace(
+        client: OkHttpClient, domain: String, blocked: Set<String>, label: String,
+    ): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
+        try {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val noRedirect = client.newBuilder().followRedirects(false).build()
+            val body = noRedirect.newCall(
+                Request.Builder().url("https://$domain/cdn-cgi/trace")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
+                    .header("Accept-Language", "en-US,en;q=0.9").build()
+            ).execute().use { it.body?.string().orEmpty() }
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
+            val loc = Regex("loc=([A-Z]{2})").find(body)?.groupValues?.get(1).orEmpty()
+            if (loc.isBlank()) UnlockResult(label, false, "", latency)
+            else UnlockResult(label, loc !in blocked, loc, latency)
+        } catch (_: Exception) { UnlockResult(label, false, "", -1) }
+    } ?: UnlockResult(label, false, "", -1)
+
+    private suspend fun checkGemini(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
+        try {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val resp = client.newCall(
+                Request.Builder().url("https://gemini.google.com/")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
+                    .header("Accept-Language", "en-US,en;q=0.9").build()
+            ).execute()
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
+            val finalUrl = resp.request.url.toString()
+            val body = resp.body?.string().orEmpty()
+            resp.close()
+            val blocked = finalUrl.contains("sorry.google.com") ||
+                listOf("not supported in your country", "isn't supported in your country",
+                    "not available in your country", "unavailable in your country",
+                    "not currently supported", "isn't currently supported",
+                    "不支持您所在的国家", "无法在您所在的国家")
+                    .any { body.contains(it, ignoreCase = true) }
+            val regionMatch = Regex(",2,1,200,\"([A-Z]{3})\"").find(body)
+                ?: Regex("\\[1,null,null,\\d+,\\d+,\"([A-Z]{3})\"").find(body)
+            val region3 = regionMatch?.groupValues?.getOrNull(1)
+            val region = when (region3) {
+                "CHN" -> "CN"; "USA" -> "US"; "GBR" -> "GB"; "JPN" -> "JP"
+                "SGP" -> "SG"; "HKG" -> "HK"; "TWN" -> "TW"; "KOR" -> "KR"
+                "DEU" -> "DE"; "FRA" -> "FR"; "AUS" -> "AU"; "CAN" -> "CA"
+                else -> region3?.take(2)
+            }
+            val unlocked = !blocked && (body.contains("\"45631641\":true") || region != null)
+            UnlockResult("Gemini", if (blocked) false else unlocked, region.orEmpty(), latency)
+        } catch (_: Exception) { UnlockResult("Gemini", false, "", -1) }
+    } ?: UnlockResult("Gemini", false, "", -1)
+
+    // ── Streaming unlock detection ───────────────────────────────────────────
+
     suspend fun checkStreamingUnlock(): List<UnlockResult> = withContext(Dispatchers.IO) {
         val client = httpClient()
         listOf(
@@ -131,135 +206,138 @@ object IpQueryDialog {
         ).awaitAll()
     }
 
-    private suspend fun checkGemini(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
-        try {
-            val req = Request.Builder().url("https://gemini.google.com/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
-                .header("Accept-Language", "en-US,en;q=0.9").build()
-            val resp = client.newCall(req).execute()
-            val body = resp.body?.string().orEmpty()
-            val finalUrl = resp.request.url.toString()
-            val unlocked = resp.code == 200 &&
-                !finalUrl.contains("sorry.google.com") &&
-                !finalUrl.contains("unavailable") &&
-                !body.lowercase().contains("not supported in your country") &&
-                !body.lowercase().contains("not available in your country")
-            val regionMatch = Regex(""",2,1,200,"([A-Z]{3})"""").find(body)?.groupValues?.get(1)
-            UnlockResult("Gemini", unlocked, regionMatch.orEmpty(), 0)
-        } catch (_: Exception) { UnlockResult("Gemini", false, "", -1) }
-    } ?: UnlockResult("Gemini", false, "", -1)
-
-    private suspend fun checkChatGPT(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
-        try {
-            val req = Request.Builder().url("https://chatgpt.com/cdn-cgi/trace")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-                .header("Accept-Language", "en-US,en;q=0.9").build()
-            val body = client.newCall(req).execute().body?.string().orEmpty()
-            val loc = Regex("loc=([A-Z]{2})").find(body)?.groupValues?.get(1).orEmpty()
-            val blocked = setOf("CN", "HK", "MO", "RU", "IR", "KP", "SY", "CU", "VE", "BY", "AF", "SS", "YE", "ZW", "MM", "SD", "SO", "CF")
-            UnlockResult("ChatGPT", loc.isNotBlank() && loc !in blocked, loc, 0)
-        } catch (_: Exception) { UnlockResult("ChatGPT", false, "", -1) }
-    } ?: UnlockResult("ChatGPT", false, "", -1)
-
-    private suspend fun checkClaude(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
-        try {
-            val req = Request.Builder().url("https://api.anthropic.com/cdn-cgi/trace")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-                .header("Accept-Language", "en-US,en;q=0.9").build()
-            val body = client.newCall(req).execute().body?.string().orEmpty()
-            val loc = Regex("loc=([A-Z]{2})").find(body)?.groupValues?.get(1).orEmpty()
-            val blocked = setOf("CN", "HK", "MO", "RU", "IR", "KP", "SY", "CU", "BY", "VN", "TR", "AF", "SS", "YE", "ZW", "MM", "SD", "SO", "CF", "VE")
-            UnlockResult("Claude", loc.isNotBlank() && loc !in blocked, loc, 0)
-        } catch (_: Exception) { UnlockResult("Claude", false, "", -1) }
-    } ?: UnlockResult("Claude", false, "", -1)
-
     private suspend fun checkNetflix(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
         try {
-            val noRedirectClient = client.newBuilder().followRedirects(false).build()
-            val req = Request.Builder().url("https://www.netflix.com/title/70143836")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
-            val resp = noRedirectClient.newCall(req).execute()
-            val location = resp.header("location").orEmpty()
-            val unlocked = resp.code in listOf(200, 301, 302) &&
-                (resp.code == 200 || location.contains("/title/70143836"))
-            val region = Regex("netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/title/")
-                .find(location)?.groupValues?.get(1)?.uppercase().orEmpty()
-            UnlockResult("Netflix", unlocked, region, 0)
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val noRedir = client.newBuilder().followRedirects(false).build()
+            val r1 = noRedir.newCall(
+                Request.Builder().url("https://www.netflix.com/title/70143836")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
+            ).execute()
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
+            val loc1 = r1.header("Location").orEmpty()
+            val code1 = r1.code; r1.close()
+            if (code1 == 200 || (code1 in 301..302 && loc1.contains("/title/70143836"))) {
+                val region = Regex("netflix\\.com/([a-z]{2})(?:-[a-z]{2})?/title/")
+                    .find(loc1)?.groupValues?.get(1)?.uppercase().orEmpty()
+                return@withTimeoutOrNull UnlockResult("Netflix", true, region, latency)
+            }
+            val r2 = noRedir.newCall(
+                Request.Builder().url("https://www.netflix.com/title/81280792")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
+            ).execute()
+            val loc2 = r2.header("Location").orEmpty()
+            val code2 = r2.code; r2.close()
+            if (code2 in 301..302 && loc2.contains("/title/81280792"))
+                UnlockResult("Netflix", true, "", latency)
+            else UnlockResult("Netflix", false, "", latency)
         } catch (_: Exception) { UnlockResult("Netflix", false, "", -1) }
     } ?: UnlockResult("Netflix", false, "", -1)
 
     private suspend fun checkYouTube(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
         try {
-            val req = Request.Builder().url("https://www.youtube.com/premium")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-                .header("Accept-Language", "en-US,en;q=0.9").build()
-            val resp = client.newCall(req).execute()
-            val body = resp.body?.string().orEmpty().take(150 * 1024)
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val resp = client.newCall(
+                Request.Builder().url("https://www.youtube.com/premium")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
+                    .header("Accept-Language", "en-US,en;q=0.9").build()
+            ).execute()
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
             val finalUrl = resp.request.url.toString()
+            val src = resp.body?.source()
+            val sb = StringBuilder()
+            if (src != null) while (!src.exhausted() && sb.length < 150 * 1024) sb.append(src.readUtf8(4096))
+            resp.close()
+            val body = sb.toString()
             val blocked = finalUrl.contains("sorry.google.com") ||
                 body.contains("Premium is not available in your country") ||
                 body.contains("unavailable in your country")
             val region = Regex("\"INNERTUBE_CONTEXT_GL\"\\s*:\\s*\"([A-Z]{2})\"")
-                .find(body)?.groupValues?.get(1).orEmpty()
-            UnlockResult("YouTube", !blocked && resp.code == 200, region, 0)
+                .find(body)?.groupValues?.get(1)
+                ?: Regex("\"countryCode\"\\s*:\\s*\"([A-Z]{2})\"").find(body)?.groupValues?.get(1)
+                    .orEmpty()
+            UnlockResult("YouTube", !blocked && resp.code == 200, region, latency)
         } catch (_: Exception) { UnlockResult("YouTube", false, "", -1) }
     } ?: UnlockResult("YouTube", false, "", -1)
 
     private suspend fun checkDisney(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
         try {
-            val req = Request.Builder().url("https://www.disneyplus.com/")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
-            val resp = client.newCall(req).execute()
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val resp = client.newCall(
+                Request.Builder().url("https://www.disneyplus.com/")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
+            ).execute()
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
             val finalUrl = resp.request.url.toString()
-            val unlocked = resp.code == 200 && !finalUrl.contains("unavailable")
             val region = resp.header("physical-location") ?: resp.header("region").orEmpty()
-            UnlockResult("Disney+", unlocked, region, 0)
+            resp.close()
+            val unlocked = resp.code == 200 && !finalUrl.contains("unavailable")
+            UnlockResult("Disney+", unlocked, region, latency)
         } catch (_: Exception) { UnlockResult("Disney+", false, "", -1) }
     } ?: UnlockResult("Disney+", false, "", -1)
 
     private suspend fun checkSpotify(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
         try {
-            val req = Request.Builder().url("https://www.spotify.com/signup")
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
-            val resp = client.newCall(req).execute()
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val resp = client.newCall(
+                Request.Builder().url("https://www.spotify.com/signup")
+                    .header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
+            ).execute()
+            val latency = android.os.SystemClock.elapsedRealtime() - t0
             val finalUrl = resp.request.url.toString()
             val body = resp.body?.string().orEmpty().take(48 * 1024)
-            val blocked = finalUrl.contains("why-not-available") || resp.code == 403 || resp.code == 429
+            resp.close()
+            if (finalUrl.contains("why-not-available") || resp.code == 403 || resp.code == 429)
+                return@withTimeoutOrNull UnlockResult("Spotify", false, "", latency)
             val region = Regex("spotify\\.com/([a-z]{2})(?:-[a-z]{2})?/").find(finalUrl)?.groupValues?.get(1)?.uppercase()
                 ?: Regex("geoCountry\"?\\s*:\\s*\"([A-Z]{2})\"").find(body)?.groupValues?.get(1).orEmpty()
-            UnlockResult("Spotify", !blocked && resp.code < 400, region, 0)
+            UnlockResult("Spotify", resp.code < 400, region, latency)
         } catch (_: Exception) { UnlockResult("Spotify", false, "", -1) }
     } ?: UnlockResult("Spotify", false, "", -1)
 
     private suspend fun checkTikTok(client: OkHttpClient): UnlockResult = withTimeoutOrNull(TIMEOUT_S * 1000) {
-        try {
-            val req = Request.Builder().url("https://perfops1.byteperf.com/500b-bench.jpg")
-                .head().header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
-            val resp = client.newCall(req).execute()
-            val unlocked = resp.code == 200
-            val via = resp.header("via").orEmpty()
-            val region = Regex("oversea-([A-Z]{2})-", RegexOption.IGNORE_CASE)
-                .find(via)?.groupValues?.get(1)?.uppercase().orEmpty()
-            UnlockResult("TikTok", unlocked, region, 0)
-        } catch (_: Exception) { UnlockResult("TikTok", false, "", -1) }
+        for (host in listOf("perfops1.byteperf.com", "perfops2.byteperf.com")) {
+            try {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val resp = client.newBuilder().followRedirects(false).build().newCall(
+                    Request.Builder().url("https://$host/500b-bench.jpg")
+                        .head().header("User-Agent", IpInfoStore.PROBE_USER_AGENT).build()
+                ).execute()
+                val latency = android.os.SystemClock.elapsedRealtime() - t0
+                val via = resp.header("via").orEmpty()
+                resp.close()
+                if (resp.code == 200) {
+                    val region = Regex("oversea-([A-Z]{2})-", RegexOption.IGNORE_CASE)
+                        .find(via)?.groupValues?.get(1)?.uppercase().orEmpty()
+                    return@withTimeoutOrNull UnlockResult("TikTok", true, region, latency)
+                }
+            } catch (_: Exception) { /* try next host */ }
+        }
+        UnlockResult("TikTok", false, "", -1)
     } ?: UnlockResult("TikTok", false, "", -1)
 
-    // ---- 数据模型 ----
+
+    // ---- Data classes ----
 
     data class IpxAlResult(
         val ip: String,
-        val country: String,
-        val countryCode: String,
-        val region: String,
-        val city: String,
-        val asn: String,
-        val org: String,
-        val native: Boolean,
-        val blacklist: Boolean,
-        val registeredCountry: String,
+        val country: String,         // location.country  e.g. "CN"
+        val countryCode: String,     // same value used as ISO code
+        val city: String,            // location.city
+        val asn: String,             // "AS17623"
+        val org: String,             // org field
+        val nativeVerdict: String,   // native.verdict  e.g. "native" / "foreign"
+        val ipType: String,          // type.verdict  e.g. "mobile" / "datacenter" / "residential"
+        val healthScore: Int,        // health.score 0-100
+        val healthGrade: String,     // health.grade  e.g. "极佳"
+        val blacklisted: Boolean,    // health.score < 60
+        val registeredCountry: String, // native.regCountry
     )
 
-    data class EntryIpResult(val ip: String, val location: String, val node: String)
+    data class EntryIpResult(
+        val ip: String,
+        val location: String,   // "CN Shenzhen China Unicom" etc.
+    )
 
     data class UnlockResult(
         val name: String,
@@ -282,331 +360,277 @@ object IpQueryDialog {
     private fun buildDialog(activity: AppCompatActivity, serverHost: String) {
         val ctx = activity
 
-        // 根容器
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        // Root container for setDetails()
+        val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-        // 搜索框（长胶囊）
-        val searchRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = ContextCompat.getDrawable(ctx, R.drawable.bg_surge_ip_panel)?.mutate()
-            setPadding(ctx.dp2px(14), 0, 0, 0)
-        }
-        val searchIcon = TextView(ctx).apply {
-            text = "🔍"
-            textSize = 16f
-        }
+        // ── Search bar ──────────────────────────────────────────────────────
         val searchEdit = EditText(ctx).apply {
             hint = ctx.getString(R.string.ip_query_search_hint)
             background = null
             setSingleLine(true)
             textSize = 14f
-            setPadding(ctx.dp2px(8), 0, ctx.dp2px(8), 0)
+            setPadding(ctx.dp(8), 0, ctx.dp(8), 0)
         }
-        val searchGo = AppCompatButton(ctx).apply {
+        val searchGo = androidx.appcompat.widget.AppCompatButton(ctx).apply {
             text = "→"
             isAllCaps = false
             textSize = 16f
             setBackgroundColor(ctx.getColorAttr(androidx.appcompat.R.attr.colorPrimary))
             setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 0, 0, 0)
+            minWidth = ctx.dp(48); minimumWidth = ctx.dp(48)
         }
-        searchRow.addView(searchIcon, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        searchRow.addView(searchEdit, LinearLayout.LayoutParams(0, ctx.dp2px(48), 1f))
-        searchRow.addView(searchGo, LinearLayout.LayoutParams(ctx.dp2px(48), ctx.dp2px(48)))
-        root.addView(searchRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, ctx.dp2px(48)).apply {
-            bottomMargin = ctx.dp2px(12)
+        val searchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ContextCompat.getDrawable(ctx, R.drawable.bg_surge_ip_panel)?.mutate()
+            setPadding(ctx.dp(14), 0, 0, 0)
+            addView(TextView(ctx).apply { text = "🔍"; textSize = 16f },
+                LinearLayout.LayoutParams(-2, -2))
+            addView(searchEdit, LinearLayout.LayoutParams(0, ctx.dp(48), 1f))
+            addView(searchGo, LinearLayout.LayoutParams(ctx.dp(56), ctx.dp(48)))
+        }
+        root.addView(searchRow, LinearLayout.LayoutParams(-1, ctx.dp(48)).apply {
+            bottomMargin = ctx.dp(12)
         })
 
-        // Tab（报告 / AI / 流媒体）
-        val tabs = GroupPillTabLayout(ctx).apply {
-            manualCentering = true
-        }
-        for (label in listOf(
-            ctx.getString(R.string.ip_query_tab_report),
-            ctx.getString(R.string.ip_query_tab_ai),
-            ctx.getString(R.string.ip_query_tab_streaming)
-        )) {
-            val tab = tabs.newTab()
-            GroupTabPill.bindTab(tab, label)
-            tabs.addTab(tab, false)
-        }
-        root.addView(tabs, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = ctx.dp2px(12)
-        })
+        // ── Tabs ─────────────────────────────────────────────────────────────
+        val tabs = GroupPillTabLayout(ctx).apply { manualCentering = true }
+        listOf(R.string.ip_query_tab_report, R.string.ip_query_tab_ai, R.string.ip_query_tab_streaming)
+            .forEach { strRes ->
+                val tab = tabs.newTab()
+                GroupTabPill.bindTab(tab, ctx.getString(strRes))
+                tabs.addTab(tab, false)
+            }
+        root.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(8) })
 
-        // 内容区
+        // ── Content host ─────────────────────────────────────────────────────
+        val reportPane   = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val aiPane       = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val streamPane   = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val panes = listOf(reportPane, aiPane, streamPane)
+
         val contentHost = FrameLayout(ctx)
-        root.addView(contentHost, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-        // 三个面板
-        val reportPane = buildReportPane(ctx)
-        val aiPane = buildUnlockPane(ctx, isAi = true)
-        val streamPane = buildUnlockPane(ctx, isAi = false)
-
-        for (pane in listOf(reportPane, aiPane, streamPane)) {
-            pane.visibility = View.GONE
-            contentHost.addView(pane, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        panes.forEach { p ->
+            contentHost.addView(p, FrameLayout.LayoutParams(-1, -2))
         }
+        root.addView(contentHost, LinearLayout.LayoutParams(-1, -2))
 
-        // 大窗口
-        val dialog = LargeEditorSheet(
-            activity,
-            R.string.ip_query_title,
-            null,
-            centerTitle = true,
-            alwaysExpanded = false,
+        // ── Sheet ─────────────────────────────────────────────────────────────
+        val dialog = io.nekohasekai.sagernet.ui.LargeEditorSheet(
+            activity, R.string.ip_query_title, null,
+            centerTitle = true, alwaysExpanded = false,
         )
-        // 隐藏不需要的编辑器控件
         dialog.input.visibility = View.GONE
-        dialog.save.visibility = View.GONE
+        dialog.save.visibility  = View.GONE
         dialog.trash.visibility = View.GONE
         dialog.setDetails(root)
+
+        // ── Reload button: replace trash icon's role ──────────────────────────
+        val reloadBtn = dialog.close   // close is at the left; we keep it as dismiss
 
         var currentTab = 0
         var queryJob: Job? = null
 
-        fun showPane(index: Int) {
-            listOf(reportPane, aiPane, streamPane).forEachIndexed { i, pane ->
-                pane.visibility = if (i == index) View.VISIBLE else View.GONE
-            }
+        fun showPane(idx: Int) = panes.forEachIndexed { i, p ->
+            p.visibility = if (i == idx) View.VISIBLE else View.GONE
         }
 
         fun startQuery(host: String) {
             queryJob?.cancel()
-            queryJob = activity.lifecycleScope.launch {
-                val exitIpDeferred = async { queryExitIp("") }   // 落地 IP（空=查当前出口）
-                val entryIpsDeferred = async { resolveEntryIps(host) }
-                val aiDeferred = async { checkAiUnlock() }
-                val streamDeferred = async { checkStreamingUnlock() }
+            // Show loading placeholder
+            reportPane.removeAllViews(); aiPane.removeAllViews(); streamPane.removeAllViews()
+            listOf(reportPane, aiPane, streamPane).forEach { pane ->
+                pane.addView(TextView(ctx).apply {
+                    text = "⏳ 检测中…"
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    setPadding(0, ctx.dp(24), 0, ctx.dp(24))
+                })
+            }
+            showPane(currentTab)
 
-                val exit = exitIpDeferred.await()
-                val entries = entryIpsDeferred.await()
-                val aiList = aiDeferred.await()
-                val streamList = streamDeferred.await()
+            queryJob = activity.lifecycleScope.launch {
+                val exitD    = async { queryExitIp("") }
+                val entryD   = async { resolveEntryIps(host) }
+                val aiD      = async { checkAiUnlock() }
+                val streamD  = async { checkStreamingUnlock() }
+
+                val exit    = exitD.await()
+                val entries = entryD.await()
+                val aiList  = aiD.await()
+                val strList = streamD.await()
 
                 withContext(Dispatchers.Main) {
                     if (!dialog.isShowing) return@withContext
-                    updateReportPane(ctx, reportPane, exit, entries, host)
-                    updateUnlockPane(ctx, aiPane, aiList)
-                    updateUnlockPane(ctx, streamPane, streamList)
+                    renderReportPane(ctx, reportPane, exit, entries)
+                    renderUnlockPane(ctx, aiPane, aiList)
+                    renderUnlockPane(ctx, streamPane, strList)
+                    showPane(currentTab)
                 }
             }
         }
 
-        tabs.onGroupTap = { position ->
-            if (currentTab != position) {
-                currentTab = position
-                showPane(position)
-            }
+        // Tab tap
+        tabs.onGroupTap = { pos ->
+            currentTab = pos
+            showPane(pos)
         }
 
+        // → button
         searchGo.setOnClickListener {
-            val query = searchEdit.text.toString().trim()
-            startQuery(query.ifBlank { serverHost })
+            val q = searchEdit.text.toString().trim()
+            startQuery(q.ifBlank { serverHost })
         }
 
-        // 初始显示第一个 tab
+        // Initial tab + auto-query
         tabs.selectTab(tabs.getTabAt(0), false)
         showPane(0)
-
-        // 自动查询当前节点
-        if (serverHost.isNotBlank()) startQuery(serverHost)
+        startQuery(serverHost.ifBlank { "" })
 
         dialog.show()
     }
 
-    private fun buildReportPane(ctx: Context): LinearLayout {
-        return LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, ctx.dp2px(8), 0, 0)
-            tag = "report"
-        }
-    }
+    // ── Render helpers ───────────────────────────────────────────────────────
 
-    private fun buildUnlockPane(ctx: Context, isAi: Boolean): LinearLayout {
-        return LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, ctx.dp2px(8), 0, 0)
-            tag = if (isAi) "ai" else "streaming"
-        }
-    }
-
-    private fun updateReportPane(
-        ctx: Context,
-        pane: LinearLayout,
-        exit: IpxAlResult?,
-        entries: List<EntryIpResult>,
-        serverHost: String,
+    private fun renderReportPane(
+        ctx: Context, pane: LinearLayout,
+        exit: IpxAlResult?, entries: List<EntryIpResult>,
     ) {
         pane.removeAllViews()
-
-        // 落地 IP 大卡片
         if (exit != null) {
-            val card = infoCard(ctx)
-            val flag = IpOwner.countryFlag(exit.countryCode)
-            addCardRow(ctx, card, "$flag ${exit.ip}", "")
-            addCardRow(ctx, card, ctx.getString(R.string.ip_query_region),
-                "${exit.country} ${exit.region} ${exit.city}".trim())
-            addCardRow(ctx, card, ctx.getString(R.string.ip_query_asn), exit.asn)
-            addCardRow(ctx, card, ctx.getString(R.string.ip_query_org), exit.org)
-            pane.addView(card, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ctx.dp2px(8)
-            })
+            // Landing IP card
+            val flag = IpOwner.countryFlag(exit.countryCode.ifBlank { exit.country })
+            val landCard = card(ctx)
+            cardRow(ctx, landCard, "$flag ${exit.ip}", "", bold1 = true)
+            cardRow(ctx, landCard, ctx.getString(R.string.ip_query_region), "${exit.country} ${exit.city}".trim())
+            cardRow(ctx, landCard, ctx.getString(R.string.ip_query_asn), exit.asn)
+            cardRow(ctx, landCard, ctx.getString(R.string.ip_query_org), exit.org)
+            pane.addView(landCard, lp(ctx, bottomDp = 8))
 
-            // 四个小卡片：注册地 / 原生性 / 类型 / 黑名单
-            val grid = GridLayout(ctx).apply {
-                columnCount = 2
-                useDefaultMargins = false
-            }
-            addSmallCard(ctx, grid, ctx.getString(R.string.ip_query_registered),
-                "${IpOwner.countryFlag(exit.registeredCountry)} ${exit.country}".trim(),
-                android.graphics.Color.WHITE)
-            addSmallCard(ctx, grid, ctx.getString(R.string.ip_query_native),
-                if (exit.native) ctx.getString(R.string.ip_query_native_yes)
-                else ctx.getString(R.string.ip_query_native_no),
-                if (exit.native) 0xFF10B981.toInt() else 0xFFF59E0B.toInt())
-            addSmallCard(ctx, grid, ctx.getString(R.string.ip_query_type),
-                if (exit.native) ctx.getString(R.string.ip_query_type_residential)
-                else ctx.getString(R.string.ip_query_type_datacenter),
-                if (exit.native) 0xFF10B981.toInt() else 0xFFF59E0B.toInt())
-            addSmallCard(ctx, grid, ctx.getString(R.string.ip_query_blacklist),
-                if (!exit.blacklist) ctx.getString(R.string.ip_query_blacklist_clean)
+            // 2×2 small cards
+            val grid = GridLayout(ctx).apply { columnCount = 2; useDefaultMargins = false }
+            val regFlag = IpOwner.countryFlag(exit.registeredCountry.ifBlank { exit.countryCode })
+            smallCard(ctx, grid, ctx.getString(R.string.ip_query_registered),
+                "$regFlag ${exit.registeredCountry.ifBlank { exit.country }}".trim(), -1)
+            val isNative = exit.nativeVerdict == "native"
+            smallCard(ctx, grid, ctx.getString(R.string.ip_query_native),
+                if (isNative) ctx.getString(R.string.ip_query_native_yes) else ctx.getString(R.string.ip_query_native_no),
+                if (isNative) 0xFF10B981.toInt() else 0xFFF59E0B.toInt())
+            smallCard(ctx, grid, ctx.getString(R.string.ip_query_type),
+                exit.ipType.ifBlank { "未知" }, -1)
+            smallCard(ctx, grid, ctx.getString(R.string.ip_query_blacklist),
+                if (!exit.blacklisted) "${exit.healthGrade} (${exit.healthScore})"
                 else ctx.getString(R.string.ip_query_blacklist_flagged),
-                if (!exit.blacklist) 0xFF10B981.toInt() else 0xFFEF4444.toInt())
-            pane.addView(grid, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ctx.dp2px(12)
-            })
+                if (!exit.blacklisted) 0xFF10B981.toInt() else 0xFFEF4444.toInt())
+            pane.addView(grid, lp(ctx, bottomDp = 12))
         }
 
-        // 入口 IP 列表
+        // Entry IPs
         if (entries.isNotEmpty()) {
-            val entryCard = infoCard(ctx)
-            for (e in entries.take(8)) {
-                addCardRow(ctx, entryCard, e.ip, e.location)
-            }
-            pane.addView(entryCard, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ctx.dp2px(8)
-            })
-        } else if (serverHost.isNotBlank()) {
-            val tv = TextView(ctx).apply {
+            val entryCard = card(ctx)
+            cardRow(ctx, entryCard, ctx.getString(R.string.ip_query_entry_ip), "", bold1 = true)
+            entries.take(6).forEach { e -> cardRow(ctx, entryCard, e.ip, e.location) }
+            pane.addView(entryCard, lp(ctx, bottomDp = 8))
+        } else {
+            pane.addView(TextView(ctx).apply {
                 text = ctx.getString(R.string.ip_query_entry_none)
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(0, ctx.dp2px(8), 0, ctx.dp2px(8))
-            }
-            pane.addView(tv)
+                textSize = 13f; gravity = Gravity.CENTER
+                setPadding(0, ctx.dp(8), 0, ctx.dp(8))
+            })
         }
     }
 
-    private fun updateUnlockPane(ctx: Context, pane: LinearLayout, results: List<UnlockResult>) {
+    private fun renderUnlockPane(ctx: Context, pane: LinearLayout, results: List<UnlockResult>) {
         pane.removeAllViews()
+        val unlockCard = card(ctx)
         for (r in results) {
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(ctx.dp2px(4), ctx.dp2px(6), ctx.dp2px(4), ctx.dp2px(6))
+                setPadding(0, ctx.dp(5), 0, ctx.dp(5))
             }
-            val dot = TextView(ctx).apply {
-                text = "●"
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (r.unlocked) 0xFF10B981.toInt() else 0xFFEF4444.toInt())
-                setPadding(0, 0, ctx.dp2px(8), 0)
+            val dotColor = when {
+                r.unlocked  -> 0xFF10B981.toInt()
+                r.latencyMs < 0 -> 0xFFAAAAAA.toInt()  // error/timeout
+                else        -> 0xFFEF4444.toInt()
             }
-            val name = TextView(ctx).apply {
-                text = r.name
-                textSize = 15f
+            row.addView(TextView(ctx).apply {
+                text = "●"; textSize = 13f
+                setTextColor(dotColor)
+                setPadding(0, 0, ctx.dp(8), 0)
+            })
+            row.addView(TextView(ctx).apply {
+                text = r.name; textSize = 15f
                 setTextColor(ctx.getColour(R.color.surge_text_primary))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val regionTxt = r.region.takeIf { it.isNotBlank() }?.let {
+                "${IpOwner.countryFlag(it)} $it"
+            }.orEmpty()
+            val metaTxt = buildString {
+                if (regionTxt.isNotBlank()) append(regionTxt)
+                if (r.latencyMs > 0) { if (isNotEmpty()) append("  "); append("${r.latencyMs}ms") }
+                if (r.latencyMs < 0) append("超时/错误")
             }
-            val regionText = if (r.region.isNotBlank()) "${IpOwner.countryFlag(r.region)} ${r.region}" else ""
-            val meta = TextView(ctx).apply {
-                text = buildString {
-                    if (regionText.isNotBlank()) append(regionText)
-                    if (r.latencyMs > 0) { if (isNotEmpty()) append("  "); append("${r.latencyMs}ms") }
-                }
-                textSize = 12f
+            row.addView(TextView(ctx).apply {
+                text = metaTxt; textSize = 12f
                 setTextColor(ctx.getColour(R.color.surge_text_secondary))
-            }
-            row.addView(dot)
-            row.addView(name)
-            row.addView(meta)
-            pane.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            })
+            unlockCard.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
+        pane.addView(unlockCard, lp(ctx, bottomDp = 8))
     }
 
-    private fun infoCard(ctx: Context): LinearLayout {
-        return LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = ContextCompat.getDrawable(ctx, R.drawable.bg_surge_ip_panel)
-            setPadding(ctx.dp2px(12), ctx.dp2px(10), ctx.dp2px(12), ctx.dp2px(10))
-        }
+    // ── Card builders ────────────────────────────────────────────────────────
+
+    private fun card(ctx: Context) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = ContextCompat.getDrawable(ctx, R.drawable.bg_surge_ip_panel)
+        setPadding(ctx.dp(12), ctx.dp(10), ctx.dp(12), ctx.dp(10))
     }
 
-    private fun addCardRow(ctx: Context, container: LinearLayout, label: String, value: String) {
+    private fun cardRow(ctx: Context, container: LinearLayout, label: String, value: String, bold1: Boolean = false) {
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        val lv = TextView(ctx).apply {
-            text = label
-            textSize = 13f
-            setTextColor(ctx.getColour(R.color.surge_text_secondary))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        row.addView(TextView(ctx).apply {
+            text = label; textSize = if (bold1 && value.isEmpty()) 15f else 13f
+            if (bold1 && value.isEmpty()) setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ctx.getColour(if (bold1 && value.isEmpty()) R.color.surge_text_primary else R.color.surge_text_secondary))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (value.isNotBlank()) {
+            row.addView(TextView(ctx).apply {
+                text = value; textSize = 13f; gravity = Gravity.END
+                setTextColor(ctx.getColour(R.color.surge_text_primary))
+            }, LinearLayout.LayoutParams(0, -2, 2f))
         }
-        val rv = TextView(ctx).apply {
-            text = value
-            textSize = 13f
-            setTextColor(ctx.getColour(R.color.surge_text_primary))
-            gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
-        }
-        row.addView(lv)
-        row.addView(rv)
-        container.addView(row, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = ctx.dp2px(4)
-        })
+        container.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(3) })
     }
 
-    private fun addSmallCard(ctx: Context, grid: GridLayout, title: String, value: String, valueColor: Int) {
-        val card = LinearLayout(ctx).apply {
+    private fun smallCard(ctx: Context, grid: GridLayout, title: String, value: String, valueColor: Int) {
+        val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ContextCompat.getDrawable(ctx, R.drawable.bg_surge_ip_panel)
-            setPadding(ctx.dp2px(10), ctx.dp2px(8), ctx.dp2px(10), ctx.dp2px(8))
+            setPadding(ctx.dp(10), ctx.dp(8), ctx.dp(10), ctx.dp(8))
         }
-        card.addView(TextView(ctx).apply {
-            text = title
-            textSize = 11f
+        c.addView(TextView(ctx).apply {
+            text = title; textSize = 11f
             setTextColor(ctx.getColour(R.color.surge_text_secondary))
         })
-        card.addView(TextView(ctx).apply {
-            text = value
-            textSize = 14f
+        c.addView(TextView(ctx).apply {
+            text = value; textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(valueColor)
+            if (valueColor != -1) setTextColor(valueColor)
+            else setTextColor(ctx.getColour(R.color.surge_text_primary))
         })
-        val params = GridLayout.LayoutParams().apply {
+        val p = GridLayout.LayoutParams().apply {
             width = 0
             columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1, 1f)
-            setMargins(ctx.dp2px(4), ctx.dp2px(4), ctx.dp2px(4), ctx.dp2px(4))
+            setMargins(ctx.dp(4), ctx.dp(4), ctx.dp(4), ctx.dp(4))
         }
-        grid.addView(card, params)
+        grid.addView(c, p)
     }
 
-    private fun Context.dp2px(dp: Int): Int =
-        (dp * resources.displayMetrics.density + 0.5f).toInt()
+    private fun lp(ctx: Context, bottomDp: Int = 0) =
+        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(bottomDp) }
+
+    private fun Context.dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
 }
