@@ -1,12 +1,16 @@
 package io.nekohasekai.sagernet.ui
 
+import android.animation.ValueAnimator
+import android.view.View
+import android.view.animation.LinearInterpolator
+import androidx.core.animation.doOnEnd
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Live ViewPager2 pages own the slide; the strip follows the same scroll offsets. */
+/** Finger drags stay live in ViewPager2; explicit selections animate only its card viewport. */
 internal class GroupPageTransition(
     private val pager: ViewPager2,
     private val tabs: GroupPillTabLayout,
@@ -15,21 +19,29 @@ internal class GroupPageTransition(
     private val ignoreAutomaticCallbacks: () -> Boolean,
     private val onDragStarted: () -> Unit = {},
     private val preparePage: (Long, Boolean) -> Unit,
+    private val onPageJumped: (Long) -> Unit = {},
     private val isPageReady: (Long) -> Boolean,
     private val releaseColdTail: (Long) -> Unit,
     private val onThumbVisibilityChanged: () -> Unit = {},
 ) : ViewPager2.OnPageChangeCallback() {
-    private data class Visit(val id: Long, val from: Int, val to: Int, val startScroll: Int)
+    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int) {
+        var cardsDone = false
+        var pillDone = false
+    }
 
+    private val pages = pager.getChildAt(0) as RecyclerView
     private var desired: Long? = null
     private var visit: Visit? = null
-    private var waiting: Runnable? = null
+    private var animator: ValueAnimator? = null
+    private var pillAnimator: ValueAnimator? = null
+    private var frameGate: NavigationFrameGate? = null
+    private var visualState: UiPageMotion.ViewState? = null
     private var closed = false
     private var settledPosition = -1
-    private var restoreInput: Boolean? = null
+    private var restoreInput = true
     internal val isActive get() = visit != null
 
-    // Coalesce taps from the same frame and hold only the last stable ID during a slide.
+    // Coalesce requests from the same frame and hold only the last stable ID during a visit.
     private val dispatchRequest = Runnable {
         if (!closed && !ignoreAutomaticCallbacks() && visit == null &&
             pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) {
@@ -57,72 +69,163 @@ internal class GroupPageTransition(
 
     private fun beginClick(id: Long) {
         desired = null
-        val target = ids().indexOf(id)
+        val groups = ids()
+        val target = groups.indexOf(id)
         if (target < 0) return
         val origin = pager.currentItem
+        val originId = groups.getOrNull(origin) ?: return
         if (target == origin) {
             settle(target)
             return
         }
-        val next = Visit(id, origin, target, tabs.scrollX)
+        val next = Visit(id, originId, origin, target)
         visit = next
         onThumbVisibilityChanged()
         tabs.manualCentering = true
         restoreInput = pager.isUserInputEnabled
         pager.isUserInputEnabled = false
-        val distant = abs(target - origin) > 1
-        preparePage(id, distant)
-        val animate = pager.isLaidOut && pager.isShown && pager.context.pageMotionEnabled()
-        if (animate && !distant && !isPageReady(id)) {
-            // A neighboring page is already mounted and can warm its rows while the
-            // current one remains interactive outside the pager. Don't wait for a
-            // distant page here: ViewPager2 can't load its list until it mounts it.
-            startWhenReady(next, android.os.SystemClock.uptimeMillis() + NEIGHBOR_WAIT_MS)
-        } else start(next, animate)
-    }
+        preparePage(id, abs(target - origin) > 1)
 
-    private fun startWhenReady(pending: Visit, deadline: Long) {
-        waiting = null
-        if (closed || visit !== pending) return
-        if (desired != null) {
-            clearVisit()
-            onThumbVisibilityChanged()
-            postRequest()
-        } else if (isPageReady(pending.id) || android.os.SystemClock.uptimeMillis() >= deadline) {
-            start(pending, pager.isShown && pager.context.pageMotionEnabled())
+        val duration = pager.context.pageTransitionDurationMs().toLong()
+        if (!pager.isLaidOut || !pager.isShown) {
+            pager.setCurrentItem(target, false)
+            finishVisit()
+        } else if (duration == 0L) {
+            jump(next, 0L)
         } else {
-            waiting = Runnable { startWhenReady(pending, deadline) }.also {
-                pager.postDelayed(it, READY_POLL_MS)
-            }
+            visualState = UiPageMotion.ViewState(pages)
+            animatePill(next, duration.coerceAtLeast(PILL_DURATION_MS))
+            val exitDuration = duration / 2
+            animate(exitDuration, enter = false, next) { jump(next, duration - exitDuration) }
         }
     }
 
-    private fun start(next: Visit, animate: Boolean) {
-        if (ids().getOrNull(next.to) != next.id || ignoreAutomaticCallbacks()) {
-            clearVisit()
-            onThumbVisibilityChanged()
+    private fun jump(next: Visit, enterDuration: Long) {
+        if (!ownsPage(next, next.fromId, next.from) || ids().getOrNull(next.to) != next.id) {
+            finishVisit()
             return
         }
-        tabs.beginPageSelection(next.from, next.to)
-        pager.setCurrentItem(next.to, animate)
-        if (!animate) finishVisit()
+        // No smooth scroll (including ViewPager2's distant pre-positioning) for a tap.
+        // INVISIBLE still allows the pager and nested RecyclerView to lay out and bind.
+        pages.visibility = View.INVISIBLE
+        pager.setCurrentItem(next.to, false)
+        if (visit !== next) return
+        onPageJumped(next.id)
+        awaitPage(next, next.id, next.to, { isPageReady(next.id) }, onReady = {
+            if (enterDuration == 0L) {
+                finishVisit()
+            } else {
+                visualState?.apply(pages, enter = true, fraction = 0f)
+                pages.visibility = View.VISIBLE
+                animate(enterDuration, enter = true, next) {
+                    next.cardsDone = true
+                    if (next.pillDone) finishVisit()
+                }
+            }
+        }, onAborted = {
+            // A failed load must not flash an unbound target (or leave the viewport hidden).
+            // Restore the source while still hidden and wait for its layout before showing it.
+            if (ownsPage(next, next.id, next.to) && ids().getOrNull(next.from) == next.fromId) {
+                pager.setCurrentItem(next.from, false)
+                if (visit === next) awaitPage(next, next.fromId, next.from, { true }, ::finishVisit, ::finishVisit)
+            } else finishVisit()
+        })
+    }
+
+    private fun animate(duration: Long, enter: Boolean, pending: Visit, end: () -> Unit) {
+        val motion = ValueAnimator.ofFloat(0f, 1f)
+        animator = motion
+        motion.duration = duration
+        motion.interpolator = LinearInterpolator()
+        motion.addUpdateListener { visualState?.apply(pages, enter, it.animatedFraction) }
+        motion.doOnEnd {
+            if (visit === pending && animator === motion) {
+                animator = null
+                end()
+            }
+        }
+        motion.start()
+    }
+
+    private fun animatePill(pending: Visit, duration: Long) {
+        val start = tabs.scrollX
+        val distance = tabs.selectionScrollX(pending.to) - start
+        tabs.beginPageSelection(pending.from, pending.to)
+        val motion = ValueAnimator.ofFloat(0f, 1f)
+        pillAnimator = motion
+        motion.duration = duration
+        motion.interpolator = LinearInterpolator()
+        motion.addUpdateListener {
+            val progress = UiPageMotion.progress(it.animatedFraction)
+            tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
+            tabs.renderPageSelection(progress)
+        }
+        motion.doOnEnd {
+            if (visit === pending && pillAnimator === motion) {
+                pillAnimator = null
+                pending.pillDone = true
+                if (pending.cardsDone) finishVisit()
+            }
+        }
+        motion.start()
+    }
+
+    private fun ownsPage(pending: Visit, id: Long, position: Int): Boolean =
+        visit === pending && pager.isShown && !ignoreAutomaticCallbacks() &&
+            pager.currentItem == position && ids().getOrNull(position) == id
+
+    private fun awaitPage(
+        pending: Visit, id: Long, position: Int, ready: () -> Boolean,
+        onReady: () -> Unit, onAborted: () -> Unit,
+    ) {
+        val gate = NavigationFrameGate(pager,
+            isValid = { ownsPage(pending, id, position) },
+            isReady = { isAligned(position) && ready() },
+            onReady = {
+                frameGate = null
+                onReady()
+            },
+            onAborted = {
+                frameGate = null
+                if (visit === pending) onAborted()
+            },
+        )
+        frameGate = gate
+        gate.await()
+    }
+
+    private fun isAligned(position: Int): Boolean {
+        if (pager.isLayoutRequested || pages.isLayoutRequested || pages.hasPendingAdapterUpdates() ||
+            pager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return false
+        val layout = pages.layoutManager ?: return false
+        val page = layout.findViewByPosition(position) ?: return false
+        // currentItem/onPageSelected are updated *before* ViewPager2 lays out the new page.
+        return page.isLaidOut && !page.isLayoutRequested && page.width > 0 &&
+            layout.getDecoratedLeft(page) == pages.paddingLeft
     }
 
     private fun finishVisit() {
         clearVisit()
-        if (!ignoreAutomaticCallbacks()) settle(pager.currentItem)
+        if (!closed && !ignoreAutomaticCallbacks()) settle(pager.currentItem)
         onThumbVisibilityChanged()
         if (desired != null) postRequest()
     }
 
     private fun clearVisit() {
-        waiting?.let(pager::removeCallbacks)
-        waiting = null
-        val previous = visit
+        val previous = visit ?: return
         visit = null
-        previous?.let { releaseColdTail(it.id) }
-        restoreInput?.let { pager.isUserInputEnabled = it }
-        restoreInput = null
+        frameGate?.cancel()
+        frameGate = null
+        animator?.cancel()
+        animator = null
+        pillAnimator?.cancel()
+        pillAnimator = null
+        tabs.settleSelection(pager.currentItem)
+        visualState?.restore(pages)
+        visualState = null
+        pages.visibility = View.VISIBLE
+        releaseColdTail(previous.id)
+        pager.isUserInputEnabled = restoreInput
         tabs.manualCentering = false
     }
 
@@ -139,21 +242,11 @@ internal class GroupPageTransition(
     }
 
     override fun onPageScrolled(position: Int, offset: Float, pixels: Int) {
-        if (closed || ignoreAutomaticCallbacks()) return
-        val pending = visit
-        if (pending != null) {
-            // Keep one capsule moving straight between the two tapped tabs, even
-            // when ViewPager2 prepositions near a non-adjacent destination.
-            val progress = ((position + offset - pending.from) / (pending.to - pending.from)).coerceIn(0f, 1f)
-            val end = tabs.selectionScrollX(pending.to)
-            tabs.scrollTo((pending.startScroll + (end - pending.startScroll) * progress).roundToInt(), 0)
-            tabs.renderPageSelection(progress)
-        } else {
-            val start = tabs.selectionScrollX(position)
-            val end = tabs.selectionScrollX(position + 1)
-            tabs.scrollTo((start + (end - start) * offset).roundToInt(), 0)
-            tabs.followSwipe(position, offset, stretch = true)
-        }
+        if (closed || visit != null || ignoreAutomaticCallbacks()) return
+        val start = tabs.selectionScrollX(position)
+        val end = tabs.selectionScrollX(position + 1)
+        tabs.scrollTo((start + (end - start) * offset).roundToInt(), 0)
+        tabs.followSwipe(position, offset, stretch = true)
     }
 
     override fun onPageSelected(position: Int) {
@@ -166,25 +259,23 @@ internal class GroupPageTransition(
     }
 
     override fun onPageScrollStateChanged(state: Int) {
-        if (closed) return
+        if (closed || visit != null) return
         if (state != ViewPager2.SCROLL_STATE_IDLE) onThumbVisibilityChanged()
-        if (state == ViewPager2.SCROLL_STATE_DRAGGING && visit == null) onDragStarted()
-        if (state == ViewPager2.SCROLL_STATE_IDLE && waiting == null) finishVisit()
+        if (state == ViewPager2.SCROLL_STATE_DRAGGING) onDragStarted()
+        if (state == ViewPager2.SCROLL_STATE_IDLE) finishVisit()
     }
 
     fun close() {
         closed = true
         pager.removeCallbacks(dispatchRequest)
         desired = null
-        if (visit != null && pager.scrollState == ViewPager2.SCROLL_STATE_SETTLING) {
-            (pager.getChildAt(0) as RecyclerView).stopScroll()
-            pager.setCurrentItem(pager.currentItem, false)
-        }
         clearVisit()
+        onThumbVisibilityChanged()
     }
 
     private companion object {
-        const val NEIGHBOR_WAIT_MS = 250L
-        const val READY_POLL_MS = 16L
+        // The pre-ViewPager scroll used FastOutSlowIn over 400 ms. Give the
+        // capsule a little more time without changing the configured card timing.
+        const val PILL_DURATION_MS = 425L
     }
 }

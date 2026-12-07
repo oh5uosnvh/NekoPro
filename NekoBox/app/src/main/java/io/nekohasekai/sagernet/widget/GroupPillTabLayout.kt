@@ -34,6 +34,9 @@ class GroupPillTabLayout @JvmOverloads constructor(
     private val indicator = RectF()
     private val swipeEnd = RectF()
     private val animationStart = RectF()
+    private val pageStart = RectF()
+    private val pageEnd = RectF()
+    private var pageSelectionCached = false
     private var activeTab: Tab? = null
     private var boldLabel: GroupTabPill? = null
     private var swipeTab: Tab? = null
@@ -60,18 +63,19 @@ class GroupPillTabLayout @JvmOverloads constructor(
         invalidate()
     }
 
-    /** The configuration pager owns the clock; the Tools strip keeps its local animator. */
+    /** A click uses fixed endpoints; drags still resolve their two live tab bounds. */
     internal fun beginPageSelection(from: Int, to: Int) {
         stopSelectionAnimation()
         activeTab = getTabAt(from)
         swipeTab = getTabAt(to)
         stretchSwipe = true
+        pageSelectionCached = bounds(activeTab, pageStart) && bounds(swipeTab, pageEnd)
         renderPageSelection(0f)
     }
 
     internal fun renderPageSelection(progress: Float) {
         swipeFraction = progress
-        showSelectedLabel(if (progress >= .5f) swipeTab ?: activeTab else activeTab)
+        // Commit the bold label in settleSelection, not mid-flight (setTypeface relayouts).
         invalidate()
     }
 
@@ -153,6 +157,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
         selectionAnimator?.cancel()
         selectionAnimator = null
         motionFraction = 1f
+        pageSelectionCached = false
     }
 
     private fun showSelectedLabel(tab: Tab?) {
@@ -178,6 +183,10 @@ class GroupPillTabLayout @JvmOverloads constructor(
     }
 
     private fun indicatorBounds(): Boolean {
+        if (pageSelectionCached) {
+            interpolate(pageStart, pageEnd, swipeFraction, indicator, stretch = true)
+            return true
+        }
         if (!bounds(activeTab, indicator)) return false
         if (bounds(swipeTab, swipeEnd)) {
             interpolate(indicator, swipeEnd, swipeFraction, indicator, stretchSwipe)

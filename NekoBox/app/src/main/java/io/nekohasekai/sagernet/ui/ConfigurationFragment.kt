@@ -692,8 +692,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 incoming?.ensureLoaded(searchQueryText, searchAcrossGroups)
                 if (searchQueryText.isNotBlank()) searchScope.updateDeleteVisibility(false)
             },
+            onPageJumped = { id -> groupFragment(id)?.adapter?.ensureLoaded(searchQueryText, searchAcrossGroups) },
             isPageReady = { id ->
-                groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true && !groupPager.isLayoutRequested
+                groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true
             },
             releaseColdTail = { groupFragment(it)?.adapter?.releaseColdTail() },
             onThumbVisibilityChanged = ::updatePageThumbVisibility,
@@ -2840,8 +2841,17 @@ class ConfigurationFragment @JvmOverloads constructor(
                 filter(query.text, query.isGlobal, membershipChanged = true)
             }
 
-            fun isPageReady(name: String, global: Boolean): Boolean =
-                appliedSearch?.query == pageQuery(name, global) && !configurationListView.hasPendingAdapterUpdates()
+            fun isPageReady(name: String, global: Boolean): Boolean {
+                val list = configurationListView
+                if (appliedSearch?.query != pageQuery(name, global) || !hasCurrentSearchResult() ||
+                    !list.isLaidOut || list.isLayoutRequested || list.hasPendingAdapterUpdates()
+                ) return false
+                if (itemCount == 0) return true
+                // A restored scroll anchor can land outside the eagerly hydrated prefix.
+                val first = layoutManager.findFirstVisibleItemPosition()
+                return first != RecyclerView.NO_POSITION &&
+                    (list.findViewHolderForAdapterPosition(first) as? ConfigurationHolder)?.isWaiting == false
+            }
 
             fun ensureLoaded(name: String, global: Boolean) {
                 val query = pageQuery(name, global)
