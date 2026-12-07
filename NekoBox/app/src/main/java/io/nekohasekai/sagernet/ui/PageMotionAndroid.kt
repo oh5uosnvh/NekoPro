@@ -48,17 +48,14 @@ internal object UiPageMotion {
     }
 }
 
-/** WindowManager takes resource IDs, not in-process Animator instances. */
+/** In-window page reveal. Never pass this alpha animation to WindowManager. */
 internal class PageWindowMotion(context: Context, durationMs: Int) {
-    private val index = durationMs / PageTransitionTiming.STEP_MS
-    val enter = resource(context, R.array.ui_page_enter_animations)
-    val exit = resource(context, R.array.ui_page_exit_animations)
-
-    private fun resource(context: Context, arrayId: Int): Int {
-        if (index == 0) return 0
-        val array = context.resources.obtainTypedArray(arrayId)
-        return try {
-            array.getResourceId(index - 1, 0)
+    val reveal: Int = if (durationMs == 0) {
+        0
+    } else {
+        val array = context.resources.obtainTypedArray(R.array.ui_page_enter_animations)
+        try {
+            array.getResourceId(durationMs / PageTransitionTiming.STEP_MS - 1, 0)
         } finally {
             array.recycle()
         }

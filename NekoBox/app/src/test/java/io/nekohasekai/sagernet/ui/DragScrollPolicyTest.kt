@@ -16,7 +16,7 @@ class DragScrollPolicyTest {
     @Test fun decimalSettingsAreValidatedAndFinite() {
         assertEquals(5.5f, DragScrollPolicy.parse("5,5")!!, 0f)
         for (value in listOf("NaN", "Infinity", "0", "11", "")) assertNull(DragScrollPolicy.parse(value))
-        assertEquals(5f, DragScrollPolicy.normalize(Float.NaN), 0f)
+        assertEquals(2.5f, DragScrollPolicy.normalize(Float.NaN), 0f)
         assertEquals(1f, DragScrollPolicy.normalize(-1f), 0f)
         assertEquals(10f, DragScrollPolicy.normalize(20f), 0f)
     }

@@ -1,5 +1,7 @@
 package io.nekohasekai.sagernet.widget
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -34,22 +36,24 @@ class GroupPillTabLayout @JvmOverloads constructor(
     private val indicator = RectF()
     private val swipeEnd = RectF()
     private val animationStart = RectF()
-    private val pageStart = RectF()
-    private val pageEnd = RectF()
-    private var pageSelectionCached = false
+    private var clipWidth = 0
+    private var clipTop = 0
+    private var clipBottom = 0
     private var activeTab: Tab? = null
-    private var boldLabel: GroupTabPill? = null
     private var swipeTab: Tab? = null
     private var swipeFraction = 0f
     private var stretchSwipe = false
     private var motionFraction = 1f
     private var selectionAnimator: ValueAnimator? = null
+    private var weightedFrom: GroupTabPill? = null
+    private var weightedTo: GroupTabPill? = null
+    private var localWeights: List<Pair<GroupTabPill, Float>>? = null
 
     internal fun settleSelection(position: Int) {
         stopSelectionAnimation()
         activeTab = getTabAt(position)
         swipeTab = null
-        showSelectedLabel(activeTab)
+        renderWeights(label(activeTab), null, 0f)
         invalidate()
     }
 
@@ -57,25 +61,22 @@ class GroupPillTabLayout @JvmOverloads constructor(
         stopSelectionAnimation()
         activeTab = getTabAt(position)
         swipeTab = if (offset > 0f) getTabAt(position + 1) else null
-        swipeFraction = offset
         stretchSwipe = stretch
-        showSelectedLabel(if (offset >= .5f) swipeTab ?: activeTab else activeTab)
-        invalidate()
+        renderPageSelection(offset)
     }
 
-    /** A click uses fixed endpoints; drags still resolve their two live tab bounds. */
+    /** The pager supplies one eased fraction for scroll, indicator and label weights. */
     internal fun beginPageSelection(from: Int, to: Int) {
         stopSelectionAnimation()
         activeTab = getTabAt(from)
         swipeTab = getTabAt(to)
         stretchSwipe = true
-        pageSelectionCached = bounds(activeTab, pageStart) && bounds(swipeTab, pageEnd)
         renderPageSelection(0f)
     }
 
     internal fun renderPageSelection(progress: Float) {
-        swipeFraction = progress
-        // Commit the bold label in settleSelection, not mid-flight (setTypeface relayouts).
+        swipeFraction = progress.coerceIn(0f, 1f)
+        renderWeights(label(activeTab), label(swipeTab), swipeFraction)
         invalidate()
     }
 
@@ -137,39 +138,77 @@ class GroupPillTabLayout @JvmOverloads constructor(
     internal fun animateSelection(position: Int, duration: Long) {
         val target = getTabAt(position) ?: return
         if (target === activeTab && swipeTab == null) return
-        val hasStart = indicatorBounds()
-        if (hasStart) animationStart.set(indicator)
-        settleSelection(position)
-        if (!hasStart) return
-        motionFraction = 0f
-        selectionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration
-            interpolator = FastOutSlowInInterpolator()
-            addUpdateListener {
-                motionFraction = it.animatedFraction
-                invalidate()
-            }
-            start()
+        if (!indicatorBounds()) {
+            settleSelection(position)
+            return
         }
+        // Tools/Private DNS own a local clock. Start from the actually painted indicator
+        // and label weights in case another selection interrupted their transition.
+        animationStart.set(indicator)
+        val targetLabel = label(target)
+        val starts = ArrayList<Pair<GroupTabPill, Float>>(3)
+        for (index in 0 until tabCount) {
+            val pill = label(getTabAt(index)) ?: continue
+            if (pill === targetLabel || pill.selectionWeight > 0f) starts.add(pill to pill.selectionWeight)
+        }
+        stopSelectionAnimation()
+        localWeights = starts
+        activeTab = target
+        swipeTab = null
+        motionFraction = 0f
+        val motion = ValueAnimator.ofFloat(0f, 1f)
+        selectionAnimator = motion
+        motion.duration = duration
+        motion.interpolator = FastOutSlowInInterpolator()
+        motion.addUpdateListener {
+            val progress = it.animatedFraction
+            motionFraction = progress
+            for (index in starts.indices) {
+                val (pill, weight) = starts[index]
+                val end = if (pill === targetLabel) 1f else 0f
+                pill.renderSelectionWeight(weight + (end - weight) * progress)
+            }
+            invalidate()
+        }
+        motion.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (selectionAnimator !== motion) return
+                selectionAnimator = null
+                settleSelection(position)
+            }
+        })
+        motion.start()
     }
 
     private fun stopSelectionAnimation() {
-        selectionAnimator?.cancel()
+        val motion = selectionAnimator
         selectionAnimator = null
+        motion?.cancel()
         motionFraction = 1f
-        pageSelectionCached = false
     }
 
-    private fun showSelectedLabel(tab: Tab?) {
-        val label = tab?.customView as? GroupTabPill
-        if (boldLabel === label) return
-        boldLabel?.showSelected(false)
-        label?.showSelected(true)
-        boldLabel = label
+    private fun label(tab: Tab?) = tab?.customView as? GroupTabPill
+
+    private fun renderWeights(from: GroupTabPill?, to: GroupTabPill?, fraction: Float) {
+        localWeights?.let { starts ->
+            for (index in starts.indices) {
+                val pill = starts[index].first
+                if (pill !== from && pill !== to) pill.renderSelectionWeight(0f)
+            }
+        }
+        localWeights = null
+        val oldFrom = weightedFrom
+        val oldTo = weightedTo
+        if (oldFrom !== from && oldFrom !== to) oldFrom?.renderSelectionWeight(0f)
+        if (oldTo !== from && oldTo !== to) oldTo?.renderSelectionWeight(0f)
+        from?.renderSelectionWeight(if (to == null || from === to) 1f else 1f - fraction)
+        if (from !== to) to?.renderSelectionWeight(fraction)
+        weightedFrom = from
+        weightedTo = to
     }
 
     private fun bounds(tab: Tab?, out: RectF): Boolean {
-        val label = tab?.customView as? GroupTabPill ?: return false
+        val label = label(tab) ?: return false
         val view = tab.view
         val row = getChildAt(0)
         if (view.parent !== row || label.width <= 0 || label.height <= 0) return false
@@ -183,10 +222,8 @@ class GroupPillTabLayout @JvmOverloads constructor(
     }
 
     private fun indicatorBounds(): Boolean {
-        if (pageSelectionCached) {
-            interpolate(pageStart, pageEnd, swipeFraction, indicator, stretch = true)
-            return true
-        }
+        // Use the current row geometry. These are plain coordinate reads, not text
+        // measurements; a real relayout (e.g. resize or rename) cannot leave stale endpoints.
         if (!bounds(activeTab, indicator)) return false
         if (bounds(swipeTab, swipeEnd)) {
             interpolate(indicator, swipeEnd, swipeFraction, indicator, stretchSwipe)
@@ -221,10 +258,19 @@ class GroupPillTabLayout @JvmOverloads constructor(
         paint.color = surface
         canvas.drawRoundRect(track, radius, radius, paint)
 
+        if (clipWidth != track.width().toInt() || clipTop != row.top || clipBottom != row.bottom) {
+            clipWidth = track.width().toInt()
+            clipTop = row.top
+            clipBottom = row.bottom
+            path.rewind()
+            path.addRoundRect(0f, track.top, clipWidth.toFloat(), track.bottom, radius, radius, Path.Direction.CW)
+        }
         val stripSave = canvas.save()
-        path.rewind()
-        path.addRoundRect(track, radius, radius, Path.Direction.CW)
+        // Reuse the same rounded path as the viewport scrolls. A clip retains the
+        // current transform, so restore content coordinates before drawing the children.
+        canvas.translate(track.left, 0f)
         canvas.clipPath(path)
+        canvas.translate(-track.left, 0f)
         if (indicatorBounds()) {
             paint.color = accent
             val selectionRadius = indicator.height() / 2f

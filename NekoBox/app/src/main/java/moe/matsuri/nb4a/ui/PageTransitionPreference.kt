@@ -18,8 +18,7 @@ class PageTransitionPreference @JvmOverloads constructor(context: Context, attrs
     init {
         summaryProvider = SummaryProvider<PageTransitionPreference> {
             val duration = DataStore.pageTransitionDurationMs
-            if (duration == 0) context.getString(R.string.ui_page_transition_off)
-            else context.getString(R.string.ui_page_transition_summary, duration)
+            context.getString(R.string.ui_page_transition_summary, duration)
         }
     }
 
@@ -37,7 +36,7 @@ class PageTransitionPreference @JvmOverloads constructor(context: Context, attrs
             addView(input, FrameLayout.LayoutParams(-1, -2))
         }
         val help = context.getString(R.string.ui_page_transition_help,
-            PageTransitionTiming.MAX_MS, PageTransitionTiming.STEP_MS)
+            PageTransitionTiming.MIN_MS, PageTransitionTiming.MAX_MS, PageTransitionTiming.STEP_MS)
         val dialog = MaterialAlertDialogBuilder(context).setTitle(title)
             .setMessage(help).setView(content)
             .setPositiveButton(R.string.save, null)

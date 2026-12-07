@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.ui
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
@@ -63,12 +65,12 @@ class ConfigurationGroupMotionInstrumentedTest {
     }
 
     @Test fun neighboringAndDistantTapsFadeCardsAndSlideTheCapsule() = withFixture { scenario, f ->
-        var hiddenAtJump = false
-        var alignedHiddenFrames = 0
+        var coveredAtJump = false
+        var alignedCoveredFrames = 0
         scenario.onActivity {
             f.onSelected = { position ->
                 if (position == 1) {
-                    hiddenAtJump = f.pages.visibility == View.INVISIBLE &&
+                    coveredAtJump = f.transition.outgoingAlpha == 255 &&
                         f.strip.selectedTabPosition == 0 && f.thumbSuppression.last()
                 }
             }
@@ -78,17 +80,22 @@ class ConfigurationGroupMotionInstrumentedTest {
                 if (f.transition.isActive && f.pager.currentItem == 1 &&
                     f.pages.layoutManager?.findViewByPosition(1)?.left == 0 && !f.ready
                 ) {
-                    assertEquals(View.INVISIBLE, f.pages.visibility)
+                    assertEquals(255, f.transition.outgoingAlpha)
+                    assertEquals(1f, f.transition.outgoingScale, 0f)
+                    assertEquals(View.VISIBLE, f.pages.visibility)
+                    assertEquals(1f, f.pages.alpha, 0f)
                     assertEquals(0, f.strip.selectedTabPosition)
-                    if (++alignedHiddenFrames == 2) f.ready = true
+                    assertEquals(Color.BLUE, f.renderedCenter())
+                    if (++alignedCoveredFrames == 2) f.ready = true
                 }
             }
             assertTrue(f.strip.getTabAt(1)!!.view.performClick())
         }
         waitUntil(scenario) { !f.transition.isActive && f.settled.lastOrNull() == 1 }
         scenario.onActivity {
-            assertTrue("The tap must jump while the cards are hidden", hiddenAtJump)
-            assertEquals(2, alignedHiddenFrames)
+            assertTrue("The mounted target must already be covered by the outgoing cards", coveredAtJump)
+            assertEquals(2, alignedCoveredFrames)
+            assertEquals(Color.GREEN, f.renderedCenter())
             f.onFrame = {}
             assertEquals(listOf(2L to false), f.preparations)
             f.assertTap(0, 1)
@@ -97,7 +104,7 @@ class ConfigurationGroupMotionInstrumentedTest {
             // Same-frame requests and requests made at the distant jump retain just the last ID.
             f.onSelected = { position ->
                 if (position == 5) {
-                    assertEquals(View.INVISIBLE, f.pages.visibility)
+                    assertEquals(255, f.transition.outgoingAlpha)
                     assertEquals(1, f.strip.selectedTabPosition)
                     for (tab in listOf(4, 2, 4, 3)) f.strip.getTabAt(tab)!!.view.performClick()
                 }
@@ -114,41 +121,77 @@ class ConfigurationGroupMotionInstrumentedTest {
         }
     }
 
-    @Test fun zeroDurationSkipsTransformsAndClosingDiscardsTheQueuedRequest() = withFixture(duration = 0) { scenario, f ->
-        scenario.onActivity { f.strip.getTabAt(1)!!.view.performClick() }
-        waitUntil(scenario) { f.transition.isActive && f.pager.currentItem == 1 }
-        scenario.onActivity {
-            assertEquals(View.INVISIBLE, f.pages.visibility)
-            assertEquals(1f, f.pages.alpha, 0f)
-            assertEquals(1f, f.pages.scaleX, 0f)
-            assertEquals(0, f.strip.selectedTabPosition)
-            f.ready = true
+    @Test fun disabledMotionSwapsAtomicallyAndCloseDiscardsTheQueuedRequest() =
+        withFixture(effectiveDurationMs = 0) { scenario, f ->
+            scenario.onActivity {
+                f.onFrame = {
+                    if (f.transition.isActive && f.pager.currentItem == 1 &&
+                        f.pages.layoutManager?.findViewByPosition(1)?.left == 0 && !f.ready
+                    ) {
+                        assertEquals(Color.BLUE, f.renderedCenter())
+                        f.ready = true
+                    }
+                }
+                f.strip.getTabAt(1)!!.view.performClick()
+            }
+            waitUntil(scenario) { !f.transition.isActive && f.settled.lastOrNull() == 1 }
+            scenario.onActivity {
+                f.assertTap(0, 1)
+                assertEquals(Color.GREEN, f.renderedCenter())
+                f.ready = false
+                f.onFrame = {}
+                f.strip.getTabAt(5)!!.view.performClick()
+            }
+            waitUntil(scenario) { f.transition.isActive && f.pager.currentItem == 5 }
+            scenario.onActivity {
+                f.strip.getTabAt(2)!!.view.performClick()
+                f.close()
+                assertFalse(f.transition.isActive)
+                assertFalse(f.thumbSuppression.last())
+                assertEquals(listOf(2L, 6L), f.released)
+                f.assertRestored()
+            }
+            waitUntil(scenario) { f.pager.currentItem == 5 && !f.transition.isActive }
         }
-        waitUntil(scenario) { !f.transition.isActive && f.settled.lastOrNull() == 1 }
+
+    @Test fun distantReadinessTimeoutRollsBackUnderTheSameCover() = withFixture { scenario, f ->
+        var rollbacks = 0
         scenario.onActivity {
-            f.assertTap(0, 1)
-            f.ready = false
-            f.strip.getTabAt(5)!!.view.performClick()
+            f.readyIds.add(1L)
+            f.onSelected = { position ->
+                if (position == 0) {
+                    assertEquals(255, f.transition.outgoingAlpha)
+                    assertEquals(0, f.strip.selectedTabPosition)
+                    rollbacks++
+                }
+            }
+            f.transition.requestAfterPageSlide(6L)
+            assertEquals(5, f.pager.currentItem)
+            assertEquals(255, f.transition.outgoingAlpha)
         }
-        waitUntil(scenario) { f.transition.isActive && f.pager.currentItem == 5 }
+        waitUntil(scenario) { !f.transition.isActive && f.pager.currentItem == 0 }
         scenario.onActivity {
-            f.strip.getTabAt(2)!!.view.performClick()
-            f.close()
-            assertFalse(f.transition.isActive)
-            assertFalse(f.thumbSuppression.last())
-            assertEquals(listOf(2L, 6L), f.released)
+            assertEquals(1, rollbacks)
+            assertEquals(listOf(6L), f.released)
+            assertTrue(f.offsets.all { it == 0f })
+            assertTrue(f.frames.all { it.outgoingAlpha == 255 })
+            assertEquals(Color.BLUE, f.renderedCenter())
             f.assertRestored()
         }
     }
 
-    private data class Frame(val page: Int, val alpha: Float, val scale: Float, val scroll: Int, val selected: Int)
+    private data class Frame(
+        val page: Int, val alpha: Float, val scale: Float, val scroll: Int, val selected: Int,
+        val outgoingAlpha: Int, val outgoingScale: Float,
+    )
 
-    private class Fixture(host: MainActivity) {
+    private class Fixture(host: MainActivity, effectiveDurationMs: Int?) {
         val ids = (1L..6L).toList()
         val strip = GroupPillTabLayout(host).apply { tabMode = TabLayout.MODE_SCROLLABLE }
         val pager = ViewPager2(host).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR; offscreenPageLimit = 1 }
         val pages = pager.getChildAt(0) as RecyclerView
-        val expectAnimation = host.pageTransitionDurationMs() > 0
+        val duration = effectiveDurationMs ?: host.pageTransitionDurationMs()
+        val expectAnimation = duration > 0
         val preparations = mutableListOf<Pair<Long, Boolean>>()
         val settled = mutableListOf<Int>()
         val released = mutableListOf<Long>()
@@ -158,6 +201,7 @@ class ConfigurationGroupMotionInstrumentedTest {
         var onSelected: (Int) -> Unit = {}
         var onFrame: () -> Unit = {}
         var ready = false
+        val readyIds = mutableSetOf<Long>()
         lateinit var transition: GroupPageTransition
             private set
 
@@ -182,7 +226,7 @@ class ConfigurationGroupMotionInstrumentedTest {
             host.findViewById<ViewGroup>(android.R.id.content).addView(frame, ViewGroup.LayoutParams(-1, -2))
             transition = GroupPageTransition(pager, strip, { ids }, { settled.add(it) }, { false },
                 preparePage = { id, distant -> preparations.add(id to distant) },
-                isPageReady = { ready }, releaseColdTail = { released.add(it) },
+                isPageReady = { ready || it in readyIds }, durationMs = { duration }, releaseColdTail = { released.add(it) },
                 onThumbVisibilityChanged = {
                     thumbSuppression.add(transition.isActive || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE)
                 })
@@ -199,7 +243,10 @@ class ConfigurationGroupMotionInstrumentedTest {
             frame.viewTreeObserver.addOnPreDrawListener {
                 onFrame()
                 if (transition.isActive && pages.visibility == View.VISIBLE) {
-                    frames.add(Frame(pager.currentItem, pages.alpha, pages.scaleX, strip.scrollX, strip.selectedTabPosition))
+                    val frame = Frame(pager.currentItem, pages.alpha, pages.scaleX, strip.scrollX,
+                        strip.selectedTabPosition, transition.outgoingAlpha, transition.outgoingScale)
+                    frames.add(frame)
+                    assertTrue("Both card layers are invisible: $frame", frame.alpha > 0f || frame.outgoingAlpha > 0)
                     assertEquals(0f, pages.translationX, 0f)
                     assertTrue(thumbSuppression.last())
                 }
@@ -210,22 +257,33 @@ class ConfigurationGroupMotionInstrumentedTest {
         fun assertTap(from: Int, to: Int) {
             assertTrue("Tap drove a horizontal pager scroll", offsets.all { it == 0f })
             if (expectAnimation) {
-                val exit = frames.filter { it.page == from && it.selected == from && it.alpha > 0f && it.alpha < 1f }
-                val enter = frames.filter { it.page == to && it.selected == from && it.alpha > 0f && it.alpha < 1f }
-                assertTrue("Missing shrink/fade frames for $from → $to", exit.any { it.scale < 1f })
-                assertTrue("Missing grow/fade frames for $from → $to", enter.any { it.scale < 1f })
+                val tap = frames.filter { it.page == to && it.selected == from }
+                assertTrue("Missing simultaneous shrink/fade + grow/fade for $from → $to: $tap", tap.any {
+                    it.outgoingAlpha in 1..254 && it.outgoingScale < 1f && it.alpha > 0f && it.scale < 1f
+                })
+                assertTrue("Incoming layer never fades", tap.any { it.alpha > 0f && it.alpha < 1f })
                 val start = strip.selectionScrollX(from)
                 val end = strip.selectionScrollX(to)
                 assertTrue("Fixture tabs do not require scrolling", start < end)
-                val intermediate = (exit + enter).map { it.scroll }.distinct().filter { it > start && it < end }
+                val intermediate = tap.map { it.scroll }.distinct().filter { it > start && it < end }
                 assertTrue("Capsule viewport snapped: $intermediate", intermediate.size >= 2)
                 assertEquals(intermediate.sorted(), intermediate)
-            } else assertTrue(frames.all { it.alpha == 1f && it.scale == 1f })
+            } else assertTrue(frames.all { it.alpha == 1f && it.scale == 1f && it.outgoingAlpha == 255 })
             assertFalse(thumbSuppression.last())
             assertRestored()
         }
 
+        fun renderedCenter(): Int {
+            val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            return try {
+                pager.draw(Canvas(bitmap).apply { translate(-pager.width / 2f, -pager.height / 2f) })
+                bitmap.getPixel(0, 0)
+            } finally { bitmap.recycle() }
+        }
+
         fun assertRestored() {
+            assertEquals(0, transition.outgoingAlpha)
+            assertFalse(strip.manualCentering)
             assertEquals(View.VISIBLE, pages.visibility)
             assertEquals(1f, pages.alpha, 0f)
             assertEquals(1f, pages.scaleX, 0f)
@@ -240,17 +298,17 @@ class ConfigurationGroupMotionInstrumentedTest {
         }
     }
 
-    private fun withFixture(duration: Int = 400, run: (ActivityScenario<MainActivity>, Fixture) -> Unit) {
+    private fun withFixture(effectiveDurationMs: Int? = null, run: (ActivityScenario<MainActivity>, Fixture) -> Unit) {
         if (Build.VERSION.SDK_INT >= 33) {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
         }
         val savedDuration = DataStore.pageTransitionDurationMs
-        DataStore.pageTransitionDurationMs = duration
+        DataStore.pageTransitionDurationMs = 400
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var fixture: Fixture
-                scenario.onActivity { fixture = Fixture(it) }
+                scenario.onActivity { fixture = Fixture(it, effectiveDurationMs) }
                 waitUntil(scenario) { fixture.pager.isLaidOut && !fixture.strip.isLayoutRequested }
                 try { run(scenario, fixture) } finally { scenario.onActivity { fixture.close() } }
             }

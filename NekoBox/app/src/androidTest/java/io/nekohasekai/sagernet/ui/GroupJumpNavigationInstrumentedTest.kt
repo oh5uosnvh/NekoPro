@@ -1,9 +1,11 @@
 package io.nekohasekai.sagernet.ui
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.Intent
 import android.graphics.Matrix
 import android.os.Build
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.animation.AnimationUtils
 import android.view.animation.Transformation
@@ -11,46 +13,104 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.GroupManager
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.ui.profile.SocksSettingsActivity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class GroupJumpNavigationInstrumentedTest {
-    @Test fun activityPagesGrowAndFadeInOrShrinkAndFadeOutAtEverySupportedDuration() {
+    @Test fun inWindowRevealGrowsAndFadesAtEverySupportedDuration() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val off = PageWindowMotion(context, 0)
-        assertEquals(0, off.enter)
-        assertEquals(0, off.exit)
-        for (ms in PageTransitionTiming.STEP_MS..PageTransitionTiming.MAX_MS step PageTransitionTiming.STEP_MS) {
-            val resources = PageWindowMotion(context, ms)
-            for ((enter, resId) in listOf(true to resources.enter, false to resources.exit)) {
-                val animation = AnimationUtils.loadAnimation(context, resId)
-                animation.initialize(320, 640, 320, 640)
-                val start = 1000L
-                animation.startTime = start
-                assertEquals(ms.toLong(), animation.computeDurationHint())
-                for (offset in listOf(0L, ms / 4L, ms / 2L, ms.toLong())) {
-                    val transform = Transformation()
-                    animation.getTransformation(start + offset, transform)
-                    val matrix = FloatArray(9).also(transform.matrix::getValues)
-                    val fraction = offset.toFloat() / ms
-                    val progress = UiPageMotion.progress(fraction)
-                    val scale = UiPageMotion.scale(if (enter) progress else 1f - progress)
-                    val alpha = if (enter) UiPageMotion.incomingAlpha(fraction) else 1f - progress
-                    assertEquals(scale, matrix[Matrix.MSCALE_X], .001f)
-                    assertEquals(scale, matrix[Matrix.MSCALE_Y], .001f)
-                    assertEquals((1f - scale) * 160f, matrix[Matrix.MTRANS_X], .2f)
-                    assertEquals((1f - scale) * 320f, matrix[Matrix.MTRANS_Y], .4f)
-                    assertEquals(alpha, transform.alpha, .035f)
+        assertEquals(0, PageWindowMotion(context, 0).reveal)
+        assertEquals(R.anim.ui_page_content_enter, PageWindowMotion(context, 375).reveal)
+        for (ms in PageTransitionTiming.MIN_MS..PageTransitionTiming.MAX_MS step PageTransitionTiming.STEP_MS) {
+            val resId = PageWindowMotion(context, ms).reveal
+            val animation = AnimationUtils.loadAnimation(context, resId)
+            animation.initialize(320, 640, 320, 640)
+            val start = 1000L
+            animation.startTime = start
+            assertEquals(ms.toLong(), animation.computeDurationHint())
+            for (offset in listOf(0L, ms / 4L, ms / 2L, ms.toLong())) {
+                val transform = Transformation()
+                animation.getTransformation(start + offset, transform)
+                val matrix = FloatArray(9).also(transform.matrix::getValues)
+                val fraction = offset.toFloat() / ms
+                val scale = UiPageMotion.scale(UiPageMotion.progress(fraction))
+                val alpha = .65f + .35f * UiPageMotion.incomingAlpha(fraction)
+                assertEquals(scale, matrix[Matrix.MSCALE_X], .001f)
+                assertEquals(scale, matrix[Matrix.MSCALE_Y], .001f)
+                assertEquals((1f - scale) * 160f, matrix[Matrix.MTRANS_X], .2f)
+                assertEquals((1f - scale) * 320f, matrix[Matrix.MTRANS_Y], .4f)
+                assertEquals(alpha, transform.alpha, .035f)
+            }
+        }
+    }
+
+    @Test fun handoffAnimationDoesNotTransformTheActivitySurface() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val animation = AnimationUtils.loadAnimation(context, R.anim.ui_activity_opaque_handoff)
+        animation.initialize(320, 640, 320, 640)
+        assertEquals(0L, animation.computeDurationHint())
+        animation.startTime = 1000L
+        val transform = Transformation()
+        animation.getTransformation(1000L, transform)
+        assertEquals(1f, transform.alpha, 0f)
+        assertTrue(transform.matrix.isIdentity)
+    }
+
+    @Test fun groupRouteAndProfileEditorsRevealOnlyContentOnOpenAndBack() {
+        grantNotificationPermission()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val savedDuration = DataStore.pageTransitionDurationMs
+        DataStore.pageTransitionDurationMs = 1000
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { assertTrue(it.findViewById<View>(android.R.id.content).isShown) }
+                assumeTrue(instrumentation.targetContext.pageMotionEnabled())
+                val reveals = LinkedBlockingQueue<Pair<Class<*>, Boolean>>()
+                val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+                val callback = ActivityLifecycleCallback { activity, stage ->
+                    if (stage == Stage.RESUMED) {
+                        val window = activity.window
+                        val content = activity.findViewById<View>(android.R.id.content)
+                        val onlyContentMoves = content?.animation?.computeDurationHint() == 1000L &&
+                            window.attributes.alpha == 1f && window.decorView.alpha == 1f &&
+                            window.decorView.animation == null
+                        reveals.add(activity.javaClass to onlyContentMoves)
+                    }
+                }
+                instrumentation.runOnMainSync { monitor.addLifecycleCallback(callback) }
+                try {
+                    for (editor in listOf(GroupSettingsActivity::class.java, RouteSettingsActivity::class.java,
+                        SocksSettingsActivity::class.java)) {
+                        scenario.onActivity { host ->
+                            if (editor == GroupSettingsActivity::class.java) host.launchNewGroup()
+                            else host.startActivity(Intent(host, editor))
+                        }
+                        assertEquals("editor open", editor to true, reveals.poll(5, TimeUnit.SECONDS))
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        assertEquals("return from ${editor.simpleName}", MainActivity::class.java to true,
+                            reveals.poll(5, TimeUnit.SECONDS))
+                    }
+                } finally {
+                    instrumentation.runOnMainSync { monitor.removeLifecycleCallback(callback) }
                 }
             }
+        } finally {
+            DataStore.pageTransitionDurationMs = savedDuration
         }
     }
 

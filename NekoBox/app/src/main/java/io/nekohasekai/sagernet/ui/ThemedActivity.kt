@@ -4,6 +4,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.animation.Animation
+import android.view.animation.AnimationUtils
 import android.widget.TextView
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
@@ -27,6 +30,11 @@ abstract class ThemedActivity : AppCompatActivity,
     var uiMode = 0
     open val isDialog = false
 
+    private var revealPageOnResume = false
+    private var launchedOpaquePage = false
+    private var coveredByOpaquePage = false
+    private var pageReveal: Animation? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         if (!isDialog) {
             Theme.apply(this)
@@ -36,10 +44,8 @@ abstract class ThemedActivity : AppCompatActivity,
         Theme.applyNightTheme()
 
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 34) {
-            val motion = PageWindowMotion(this, pageTransitionDurationMs())
-            // Register on the destination for opening, including Activity Result launches.
-            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, motion.enter, motion.exit)
+        if (!isDialog) {
+            revealPageOnResume = savedInstanceState == null && intent.getBooleanExtra(EXTRA_REVEAL_PAGE, false)
         }
         io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot.created(this, savedInstanceState)
 
@@ -81,37 +87,68 @@ abstract class ThemedActivity : AppCompatActivity,
 
     override fun onResume() {
         super.onResume()
-        // Refresh before a system Back gesture; finish() also handles preferences changed in this page.
-        if (Build.VERSION.SDK_INT >= 34) updateCloseTransition()
-    }
-
-    @androidx.annotation.RequiresApi(34)
-    private fun updateCloseTransition() {
+        val reveal = revealPageOnResume || coveredByOpaquePage
+        revealPageOnResume = false
+        launchedOpaquePage = false
+        coveredByOpaquePage = false
+        if (!reveal || isFinishing) return
         val motion = PageWindowMotion(this, pageTransitionDurationMs())
-        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, motion.enter, motion.exit)
+        if (motion.reveal != 0) {
+            // android.R.id.content includes the page toolbar and bottom bar, but not the
+            // opaque themed window background or the system status/navigation icons.
+            findViewById<View>(android.R.id.content)?.let { content ->
+                val animation = AnimationUtils.loadAnimation(this, motion.reveal)
+                pageReveal = animation
+                content.startAnimation(animation)
+            }
+        }
     }
 
-    @Suppress("DEPRECATION")
+    override fun onPause() {
+        if (pageReveal != null) {
+            findViewById<View>(android.R.id.content)?.let { content ->
+                if (content.animation === pageReveal) content.clearAnimation()
+            }
+            pageReveal = null
+        }
+        super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // A mere pause (e.g. a floating window) must not replay the current page reveal.
+        coveredByOpaquePage = launchedOpaquePage
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        revealPageOnResume = false
+        launchedOpaquePage = false
+        coveredByOpaquePage = false
+    }
+
+    private fun isFullScreenPageLaunch(intent: Intent, options: Bundle?): Boolean {
+        val component = intent.component ?: return false
+        if (isDialog || options != null || component.packageName != packageName ||
+            intent.flags and (Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0
+        ) return false
+        return try {
+            val target = classLoader.loadClass(component.className)
+            ThemedActivity::class.java.isAssignableFrom(target) && target != SwitchActivity::class.java
+        } catch (_: ClassNotFoundException) {
+            false
+        }
+    }
+
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        super.startActivityForResult(intent, requestCode, options)
-        // Every in-app editor uses an explicit component, including Fragment/ActivityResult callers.
-        // Leave document pickers, permission UIs, and other apps to the system.
-        if (Build.VERSION.SDK_INT < 34 && options == null && intent.component?.packageName == packageName &&
-            intent.flags and (Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NEW_TASK) == 0
-        ) {
-            val motion = PageWindowMotion(this, pageTransitionDurationMs())
-            overridePendingTransition(motion.enter, motion.exit)
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    override fun finish() {
-        if (Build.VERSION.SDK_INT >= 34 && !isFinishing) updateCloseTransition()
-        super.finish()
-        if (Build.VERSION.SDK_INT < 34) {
-            val motion = PageWindowMotion(this, pageTransitionDurationMs())
-            overridePendingTransition(motion.enter, motion.exit)
-        }
+        val reveal = isFullScreenPageLaunch(intent, options)
+        val launchIntent = if (reveal) Intent(intent)
+            .putExtra(EXTRA_REVEAL_PAGE, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        else intent
+        super.startActivityForResult(launchIntent, requestCode, options)
+        if (reveal) launchedOpaquePage = true
     }
 
     override fun setTheme(resId: Int) {
@@ -185,5 +222,9 @@ abstract class ThemedActivity : AppCompatActivity,
     }
 
     internal open fun snackbarInternal(text: CharSequence): Snackbar = throw NotImplementedError()
+
+    private companion object {
+        const val EXTRA_REVEAL_PAGE = "io.nekohasekai.sagernet.extra.REVEAL_PAGE"
+    }
 
 }

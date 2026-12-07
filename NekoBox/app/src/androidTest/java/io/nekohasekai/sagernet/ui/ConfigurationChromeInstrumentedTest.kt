@@ -186,8 +186,8 @@ class ConfigurationChromeInstrumentedTest {
         layout(strip, 960, 160)
         val shortLabel = short.customView as GroupTabPill
         val longLabel = long.customView as GroupTabPill
-        assertTrue(shortLabel.typeface.isBold)
-        assertFalse(longLabel.typeface.isBold)
+        assertEquals(1f, shortLabel.selectionWeight, 0f)
+        assertEquals(0f, longLabel.selectionWeight, 0f)
         val attr = context.obtainStyledAttributes(intArrayOf(R.attr.colorMaterial300))
         val accent = try { attr.getColor(0, Color.TRANSPARENT) } finally { attr.recycle() }
         fun accentWidth(): Int {
@@ -204,13 +204,78 @@ class ConfigurationChromeInstrumentedTest {
         layout(strip, 960, 160)
         val end = accentWidth()
         assertTrue(start > 0 && start < middle && middle < end)
-        assertFalse(shortLabel.typeface.isBold)
-        assertTrue(longLabel.typeface.isBold)
+        assertEquals(0f, shortLabel.selectionWeight, 0f)
+        assertEquals(1f, longLabel.selectionWeight, 0f)
         val frame = draw(strip)
         val row = strip.getChildAt(0)
         assertEquals(ContextCompat.getColor(context, R.color.pre26_card_surface),
             frame.getPixel(row.right - row.height, row.top + row.height / 2))
         frame.recycle()
+    }
+
+    @Test fun tapAndSwipeBlendLabelsWithoutLayoutOrChangingTabSelection() = onMain { context ->
+        val strip = configurationStrip(context)
+        val name = "Fallback 汉字 👩‍💻 العربية with a very long suffix"
+        val tabs = listOf("MMMMM", name, "Independent").map { label ->
+            strip.newTab().apply { GroupTabPill.bindTab(this, label, limitGroupName = label == name) }
+                .also { strip.addTab(it, strip.tabCount == 0) }
+        }
+        strip.settleSelection(0)
+        layout(strip, 960, 160)
+        val labels = tabs.map { it.customView as GroupTabPill }
+        val row = strip.getChildAt(0)
+        val views = listOf(strip, row) + tabs.map { it.view } + labels
+        val widths = views.map { it.measuredWidth }
+        val range = strip.scrollRange()
+        val faces = labels.map { it.typeface }
+        fun assertFrame(origin: Float, target: Float, other: Float = 0f) {
+            assertEquals(listOf(origin, target, other), labels.map { it.selectionWeight })
+            assertEquals(widths, views.map { it.measuredWidth })
+            assertFalse("visual progress requested layout", views.any { it.isLayoutRequested })
+            assertEquals(range, strip.scrollRange())
+            assertEquals(faces, labels.map { it.typeface })
+            assertEquals(0, strip.selectedTabPosition)
+            assertTrue(tabs[0].view.isSelected)
+            assertFalse(tabs[1].view.isSelected)
+            assertEquals(name, tabs[1].view.contentDescription.toString())
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, labels[1].importantForAccessibility)
+            val node = tabs[0].view.createAccessibilityNodeInfo()
+            try { assertTrue(node.isSelected) } finally { node.recycle() }
+        }
+        fun ink(label: GroupTabPill): Int {
+            val frame = draw(label)
+            var alpha = 0
+            for (y in 0 until frame.height) for (x in 0 until frame.width) {
+                alpha += Color.alpha(frame.getPixel(x, y))
+            }
+            frame.recycle()
+            return alpha
+        }
+
+        val boldInk = ink(labels[0])
+        strip.beginPageSelection(0, 1)
+        assertFrame(1f, 0f)
+        assertTrue("fallback label has no glyphs", ink(labels[1]) > 0)
+        strip.renderPageSelection(.25f)
+        assertFrame(.75f, .25f)
+        val earlyInk = ink(labels[0])
+        strip.renderPageSelection(.75f)
+        assertFrame(.25f, .75f)
+        val lateInk = ink(labels[0])
+        strip.renderPageSelection(1f)
+        assertFrame(0f, 1f)
+        val regularInk = ink(labels[0])
+        assertTrue("ink progression $boldInk, $earlyInk, $lateInk, $regularInk",
+            boldInk > earlyInk && earlyInk > lateInk && lateInk > regularInk)
+
+        strip.followSwipe(0, .375f, stretch = true)
+        assertFrame(.625f, .375f)
+        strip.followSwipe(1, .25f, stretch = true)
+        assertFrame(0f, .75f, .25f)
+        strip.followSwipe(0, .125f)
+        assertFrame(.875f, .125f)
+        strip.settleSelection(0)
+        assertFrame(1f, 0f)
     }
 
     @Test fun configurationNavigationStretchesBetweenEqualWidthsWithoutEdgePlaceholders() = onMain { context ->

@@ -135,8 +135,8 @@ tasks.register<Exec>("ensureGeoAssets") {
 tasks.named("preBuild") {
     dependsOn("ensureGeoAssets")
 }
-// WindowManager accepts only resource IDs. Generate the 25 ms duration steps from
-// the same enter/exit pair used by the activity theme instead of duplicating its curves.
+// Generate the in-window reveal at 25 ms steps, retaining the duration/25 - 1 index.
+// This resource animates only content, never the activity surface.
 abstract class GeneratePageWindowAnimations : DefaultTask() {
     @get:org.gradle.api.tasks.InputFiles
     @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)
@@ -158,7 +158,7 @@ abstract class GeneratePageWindowAnimations : DefaultTask() {
             appendLine("<resources>")
             for (template in templates.files.sortedBy { it.name }) {
                 val source = template.readText()
-                val defaultMs = 300
+                val defaultMs = 375
                 val duration = Regex("android:duration=\"(\\d+)\"")
                 val direction = template.nameWithoutExtension.substringAfterLast('_')
                 appendLine("    <array name=\"ui_page_${direction}_animations\">")
@@ -180,7 +180,7 @@ abstract class GeneratePageWindowAnimations : DefaultTask() {
 }
 
 val generatePageWindowAnimations = tasks.register<GeneratePageWindowAnimations>("generatePageWindowAnimations") {
-    templates.from("src/main/res/anim/ui_unified_activity_enter.xml", "src/main/res/anim/ui_unified_activity_exit.xml")
+    templates.from("src/main/res/anim/ui_page_content_enter.xml")
     timings.set((25..1000 step 25).toList())
     outputDirectory.set(layout.buildDirectory.dir("generated/res/pageWindowAnimations"))
 }

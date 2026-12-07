@@ -4,7 +4,7 @@ package io.nekohasekai.sagernet.ui
 object DragScrollPolicy {
     const val MIN = 1f
     const val MAX = 10f
-    const val DEFAULT = 5f
+    const val DEFAULT = 2.5f
 
     fun normalize(value: Float): Float = if (value.isFinite()) value.coerceIn(MIN, MAX) else DEFAULT
     fun parse(text: String): Float? = text.trim().replace(',', '.').toFloatOrNull()

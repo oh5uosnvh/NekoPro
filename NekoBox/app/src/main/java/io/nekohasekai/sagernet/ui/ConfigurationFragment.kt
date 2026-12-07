@@ -696,7 +696,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             isPageReady = { id ->
                 groupFragment(id)?.adapter?.isPageReady(searchQueryText, searchAcrossGroups) == true
             },
-            releaseColdTail = { groupFragment(it)?.adapter?.releaseColdTail() },
+            releaseColdTail = { id ->
+                // On timeout the source can already be the last settled position; no new
+                // onSettled callback will clear the target's cold marker in that case.
+                if (coldPageId == id) coldPageId = null
+                groupFragment(id)?.adapter?.releaseColdTail()
+            },
             onThumbVisibilityChanged = ::updatePageThumbVisibility,
             onSettled = { position ->
                 if (!restoringPager && groupSelection.acceptsPagerCallback(position, groupPager.currentItem)) {
@@ -2844,13 +2849,19 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun isPageReady(name: String, global: Boolean): Boolean {
                 val list = configurationListView
                 if (appliedSearch?.query != pageQuery(name, global) || !hasCurrentSearchResult() ||
-                    !list.isLaidOut || list.isLayoutRequested || list.hasPendingAdapterUpdates()
+                    !list.isAttachedToWindow || !list.isLaidOut || list.isLayoutRequested ||
+                    list.isComputingLayout || list.hasPendingAdapterUpdates()
                 ) return false
                 if (itemCount == 0) return true
-                // A restored scroll anchor can land outside the eagerly hydrated prefix.
+                // A restored anchor can straddle two hydration batches. Do not lift the cover
+                // when only the first holder is bound and a later visible card is still waiting.
                 val first = layoutManager.findFirstVisibleItemPosition()
-                return first != RecyclerView.NO_POSITION &&
-                    (list.findViewHolderForAdapterPosition(first) as? ConfigurationHolder)?.isWaiting == false
+                val last = layoutManager.findLastVisibleItemPosition()
+                if (first == RecyclerView.NO_POSITION || last !in first until itemCount) return false
+                return (first..last).all { position ->
+                    val holder = list.findViewHolderForAdapterPosition(position) as? ConfigurationHolder
+                    holder?.isWaiting == false && holder.itemView.isLaidOut && !holder.itemView.isLayoutRequested
+                }
             }
 
             fun ensureLoaded(name: String, global: Boolean) {

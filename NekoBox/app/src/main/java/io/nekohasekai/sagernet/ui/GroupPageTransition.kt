@@ -1,14 +1,23 @@
 package io.nekohasekai.sagernet.ui
 
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
+import android.os.Trace
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
 import androidx.core.animation.doOnEnd
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Finger drags stay live in ViewPager2; explicit selections animate only its card viewport. */
 internal class GroupPageTransition(
@@ -23,22 +32,26 @@ internal class GroupPageTransition(
     private val isPageReady: (Long) -> Boolean,
     private val releaseColdTail: (Long) -> Unit,
     private val onThumbVisibilityChanged: () -> Unit = {},
+    private val durationMs: () -> Int = { pager.context.pageTransitionDurationMs() },
 ) : ViewPager2.OnPageChangeCallback() {
-    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int) {
-        var cardsDone = false
-        var pillDone = false
-    }
+    private class Visit(val id: Long, val fromId: Long, val from: Int, val to: Int)
 
     private val pages = pager.getChildAt(0) as RecyclerView
     private var desired: Long? = null
     private var visit: Visit? = null
     private var animator: ValueAnimator? = null
-    private var pillAnimator: ValueAnimator? = null
     private var frameGate: NavigationFrameGate? = null
     private var visualState: UiPageMotion.ViewState? = null
+    private var outgoing: OutgoingViewport? = null
+    private var restoreAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    private val blockCoveredPageTouches = object : RecyclerView.SimpleOnItemTouchListener() {
+        override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent) = true
+    }
+
+    internal val outgoingAlpha get() = outgoing?.alpha ?: 0
+    internal val outgoingScale get() = outgoing?.scale ?: 1f
     private var closed = false
     private var settledPosition = -1
-    private var restoreInput = true
     internal val isActive get() = visit != null
 
     // Coalesce requests from the same frame and hold only the last stable ID during a visit.
@@ -79,99 +92,102 @@ internal class GroupPageTransition(
             return
         }
         val next = Visit(id, originId, origin, target)
+        restoreAccessibility = pages.importantForAccessibility
         visit = next
-        onThumbVisibilityChanged()
         tabs.manualCentering = true
-        restoreInput = pager.isUserInputEnabled
-        pager.isUserInputEnabled = false
+        pages.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // ViewPager2's internal RecyclerView bypasses item touch listeners when user input is
+        // disabled. Intercept here so touches don't reach the live cards under the cover either.
+        pages.addOnItemTouchListener(blockCoveredPageTouches)
+        onThumbVisibilityChanged() // Also suppress the thumb in the outgoing snapshot.
+        if (visit !== next) return
         preparePage(id, abs(target - origin) > 1)
+        if (visit !== next) return
 
-        val duration = pager.context.pageTransitionDurationMs().toLong()
-        if (!pager.isLaidOut || !pager.isShown) {
+        val duration = durationMs().toLong()
+        if (!pager.isLaidOut || !pager.isShown || pages.width <= 0 || pages.height <= 0) {
             pager.setCurrentItem(target, false)
+            if (visit === next) finishVisit()
+        } else if (!ownsPage(next, originId, origin) || ids().getOrNull(target) != id) {
             finishVisit()
-        } else if (duration == 0L) {
-            jump(next, 0L)
         } else {
-            visualState = UiPageMotion.ViewState(pages)
-            animatePill(next, duration.coerceAtLeast(PILL_DURATION_MS))
-            val exitDuration = duration / 2
-            animate(exitDuration, enter = false, next) { jump(next, duration - exitDuration) }
+            // Keep the entire old viewport opaque until the new page is drawable. Leave the live
+            // pager visible underneath so it can also record its first real draw before motion.
+            // This cover is useful even with system motion disabled: then it is removed atomically.
+            val cover = traced("NekoPro.groupTap.capture") { OutgoingViewport.capture(pager, pages) }
+            if (visit !== next) {
+                cover?.remove()
+                return
+            }
+            if (cover == null) {
+                // No safe handoff under memory pressure. Keep the live source rather than
+                // exposing a cold, unbound target with no cover.
+                finishVisit()
+                return
+            }
+            outgoing = cover
+            jump(next, duration)
         }
     }
 
-    private fun jump(next: Visit, enterDuration: Long) {
-        if (!ownsPage(next, next.fromId, next.from) || ids().getOrNull(next.to) != next.id) {
-            finishVisit()
-            return
-        }
+    private fun jump(next: Visit, duration: Long) {
         // No smooth scroll (including ViewPager2's distant pre-positioning) for a tap.
-        // INVISIBLE still allows the pager and nested RecyclerView to lay out and bind.
-        pages.visibility = View.INVISIBLE
-        pager.setCurrentItem(next.to, false)
+        traced("NekoPro.groupTap.jump") { pager.setCurrentItem(next.to, false) }
         if (visit !== next) return
         onPageJumped(next.id)
+        if (visit !== next) return
         awaitPage(next, next.id, next.to, { isPageReady(next.id) }, onReady = {
-            if (enterDuration == 0L) {
-                finishVisit()
-            } else {
-                visualState?.apply(pages, enter = true, fraction = 0f)
-                pages.visibility = View.VISIBLE
-                animate(enterDuration, enter = true, next) {
-                    next.cardsDone = true
-                    if (next.pillDone) finishVisit()
-                }
-            }
+            val cover = outgoing
+            if (duration > 0L && cover != null) {
+                animateCrossfade(next, cover, duration)
+            } else finishVisit()
         }, onAborted = {
-            // A failed load must not flash an unbound target (or leave the viewport hidden).
-            // Restore the source while still hidden and wait for its layout before showing it.
+            // A failed load must not expose an unbound target. Keep the opaque cover while
+            // remounting and (for distant visits) rehydrating the source too.
             if (ownsPage(next, next.id, next.to) && ids().getOrNull(next.from) == next.fromId) {
                 pager.setCurrentItem(next.from, false)
-                if (visit === next) awaitPage(next, next.fromId, next.from, { true }, ::finishVisit, ::finishVisit)
+                if (visit === next) onPageJumped(next.fromId)
+                if (visit === next) awaitPage(next, next.fromId, next.from, { isPageReady(next.fromId) },
+                    ::finishVisit, ::finishVisit)
             } else finishVisit()
         })
     }
 
-    private fun animate(duration: Long, enter: Boolean, pending: Visit, end: () -> Unit) {
+    private fun animateCrossfade(pending: Visit, cover: OutgoingViewport, duration: Long) {
+        val state = UiPageMotion.ViewState(pages)
+        visualState = state
+        state.apply(pages, enter = true, fraction = 0f)
+        val start = tabs.scrollX
+        val distance = tabs.selectionScrollX(pending.to) - start
+        tabs.beginPageSelection(pending.from, pending.to)
+        // Do not advance the capsule during capture, cold fragment mount or first bind. Its
+        // scroll and the card overlap share one timeline after the draw gate.
         val motion = ValueAnimator.ofFloat(0f, 1f)
         animator = motion
         motion.duration = duration
         motion.interpolator = LinearInterpolator()
-        motion.addUpdateListener { visualState?.apply(pages, enter, it.animatedFraction) }
+        motion.addUpdateListener {
+            if (visit !== pending || animator !== motion) return@addUpdateListener
+            traced("NekoPro.groupTap.animate") {
+                val fraction = it.animatedFraction
+                val progress = UiPageMotion.progress(fraction)
+                state.apply(pages, enter = true, fraction = fraction)
+                cover.render(1f - progress)
+                tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
+                tabs.renderPageSelection(progress)
+            }
+        }
         motion.doOnEnd {
             if (visit === pending && animator === motion) {
                 animator = null
-                end()
-            }
-        }
-        motion.start()
-    }
-
-    private fun animatePill(pending: Visit, duration: Long) {
-        val start = tabs.scrollX
-        val distance = tabs.selectionScrollX(pending.to) - start
-        tabs.beginPageSelection(pending.from, pending.to)
-        val motion = ValueAnimator.ofFloat(0f, 1f)
-        pillAnimator = motion
-        motion.duration = duration
-        motion.interpolator = LinearInterpolator()
-        motion.addUpdateListener {
-            val progress = UiPageMotion.progress(it.animatedFraction)
-            tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
-            tabs.renderPageSelection(progress)
-        }
-        motion.doOnEnd {
-            if (visit === pending && pillAnimator === motion) {
-                pillAnimator = null
-                pending.pillDone = true
-                if (pending.cardsDone) finishVisit()
+                finishVisit()
             }
         }
         motion.start()
     }
 
     private fun ownsPage(pending: Visit, id: Long, position: Int): Boolean =
-        visit === pending && pager.isShown && !ignoreAutomaticCallbacks() &&
+        visit === pending && pager.isAttachedToWindow && pager.isShown && !ignoreAutomaticCallbacks() &&
             pager.currentItem == position && ids().getOrNull(position) == id
 
     private fun awaitPage(
@@ -200,8 +216,10 @@ internal class GroupPageTransition(
         val layout = pages.layoutManager ?: return false
         val page = layout.findViewByPosition(position) ?: return false
         // currentItem/onPageSelected are updated *before* ViewPager2 lays out the new page.
-        return page.isLaidOut && !page.isLayoutRequested && page.width > 0 &&
-            layout.getDecoratedLeft(page) == pages.paddingLeft
+        val aligned = if (pages.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            layout.getDecoratedRight(page) == pages.width - pages.paddingRight
+        } else layout.getDecoratedLeft(page) == pages.paddingLeft
+        return page.isLaidOut && !page.isLayoutRequested && page.width > 0 && page.height > 0 && aligned
     }
 
     private fun finishVisit() {
@@ -218,15 +236,15 @@ internal class GroupPageTransition(
         frameGate = null
         animator?.cancel()
         animator = null
-        pillAnimator?.cancel()
-        pillAnimator = null
-        tabs.settleSelection(pager.currentItem)
         visualState?.restore(pages)
         visualState = null
-        pages.visibility = View.VISIBLE
-        releaseColdTail(previous.id)
-        pager.isUserInputEnabled = restoreInput
+        outgoing?.remove()
+        outgoing = null
+        pages.removeOnItemTouchListener(blockCoveredPageTouches)
+        pages.importantForAccessibility = restoreAccessibility
         tabs.manualCentering = false
+        if (closed || ignoreAutomaticCallbacks()) tabs.settleSelection(pager.currentItem)
+        releaseColdTail(previous.id)
     }
 
     private fun settle(position: Int) {
@@ -273,9 +291,61 @@ internal class GroupPageTransition(
         onThumbVisibilityChanged()
     }
 
-    private companion object {
-        // The pre-ViewPager scroll used FastOutSlowIn over 400 ms. Give the
-        // capsule a little more time without changing the configured card timing.
-        const val PILL_DURATION_MS = 425L
+    // .57 used a software bitmap ghost. Capture only the pager viewport (not the whole screen),
+    // and cap pixel work before it competes with the first target bind.
+    private class OutgoingViewport(
+        private val host: View,
+        private val drawable: BitmapDrawable,
+        private val bounds: Rect,
+    ) {
+        val alpha get() = drawable.alpha
+        var scale = 1f
+            private set
+
+        fun render(remaining: Float) {
+            scale = UiPageMotion.scale(remaining)
+            val dx = (bounds.width() * (1f - scale) / 2f).roundToInt()
+            val dy = (bounds.height() * (1f - scale) / 2f).roundToInt()
+            drawable.setBounds(bounds.left + dx, bounds.top + dy, bounds.right - dx, bounds.bottom - dy)
+            drawable.alpha = (255 * remaining).roundToInt()
+        }
+
+        fun remove() {
+            // RenderThread can still reference the last frame; do not recycle the bitmap here.
+            host.overlay.remove(drawable)
+        }
+
+        companion object {
+            private const val MAX_PIXELS = 1_000_000.0
+
+            fun capture(host: View, pages: RecyclerView): OutgoingViewport? {
+                val width = pages.width
+                val height = pages.height
+                if (width <= 0 || height <= 0 || !pages.isShown) return null
+                val sample = sqrt(MAX_PIXELS / (width.toDouble() * height)).coerceAtMost(1.0)
+                val bitmap = try {
+                    Bitmap.createBitmap((width * sample).toInt().coerceAtLeast(1),
+                        (height * sample).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                } catch (_: OutOfMemoryError) {
+                    // Still allow navigation under memory pressure; never fade to a missing cover.
+                    return null
+                }
+                bitmap.eraseColor(ContextCompat.getColor(host.context, R.color.surge_canvas))
+                pages.draw(Canvas(bitmap).apply { scale(bitmap.width.toFloat() / width, bitmap.height.toFloat() / height) })
+                val bounds = Rect(pages.left, pages.top, pages.right, pages.bottom)
+                val drawable = BitmapDrawable(host.resources, bitmap).apply {
+                    isFilterBitmap = true
+                    gravity = android.view.Gravity.FILL
+                    setBounds(bounds)
+                }
+                host.overlay.add(drawable)
+                return OutgoingViewport(host, drawable, bounds)
+            }
+        }
+    }
+
+    private inline fun <T> traced(section: String, block: () -> T): T {
+        Trace.beginSection(section)
+        return try { block() } finally { Trace.endSection() }
     }
 }

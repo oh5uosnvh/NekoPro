@@ -29,6 +29,7 @@ extra+=,io.nekohasekai.sagernet.ui.GroupJumpNavigationInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.CreatedGroupNavigationInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.UrlTestScrollInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.UrlTestBatchEnvironmentInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.GroupTimingStressInstrumentedTest
 extra+=,io.nekohasekai.sagernet.database.LatencyWriterInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupSearchInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.profile.ChainSettingsInstrumentedTest

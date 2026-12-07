@@ -33,39 +33,45 @@ class WindowMotionResourceTest {
         return xml(File(res, ref.removePrefix("@") + ".xml"))
     }
 
-    private fun assertScaleFadePhase(anim: Element, enter: Boolean) {
-        assertEquals("set", anim.tagName)
-        assertEquals(if (enter) "" else "@android:interpolator/fast_out_slow_in",
-            anim.androidAttr("interpolator"))
-        assertEquals((!enter).toString(), anim.androidAttr("shareInterpolator"))
-        assertEquals("true", anim.androidAttr("showBackdrop"))
-        assertEquals("@color/surge_canvas", anim.androidAttr("backdropColor"))
-        val parts = anim.children()
-        assertEquals(listOf("alpha", "scale"), parts.map { it.tagName }.sorted())
-        parts.forEach {
-            assertEquals("300", it.androidAttr("duration"))
-            assertEquals("", it.androidAttr("startOffset"))
-        }
-        val alpha = parts.single { it.tagName == "alpha" }
-        if (enter) assertEquals("@interpolator/ui_page_enter_progress", alpha.androidAttr("interpolator"))
-        assertEquals(if (enter) 0.0 else 1.0, alpha.androidAttr("fromAlpha").toDouble(), 0.0)
-        assertEquals(if (enter) 1.0 else 0.0, alpha.androidAttr("toAlpha").toDouble(), 0.0)
-        val scale = parts.single { it.tagName == "scale" }
-        for (axis in listOf("X", "Y")) {
-            assertEquals("50%", scale.androidAttr("pivot$axis"))
-            assertEquals(if (enter) 0.982 else 1.0, scale.androidAttr("from${axis}Scale").toDouble(), 0.0)
-            assertEquals(if (enter) 1.0 else 0.982, scale.androidAttr("to${axis}Scale").toDouble(), 0.0)
-        }
-    }
-
-    @Test fun activitiesGrowAndFadeInOrShrinkAndFadeOutAndInheritTaskMotion() {
+    @Test fun activityHandoffsKeepBothWindowsOpaqueAndInheritTaskMotion() {
         val name = "Animation.UiUnified.Activity"
         val style = styles.getValue(name)
         assertEquals("@android:style/Animation.Activity", style.getAttribute("parent"))
         val phases = setOf("activityOpenEnterAnimation", "activityOpenExitAnimation",
             "activityCloseEnterAnimation", "activityCloseExitAnimation")
         assertEquals(phases.map { "android:$it" }.toSet(), style.items().keys)
-        for (phase in phases) assertScaleFadePhase(motion(name, phase), phase.contains("Enter"))
+        for (phase in phases) {
+            val anim = motion(name, phase)
+            assertEquals(phase, "alpha", anim.tagName)
+            assertEquals("0", anim.androidAttr("duration"))
+            assertEquals(1f, anim.androidAttr("fromAlpha").toFloat(), 0f)
+            assertEquals(1f, anim.androidAttr("toAlpha").toFloat(), 0f)
+            assertTrue(anim.children().isEmpty())
+        }
+    }
+
+    @Test fun onlyInWindowContentGrowsAndFadesOverTheCanvas() {
+        val anim = xml(File(res, "anim/ui_page_content_enter.xml"))
+        assertEquals("set", anim.tagName)
+        assertEquals("false", anim.androidAttr("fillAfter"))
+        assertEquals("false", anim.androidAttr("shareInterpolator"))
+        val parts = anim.children()
+        assertEquals(listOf("alpha", "scale"), parts.map { it.tagName }.sorted())
+        parts.forEach {
+            assertEquals("375", it.androidAttr("duration"))
+            assertEquals("", it.androidAttr("startOffset"))
+        }
+        val alpha = parts.single { it.tagName == "alpha" }
+        assertEquals("@interpolator/ui_page_enter_progress", alpha.androidAttr("interpolator"))
+        assertEquals(.65f, alpha.androidAttr("fromAlpha").toFloat(), 0f)
+        assertEquals(1f, alpha.androidAttr("toAlpha").toFloat(), 0f)
+        val scale = parts.single { it.tagName == "scale" }
+        assertEquals("@android:interpolator/fast_out_slow_in", scale.androidAttr("interpolator"))
+        for (axis in listOf("X", "Y")) {
+            assertEquals("50%", scale.androidAttr("pivot$axis"))
+            assertEquals(.982f, scale.androidAttr("from${axis}Scale").toFloat(), 0f)
+            assertEquals(1f, scale.androidAttr("to${axis}Scale").toFloat(), 0f)
+        }
     }
 
     @Test fun startingAndRuntimeFullScreenThemesUseTheSameCanvasUnderBothSystemBars() {
@@ -75,19 +81,28 @@ class WindowMotionResourceTest {
                 assertEquals("$name $key", "@color/surge_canvas", items["android:$key"])
             }
         }
+        for (dir in listOf("values", "values-night")) {
+            val colors = listOf("colors.xml", "pre26_card_colors.xml").flatMap {
+                xml(File(res, "$dir/$it")).children()
+            }.associate { it.getAttribute("name") to it.textContent.trim() }
+            val canvasRef = colors.getValue("surge_canvas")
+            assertTrue(canvasRef, canvasRef.startsWith("@color/"))
+            val canvas = colors.getValue(canvasRef.removePrefix("@color/"))
+            assertTrue("$dir $canvas", Regex("#(?:[0-9A-Fa-f]{6}|[fF]{2}[0-9A-Fa-f]{6})").matches(canvas))
+        }
     }
 
     @Test fun runtimeActivityThemesAndEditorWindowsUseTheCorrectStyleWithoutQualifierOverrides() {
         val activity = "@style/Animation.UiUnified.Activity"
         val expected = mapOf(
+            "Theme.Start" to activity,
             "Theme.SagerNet" to activity,
-            "Theme.SagerNet.Dialog" to activity,
+            "Theme.SagerNet.Dialog" to "@style/Animation.UiUnified.DialogActivity",
             "ThemeOverlay.NekoPro.BottomChoiceSheet" to "@style/Animation.NekoPro.BottomSheet",
             "ThemeOverlay.NekoPro.LargeEditorSheet" to "@style/Animation.UiUnified.LargeEditor",
             "ThemeOverlay.MaterialComponents.MaterialAlertDialog.SagerNet" to "@style/Animation.UiUnified.Dialog",
         )
         for ((name, animation) in expected) assertEquals(name, animation, styles.getValue(name).items()[animationStyle])
-        assertEquals(null, styles.getValue("Theme.Start").items()[animationStyle])
         for ((name, style) in styles.filterKeys { it.startsWith("Theme.SagerNet.") && it !in expected }) {
             assertEquals(name, null, style.items()[animationStyle])
             assertTrue(name, !style.hasAttribute("parent")) // Inherits the dotted preset/custom theme family.

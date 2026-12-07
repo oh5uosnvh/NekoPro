@@ -7,13 +7,14 @@
     <string name="ui_unified_drag_speed">Card drag speed</string>
     <string name="ui_unified_drag_speed_summary">%1$s / 10 · constant edge scroll speed</string>
     <string name="ui_unified_drag_speed_error">Enter a number from 1.0 to 10.0</string>
-    <!-- Keep the platform's task/launcher animations; only replace the app's activity pair. -->
+    <!-- Keep platform task/launcher animations. In-app page content fades over its own opaque canvas. -->
     <style name="Animation.UiUnified.Activity" parent="@android:style/Animation.Activity">
-        <item name="android:activityOpenEnterAnimation">@anim/ui_unified_activity_enter</item>
-        <item name="android:activityOpenExitAnimation">@anim/ui_unified_activity_exit</item>
-        <item name="android:activityCloseEnterAnimation">@anim/ui_unified_activity_enter</item>
-        <item name="android:activityCloseExitAnimation">@anim/ui_unified_activity_exit</item>
+        <item name="android:activityOpenEnterAnimation">@anim/ui_activity_opaque_handoff</item>
+        <item name="android:activityOpenExitAnimation">@anim/ui_activity_opaque_handoff</item>
+        <item name="android:activityCloseEnterAnimation">@anim/ui_activity_opaque_handoff</item>
+        <item name="android:activityCloseExitAnimation">@anim/ui_activity_opaque_handoff</item>
     </style>
+    <style name="Animation.UiUnified.DialogActivity" parent="@android:style/Animation.Activity" />
     <style name="Animation.UiUnified.Dialog" parent="">
         <item name="android:windowEnterAnimation">@anim/ui_unified_dialog_enter</item>
         <item name="android:windowExitAnimation">@anim/ui_unified_dialog_exit</item>
