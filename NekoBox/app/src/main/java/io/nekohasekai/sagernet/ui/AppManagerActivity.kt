@@ -12,6 +12,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.addCallback
 import androidx.annotation.UiThread
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
@@ -246,6 +247,7 @@ class AppManagerActivity : ThemedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { finish() }
 
         binding = LayoutAppsBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -294,6 +296,7 @@ class AppManagerActivity : ThemedActivity() {
         binding.list.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, false)
         binding.list.itemAnimator = DefaultItemAnimator().apply { supportsChangeAnimations = false }
         binding.list.adapter = appsAdapter
+        ConfigurationEditorMotion.contentReady(this)
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)
 

@@ -28,7 +28,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DuplicateGroupNavigationInstrumentedTest {
-    @Test fun firstScanHasNoCapsuleAndRescanKeepsTheExistingCapsuleStill() {
+    @Test fun scanAndRescanReplaceTheEntireResultRow() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
@@ -36,8 +36,8 @@ class DuplicateGroupNavigationInstrumentedTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var review: DuplicateGroupReviewViews
             lateinit var root: android.widget.LinearLayout
-            fun render(result: DuplicateGroupSession.Result, keep: Boolean = false) = review.render(
-                DuplicateGroupSession.State(result = result, showResults = true, keepRescanCapsule = keep), false,
+            fun render(result: DuplicateGroupSession.Result) = review.render(
+                DuplicateGroupSession.State(result = result, showResults = true), false,
             )
             scenario.onActivity { host ->
                 root = android.widget.LinearLayout(host).apply { orientation = android.widget.LinearLayout.VERTICAL }
@@ -52,7 +52,7 @@ class DuplicateGroupNavigationInstrumentedTest {
                 host.findViewById<android.widget.FrameLayout>(android.R.id.content).addView(root)
                 review = DuplicateGroupReviewViews(list, toolbar, host.duplicateGroupSession, { error("No detail in this fixture") }) {}
                 render(DuplicateGroupSession.Result.Scanning)
-                assertEquals(View.GONE, root.findViewById<View>(R.id.duplicate_group_rescan).visibility)
+                assertFalse(root.findViewById<View>(R.id.duplicate_group_rescan).isShown)
             }
             await(scenario, "initial scanning message layout") {
                 root.findViewById<View>(R.id.duplicate_group_status).isLaidOut
@@ -64,19 +64,11 @@ class DuplicateGroupNavigationInstrumentedTest {
                 button.isShown && !root.isLayoutRequested && button.getGlobalVisibleRect(buttonBounds)
             }
             scenario.onActivity {
-                render(DuplicateGroupSession.Result.Scanning, keep = true)
-                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
-                assertTrue(button.isShown)
-                assertFalse(button.isClickable)
-                assertEquals(1f, button.alpha, 0f)
-                assertEquals(1f, button.scaleX, 0f)
+                render(DuplicateGroupSession.Result.Scanning)
+                assertFalse(root.findViewById<View>(R.id.duplicate_group_rescan).isClickable)
             }
-            await(scenario, "rescan keeps the capsule in place") {
-                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
-                val rect = Rect()
-                if (root.isLayoutRequested || !button.getGlobalVisibleRect(rect)) return@await false
-                assertEquals(buttonBounds, rect)
-                true
+            await(scenario, "rescan hides the entire result row") {
+                !root.findViewById<View>(R.id.duplicate_group_rescan).isShown
             }
             scenario.onActivity { review.close() }
         }

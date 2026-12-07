@@ -1,6 +1,6 @@
 package io.nekohasekai.sagernet.ui
 
-import io.nekohasekai.sagernet.widget.showWithDialogBackdrop
+import io.nekohasekai.sagernet.widget.showWithPreferenceMotion
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -164,7 +164,7 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
         updateCustomField()
 
         val dialog = builder.setTitle(R.string.connection_test_url).setView(content)
-            .setPositiveButton(R.string.save, null).setNegativeButton(android.R.string.cancel, null).showWithDialogBackdrop()
+            .setPositiveButton(R.string.save, null).setNegativeButton(android.R.string.cancel, null).showWithPreferenceMotion()
         dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val preset = when {
                 cloudflare.isChecked -> LatencySettings.Preset.CLOUDFLARE
@@ -271,7 +271,7 @@ class SettingsPreferenceFragment : Pre26PreferenceFragment() {
                     needRestart()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
-                .showWithDialogBackdrop()
+                .showWithPreferenceMotion()
             true
         }
 

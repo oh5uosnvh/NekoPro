@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.widget
 
 import android.app.Dialog
 import android.os.Bundle
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.preference.ListPreference
 import androidx.preference.ListPreferenceDialogFragmentCompat
@@ -9,15 +10,23 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.MultiSelectListPreferenceDialogFragmentCompat
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.ui.pageMotionEnabled
+
+internal fun AlertDialog.Builder.showWithPreferenceMotion(): AlertDialog = create().withPreferenceMotion().apply { show() }
+
+internal fun <T : Dialog> T.withPreferenceMotion(): T = withDialogBackdrop().apply {
+    window?.setWindowAnimations(if (context.pageMotionEnabled()) R.style.Animation_UiUnified_Preference else 0)
+}
 
 class BackdropListPreferenceDialog : ListPreferenceDialogFragmentCompat() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog =
-        super.onCreateDialog(savedInstanceState).withDialogBackdrop()
+        super.onCreateDialog(savedInstanceState).withPreferenceMotion()
 }
 
 class BackdropMultiSelectPreferenceDialog : MultiSelectListPreferenceDialogFragmentCompat() {
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog =
-        super.onCreateDialog(savedInstanceState).withDialogBackdrop()
+        super.onCreateDialog(savedInstanceState).withPreferenceMotion()
 }
 
 /** Preserve AndroidX's default dialog tag, target fragment and choice persistence. */

@@ -181,6 +181,28 @@ class ConfigurationGroupMotionInstrumentedTest {
         }
     }
 
+    @Test fun coldLocatorMovesThePillWithoutCoveringOrWaitingForTheCards() = withFixture { scenario, f ->
+        val weights = mutableListOf<Float>()
+        scenario.onActivity {
+            f.allowLocatorCapture = false
+            val target = f.strip.getTabAt(5)!!.customView as GroupTabPill
+            f.onFrame = {
+                if (f.transition.isActive) {
+                    assertEquals(0, f.transition.outgoingAlpha)
+                    weights += target.selectionWeight
+                }
+            }
+            f.transition.request(6L, fromLocator = true)
+        }
+        waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
+        scenario.onActivity {
+            if (f.expectAnimation) assertTrue("No intermediate pill frames: $weights",
+                weights.filter { it > 0f && it < 1f }.distinct().size >= 2)
+            assertEquals(5, f.strip.selectedTabPosition)
+            f.assertRestored()
+        }
+    }
+
     @Test fun locatorReleasesTheCoverWithoutRollingBackWhenTargetIsNotReady() = withFixture { scenario, f ->
         var accessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         scenario.onActivity {
@@ -217,6 +239,7 @@ class ConfigurationGroupMotionInstrumentedTest {
         val frames = mutableListOf<Frame>()
         var onSelected: (Int) -> Unit = {}
         var onFrame: () -> Unit = {}
+        var allowLocatorCapture = true
         var ready = false
         val readyIds = mutableSetOf<Long>()
         lateinit var transition: GroupPageTransition
@@ -244,6 +267,7 @@ class ConfigurationGroupMotionInstrumentedTest {
             transition = GroupPageTransition(pager, strip, { ids }, { settled.add(it) }, { false },
                 preparePage = { id, distant -> preparations.add(id to distant) },
                 isPageReady = { ready || it in readyIds }, durationMs = { duration }, releaseColdTail = { released.add(it) },
+                canAnimateLocator = { _, _ -> allowLocatorCapture },
                 onThumbVisibilityChanged = {
                     thumbSuppression.add(transition.isActive || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE)
                 })

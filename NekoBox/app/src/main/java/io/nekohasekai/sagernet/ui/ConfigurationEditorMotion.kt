@@ -23,18 +23,19 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.theme.NightThemeSnapshot
 import java.lang.ref.WeakReference
 
-/** Same-task handoff for editors opened from Configuration. All state is main-thread, in memory. */
+/** Same-task handoff for full-screen editors. All state is main-thread, in memory. */
 internal object ConfigurationEditorMotion {
     private const val EXTRA_TICKET = "io.nekohasekai.sagernet.extra.CONFIGURATION_EDITOR_MOTION"
     private const val HANDOFF_TIMEOUT_MS = 2500L
     private val handler = Handler(Looper.getMainLooper())
     private var nextTicket = 0L
-    private var session: Session? = null
+    // One edge per launch: a nested JSON/chain editor must not replace its parent’s return ticket.
+    private val sessions = mutableMapOf<Long, Session>()
     private var reveal: Reveal? = null
 
     private class Session(
         val ticket: Long,
-        host: MainActivity,
+        host: ThemedActivity,
         val targetClass: String?,
         var opening: Bitmap?,
     ) {
@@ -45,22 +46,19 @@ internal object ConfigurationEditorMotion {
         val timeout = Runnable { clear(this) }
     }
 
-    fun open(host: MainActivity, intent: Intent) {
-        val previous = session
-        // The underlying card can receive two events before WindowManager pauses it.
-        if (previous != null && previous.host.get() === host &&
-            (previous.editor == null || previous.closing != null)) return
-        previous?.let(::clear)
-        if (host.isFinishing || host.isDestroyed) return
-        val old = capture(host)
-        val pending = old?.let { Session(++nextTicket, host, intent.component?.className, it) }
+    fun launch(host: ThemedActivity, intent: Intent, start: (Intent) -> Unit) {
+        if (host.isFinishing || host.isDestroyed || sessions.values.any {
+                it.host.get() === host && (it.editor == null || it.closing != null)
+            }) return
+        val pending = capture(host)?.let { Session(++nextTicket, host, intent.component?.className, it) }
         if (pending != null) {
-            session = pending
+            sessions[pending.ticket] = pending
             handler.postDelayed(pending.timeout, HANDOFF_TIMEOUT_MS)
         }
         try {
-            host.startActivity(Intent(intent).putExtra(EXTRA_TICKET, pending?.ticket ?: 0L)
+            start(Intent(intent).putExtra(EXTRA_TICKET, pending?.ticket ?: 0L)
                 .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            suppressLegacyWindowMotion(host)
         } catch (failure: RuntimeException) {
             pending?.let(::clear)
             throw failure
@@ -70,29 +68,29 @@ internal object ConfigurationEditorMotion {
     fun isEntry(activity: Activity): Boolean = activity.intent?.hasExtra(EXTRA_TICKET) == true
 
     fun created(activity: ThemedActivity, savedState: Bundle?) {
-        val current = session ?: return
-        if (savedState != null || activity.intent.getLongExtra(EXTRA_TICKET, 0L) != current.ticket ||
+        if (!isEntry(activity)) return
+        if (Build.VERSION.SDK_INT >= 34) {
+            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
+        val current = sessions[activity.intent.getLongExtra(EXTRA_TICKET, 0L)] ?: return
+        if (savedState != null ||
             activity.javaClass.name != current.targetClass || activity.taskId != current.host.get()?.taskId ||
             current.editor != null) return
         val bitmap = current.opening ?: return
         current.opening = null
         handler.removeCallbacks(current.timeout)
         current.editor = WeakReference(activity)
-        if (Build.VERSION.SDK_INT >= 34) {
-            // Keep the OS's cross-activity Back animation from playing over the app animation.
-            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
-        }
         show(activity, bitmap)
     }
 
     fun contentReady(activity: ThemedActivity) {
-        session?.takeIf { it.editor?.get() === activity }?.editorReady = true
+        sessions.values.firstOrNull { it.editor?.get() === activity }?.editorReady = true
         reveal?.takeIf { it.activity === activity }?.ready()
     }
 
     fun resumed(activity: ThemedActivity) {
-        val current = session ?: return
-        if (current.host.get() !== activity) return
+        val current = sessions.values.firstOrNull { it.host.get() === activity && it.closing != null } ?: return
         val bitmap = current.closing ?: return
         clear(current)
         // onResume may run without onStop and well before the first returning frame.
@@ -107,18 +105,18 @@ internal object ConfigurationEditorMotion {
 
     fun destroyed(activity: ThemedActivity) {
         paused(activity)
-        session?.takeIf { it.host.get() === activity || (it.editor?.get() === activity && it.closing == null) }
-            ?.let(::clear)
+        sessions.values.filter { it.host.get() === activity || (it.editor?.get() === activity && it.closing == null) }
+            .forEach(::clear)
     }
 
     fun blocksTouch(activity: ThemedActivity): Boolean = reveal?.activity === activity
 
     /** Called before the real finish(): the editor's last pixels are still available here. */
-    fun finishing(activity: ThemedActivity): Boolean {
-        val current = session ?: return false
-        if (current.editor?.get() !== activity || activity.isFinishing || current.closing != null) return false
+    fun finishing(activity: ThemedActivity) {
+        val current = sessions[activity.intent?.getLongExtra(EXTRA_TICKET, 0L)] ?: return
+        if (current.editor?.get() !== activity || activity.isFinishing || current.closing != null) return
         val host = current.host.get()
-        if (host == null || host.isFinishing || host.isDestroyed) return false
+        if (host == null || host.isFinishing || host.isDestroyed) return
         reveal?.takeIf { it.activity === activity }?.dispose()
         // Returning before content loaded should not animate a blank editor or the old host image.
         val bitmap = if (current.editorReady) capture(activity) else null
@@ -126,7 +124,6 @@ internal object ConfigurationEditorMotion {
             current.closing = bitmap
             handler.postDelayed(current.timeout, HANDOFF_TIMEOUT_MS)
         }
-        return true
     }
 
     @Suppress("DEPRECATION")
@@ -145,7 +142,7 @@ internal object ConfigurationEditorMotion {
         handler.removeCallbacks(current.timeout)
         current.opening = null
         current.closing = null
-        if (session === current) session = null
+        sessions.remove(current.ticket)
     }
 
     private fun show(activity: ThemedActivity, bitmap: Bitmap) {
@@ -156,11 +153,18 @@ internal object ConfigurationEditorMotion {
     }
 
     /**
-     * Render on one opaque window. First shrink/fade the departing pixels to the canvas;
-     * only then grow/fade in the actual receiving view. There is NO frame with both sets
-     * of chrome visible. System bars/IME stay with Android, not a second translucent window.
+     * Same layering and progress as ☰ navigation: old pixels shrink/fade on top of
+     * the growing incoming page. The window itself remains opaque.
      */
-    internal data class Frame(val oldScale: Float, val oldAlpha: Int, val canvasAlpha: Int, val newScale: Float)
+    internal data class Frame(val oldScale: Float, val oldAlpha: Int, val canvasAlpha: Int, val newScale: Float) {
+        companion object {
+            fun at(fraction: Float): Frame {
+                val progress = UiPageMotion.progress(fraction)
+                return Frame(UiPageMotion.scale(1f - progress), ((1f - progress) * 255).toInt(),
+                    ((1f - UiPageMotion.incomingAlpha(fraction)) * 255).toInt(), UiPageMotion.scale(progress))
+            }
+        }
+    }
 
     /** Values actually drawn by the opaque cover, used by the real navigation regression. */
     internal fun lastDrawnFrame(activity: ThemedActivity): Frame? =
@@ -224,7 +228,7 @@ internal object ConfigurationEditorMotion {
                     if (root.width != cover.bounds.width() || root.height != cover.bounds.height()) {
                         dispose()
                     } else {
-                        val frame = frameAt(it.animatedFraction)
+                        val frame = Frame.at(it.animatedFraction)
                         cover.applyFrame(frame)
                         page.scaleX = scaleX * frame.newScale
                         page.scaleY = scaleY * frame.newScale
@@ -260,17 +264,9 @@ internal object ConfigurationEditorMotion {
         }
     }
 
-    private const val HANDOFF_FRACTION = .48f
-    private fun frameAt(fraction: Float): Frame {
-        val out = UiPageMotion.progress(fraction / HANDOFF_FRACTION)
-        val incoming = UiPageMotion.progress((fraction - HANDOFF_FRACTION) / (1f - HANDOFF_FRACTION))
-        return Frame(UiPageMotion.scale(1f - out), ((1f - out) * 255).toInt(),
-            ((1f - incoming) * 255).toInt(), UiPageMotion.scale(incoming))
-    }
-
     private class Cover(private val bitmap: Bitmap, private val color: Int) : Drawable() {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        private var frame = frameAt(0f)
+        private var frame = Frame.at(0f)
         var lastDrawnFrame: Frame? = null
             private set
 

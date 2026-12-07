@@ -123,6 +123,60 @@ class ConfigurationEditorMotionInstrumentedTest {
         }
     }
 
+    @Test fun newGroupForResultAndNewRouteFromFragmentUseTheSameDrawnHandoff() {
+        assumeTrue(instrumentation.targetContext.pageMotionEnabled())
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
+        )
+        val duration = DataStore.pageTransitionDurationMs
+        try {
+            DataStore.pageTransitionDurationMs = 1000
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var main: MainActivity
+                scenario.onActivity { main = it }
+                for (group in listOf(true, false)) {
+                    val open = DrawnPhases()
+                    val back = DrawnPhases()
+                    var editor: ThemedActivity? = null
+                    val callback = ActivityLifecycleCallback { target, stage ->
+                        if (stage == Stage.RESUMED && target is ThemedActivity &&
+                            (if (group) target is GroupSettingsActivity else target is RouteSettingsActivity)) {
+                            editor = target
+                            open.watch(target)
+                        }
+                    }
+                    try {
+                        if (!group) scenario.onActivity { it.displayFragmentWithId(R.id.nav_route) }
+                        await("launcher ready") {
+                            main.takeIf { it.hasWindowFocus() && !it.pageSlideTransition.isRunning &&
+                                (group || it.supportFragmentManager.fragments.filterIsInstance<RouteFragment>()
+                                    .any { page -> page.view?.isShown == true && page.toolbar.menu.findItem(R.id.action_new_route) != null }) }
+                        }
+                        instrumentation.runOnMainSync {
+                            monitor.addLifecycleCallback(callback)
+                            back.watch(main)
+                            if (group) main.launchNewGroup() else {
+                                val page = main.supportFragmentManager.fragments.filterIsInstance<RouteFragment>().single()
+                                assertTrue(page.toolbar.menu.performIdentifierAction(R.id.action_new_route, 0))
+                            }
+                        }
+                        await("editor fully revealed") { editor?.takeIf { open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) } }
+                        instrumentation.runOnMainSync { open.assertComplete() }
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        await("launcher restored") { main.takeIf { it.hasWindowFocus() && back.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) } }
+                        instrumentation.runOnMainSync { back.assertComplete() }
+                    } finally {
+                        instrumentation.runOnMainSync {
+                            monitor.removeLifecycleCallback(callback)
+                            open.stop(); back.stop()
+                            editor?.takeUnless { it.isFinishing || it.isDestroyed }?.finish()
+                        }
+                    }
+                }
+            }
+        } finally { DataStore.pageTransitionDurationMs = duration }
+    }
+
     private class DrawnPhases {
         private var root: View? = null
         private var sawOutgoing = false
@@ -153,7 +207,7 @@ class ConfigurationEditorMotionInstrumentedTest {
         fun assertComplete() {
             assertTrue("Departing page did not visibly shrink and fade", sawOutgoing)
             assertTrue("Receiving page did not visibly grow and fade", sawIncoming)
-            assertFalse("Both sets of chrome appeared on one frame", overlapping)
+            assertTrue("Missing ☰-style overlap on an opaque window", overlapping)
             assertFalse("Activity surface alpha changed", windowWasTranslucent)
         }
     }

@@ -10,6 +10,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.component1
 import androidx.activity.result.component2
 import androidx.activity.result.contract.ActivityResultContracts
@@ -273,6 +274,7 @@ class RouteSettingsActivity(
     override fun onCreate(savedInstanceState: Bundle?) {
         refreshRuleUrl = savedInstanceState?.getBoolean(REFRESH_RULE_URL) ?: false
         super.onCreate(savedInstanceState)
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { onSupportNavigateUp() }
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
             setTitle(R.string.cag_route)
@@ -436,7 +438,7 @@ class RouteSettingsActivity(
         if (saveJob?.isActive == true) return true
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
-        } else if (!super.onSupportNavigateUp()) {
+        } else if (ConfigurationEditorMotion.isEntry(this) || !super.onSupportNavigateUp()) {
             finish()
         }
         return true

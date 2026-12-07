@@ -45,6 +45,8 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
         assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
+        assertTrue(helper.contains("val controlMotion = ContentSwap(tabControl)"));
+        assertTrue(helper.contains("if (changedTab) controlMotion.change(outgoing, incoming, animate = activity.pageMotionEnabled()"));
         String swap = helper.substring(helper.indexOf("swap.setOnClickListener"), helper.indexOf("save.setOnClickListener"));
         assertTrue(swap.contains("GroupDnsManagement.swapHosts(group.id)"));
         assertFalse(swap.contains("showTab("));

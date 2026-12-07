@@ -128,7 +128,8 @@ class Pre26PreferenceAppearanceTest {
         assertTrue(editor.contains("InputType.TYPE_TEXT_FLAG_MULTI_LINE"))
         assertFalse(editor.contains("bg_pre26_inset_field"))
         assertFalse(editor.contains("et.setPaddingRelative"))
-        assertTrue(editor.contains("return dialog.withDialogBackdrop()"))
+        assertTrue(editor.contains("return dialog.withPreferenceMotion()"))
+        assertTrue(source("widget/ChoicePreferenceDialogs").contains("withDialogBackdrop().apply"))
     }
 
     @Test fun layoutCardsAndInsetFieldsAreBorderless() {

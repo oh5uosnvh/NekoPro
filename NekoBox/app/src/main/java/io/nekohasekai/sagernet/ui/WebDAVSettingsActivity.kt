@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.ui
 
 import android.os.Bundle
 import android.text.InputType
+import androidx.activity.addCallback
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.EditTextPreference
@@ -20,6 +21,7 @@ import kotlinx.coroutines.withContext
 class WebDAVSettingsActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { finish() }
         setContentView(R.layout.backup_unified_webdav_settings)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
         supportActionBar?.apply {

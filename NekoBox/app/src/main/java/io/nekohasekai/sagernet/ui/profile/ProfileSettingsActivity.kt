@@ -311,7 +311,6 @@ abstract class ProfileSettingsActivity<T : AbstractBean>(
                     DataStore.dirty = false
                 }
                 DataStore.profileCacheStore.registerChangeListener(this)
-                ConfigurationEditorMotion.contentReady(this)
             }
         }
 

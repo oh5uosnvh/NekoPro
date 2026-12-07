@@ -32,7 +32,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.utils.ThemeColor
 import io.nekohasekai.sagernet.widget.VpnToggle
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.withPreferenceMotion
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -233,7 +233,7 @@ class ColorPickerPreference @JvmOverloads constructor(
         else sharedPreferences?.edit()?.putString(Key.APP_THEME_PALETTE, saved)?.apply()
     }
 
-    private fun showDialog(builder: AlertDialog.Builder): AlertDialog = builder.create().withDialogBackdrop().apply {
+    private fun showDialog(builder: AlertDialog.Builder): AlertDialog = builder.create().withPreferenceMotion().apply {
         openDialog = this
         setOnDismissListener { if (openDialog === this) openDialog = null }
         window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or

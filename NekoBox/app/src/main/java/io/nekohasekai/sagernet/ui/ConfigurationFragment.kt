@@ -1771,7 +1771,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     private fun openSubscriptionConfigFromMainMenu(groupId: Long?) {
         val host = activity as? MainActivity ?: return
-        if (groupId != null) ConfigurationEditorMotion.open(host, SubscriptionConfigActivity.intent(host, groupId))
+        if (groupId != null) host.startActivity(SubscriptionConfigActivity.intent(host, groupId))
     }
 
     private fun setConfigurationLayout(mode: Int) {
@@ -3645,7 +3645,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
                 if (target == null && profile.groupId == proxyGroup.id) {
                     val host = activity as? MainActivity ?: return
-                    ConfigurationEditorMotion.open(host, profile.settingIntent(host, proxyGroup.type == GroupType.SUBSCRIPTION))
+                    host.startActivity(profile.settingIntent(host, proxyGroup.type == GroupType.SUBSCRIPTION))
                     return
                 }
                 viewLifecycleOwner.lifecycleScope.launch {
@@ -3655,7 +3655,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     } ?: return@launch
                     if (actionAllowed(profile, target) && !isRunningProfile(profile)) {
                         val host = activity as? MainActivity ?: return@launch
-                        ConfigurationEditorMotion.open(host, profile.settingIntent(host, owner.type == GroupType.SUBSCRIPTION))
+                        host.startActivity(profile.settingIntent(host, owner.type == GroupType.SUBSCRIPTION))
                     }
                 }
             }

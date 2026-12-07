@@ -19,6 +19,10 @@
         <item name="android:windowEnterAnimation">@anim/ui_unified_dialog_enter</item>
         <item name="android:windowExitAnimation">@anim/ui_unified_dialog_exit</item>
     </style>
+    <style name="Animation.UiUnified.Preference" parent="">
+        <item name="android:windowEnterAnimation">@anim/ui_preference_enter</item>
+        <item name="android:windowExitAnimation">@anim/ui_preference_exit</item>
+    </style>
     <style name="Widget.UiUnified.Preference" parent="Preference.Material">
         <item name="iconSpaceReserved">false</item>
     </style>

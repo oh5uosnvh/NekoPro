@@ -83,16 +83,6 @@ internal class DuplicateGroupReviewViews(
         setText(R.string.duplicate_group_scanning)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val scanningContent = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        addView(scanningLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-    }
-    private val statusText = FrameLayout(context).apply {
-        id = R.id.duplicate_group_status
-        addView(message, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-        addView(scanningContent, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-    }
     private val retry = MaterialButton(context).apply {
         id = R.id.duplicate_group_rescan
         shapeAppearanceModel = shapeAppearanceModel.toBuilder()
@@ -100,12 +90,16 @@ internal class DuplicateGroupReviewViews(
         setText(R.string.duplicate_group_rescan)
         setOnClickListener { if (session.state.value.result != DuplicateGroupSession.Result.Scanning) session.rescan() }
     }
-    private val status = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
+    private val resultRow = LinearLayout(context).apply {
         gravity = Gravity.CENTER
+        addView(message, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1f))
+        addView(retry, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = context.dp(8) })
+    }
+    private val status = FrameLayout(context).apply {
+        id = R.id.duplicate_group_status
         setPaddingRelative(context.dp(24), 0, context.dp(24), normalList.paddingBottom)
-        addView(statusText, WRAP_CONTENT, WRAP_CONTENT)
-        addView(retry, WRAP_CONTENT, WRAP_CONTENT)
+        addView(resultRow, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        addView(scanningLabel, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
     }
     private val listHost = normalList.parent as FrameLayout
     private val normalPane = FrameLayout(context).apply {
@@ -193,11 +187,10 @@ internal class DuplicateGroupReviewViews(
             val scanning = result == DuplicateGroupSession.Result.Scanning
             if (!scanning) message.setText(if (result == DuplicateGroupSession.Result.Failed)
                 R.string.duplicate_group_scan_failed else R.string.duplicate_group_empty)
-            // Keep an existing capsule visually fixed during a rescan; ignore repeat taps.
-            val empty = result is DuplicateGroupSession.Result.Ready
-            retry.isVisible = empty || (scanning && state.keepRescanCapsule)
-            retry.isClickable = empty
-            showScanningStatus(scanning, animate && from === status && motion == null && status.canAnimateContent())
+            // On rescan leave the entire old row intact until its exit has drawn.
+            if (!scanning) retry.isVisible = result is DuplicateGroupSession.Result.Ready
+            retry.isClickable = !scanning && retry.isVisible
+            showScanningStatus(scanning, animate && from === status && status.canAnimateContent() && context.pageMotionEnabled())
         } else {
             stopStatusMotion()
             scanningStatus = null
@@ -264,8 +257,8 @@ internal class DuplicateGroupReviewViews(
             settleStatus(scanning)
             return
         }
-        val outgoing = if (previous) scanningContent else message
-        val incoming = if (scanning) scanningContent else message
+        val outgoing = if (previous) scanningLabel else resultRow
+        val incoming = if (scanning) scanningLabel else resultRow
         val animator = ValueAnimator.ofFloat(0f, (ContentMotion.EXIT_MS + ContentMotion.ENTER_MS).toFloat()).apply {
             // Scan status is an inline indicator, not a page change.
             duration = ContentMotion.EXIT_MS + ContentMotion.ENTER_MS
@@ -296,10 +289,10 @@ internal class DuplicateGroupReviewViews(
     }
 
     private fun settleStatus(scanning: Boolean) {
-        ContentMotion.apply(message, 1f)
-        ContentMotion.apply(scanningContent, 1f)
-        message.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
-        scanningContent.visibility = if (scanning) View.VISIBLE else View.INVISIBLE
+        ContentMotion.apply(resultRow, 1f)
+        ContentMotion.apply(scanningLabel, 1f)
+        resultRow.visibility = if (scanning) View.INVISIBLE else View.VISIBLE
+        scanningLabel.visibility = if (scanning) View.VISIBLE else View.INVISIBLE
     }
 
     private fun stopStatusMotion() {

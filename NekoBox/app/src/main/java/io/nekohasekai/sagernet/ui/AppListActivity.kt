@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Filter
 import android.widget.Filterable
+import androidx.activity.addCallback
 import androidx.annotation.UiThread
 import androidx.core.util.contains
 import androidx.core.util.set
@@ -191,6 +192,7 @@ class AppListActivity : ThemedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { finish() }
 
         binding = LayoutAppListBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -214,6 +216,7 @@ class AppListActivity : ThemedActivity() {
         binding.list.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, false)
         binding.list.itemAnimator = DefaultItemAnimator()
         binding.list.adapter = appsAdapter
+        ConfigurationEditorMotion.contentReady(this)
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)
 
@@ -304,7 +307,7 @@ class AppListActivity : ThemedActivity() {
     }
 
     override fun onSupportNavigateUp(): Boolean {
-        if (!super.onSupportNavigateUp()) finish()
+        if (ConfigurationEditorMotion.isEntry(this) || !super.onSupportNavigateUp()) finish()
         return true
     }
 

@@ -151,7 +151,7 @@ class GroupDnsManagerSheetInstrumentedTest {
                 assertTrue(hosts.performClick())
                 assertTrue(hosts.isSelected)
                 // No clock frame has run yet. The animating indicator must start at the old tab.
-                if (android.os.Build.VERSION.SDK_INT >= 26 && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                if (host.pageMotionEnabled()) {
                     assertArrayEquals(initial, render())
                 }
                 assertTrue(doh.performClick())

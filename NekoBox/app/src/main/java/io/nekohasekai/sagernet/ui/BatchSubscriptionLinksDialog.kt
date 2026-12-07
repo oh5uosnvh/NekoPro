@@ -20,7 +20,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.withPreferenceMotion
 import kotlin.math.roundToInt
 
 internal class BatchSubscriptionLinksDialog : DialogFragment() {
@@ -116,7 +116,7 @@ internal class BatchSubscriptionLinksDialog : DialogFragment() {
         }
         return builder.setTitle(R.string.batch_links_title)
             .setView(content)
-            .create().withDialogBackdrop().apply {
+            .create().withPreferenceMotion().apply {
                 window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             }
     }

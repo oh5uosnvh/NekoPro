@@ -13,6 +13,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
@@ -461,6 +462,7 @@ class GroupSettingsActivity(
     @SuppressLint("CommitTransaction")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { onSupportNavigateUp() }
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
             setTitle(if (batchType == null) R.string.group_settings else R.string.batch_group_settings_title)
@@ -618,7 +620,7 @@ class GroupSettingsActivity(
         if (batchType != null && batchSave.status.value == BatchSave.Status.Saving) return true
         if (needSave()) {
             UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
-        } else if (!super.onSupportNavigateUp()) {
+        } else if (ConfigurationEditorMotion.isEntry(this) || !super.onSupportNavigateUp()) {
             finish()
         }
         return true

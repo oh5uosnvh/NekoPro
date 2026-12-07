@@ -35,6 +35,10 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.doOnPreDraw
+import android.view.SubMenu
+import android.view.animation.LinearInterpolator
+import io.nekohasekai.sagernet.ui.UiPageMotion
+import io.nekohasekai.sagernet.ui.pageTransitionDurationMs
 import io.nekohasekai.sagernet.R
 import kotlin.math.max
 import kotlin.math.min
@@ -556,6 +560,8 @@ internal class FlMenuPopup(
         if (transitioning) return
         transitioning = true
         current = next
+        val editorPage = ((if (forward) next else from).menu as? SubMenu)?.item?.itemId == R.id.action_manual_input
+        val durationMs = if (editorPage) anchor.context.pageTransitionDurationMs().toLong() else PAGE_DURATION_MS
         val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val direction = if (rtl) -1f else 1f
         val start = popupBounds()
@@ -582,12 +588,14 @@ internal class FlMenuPopup(
         next.view.setBackgroundColor(popupFill)
         val params = pageParams(innerWidth, targetHeight)
         surface.requestFocus()
-        if (forward) {
+        if (forward && !editorPage) {
             next.view.translationX = direction * envelope.width()
             pager.addView(next.view, params)
         } else {
             pager.addView(next.view, 0, params)
         }
+        val oldState = if (editorPage) UiPageMotion.ViewState(from.view) else null
+        val newState = if (editorPage) UiPageMotion.ViewState(next.view) else null
         fun drawFrame(f: Float, originX: Int, originY: Int) {
             fun lerp(a: Int, b: Int) = (a + (b - a) * f).roundToInt()
             val x = lerp(start.left, end.left) - originX
@@ -595,7 +603,10 @@ internal class FlMenuPopup(
             surface.render(x, y, lerp(start.right, end.right) - originX, lerp(start.bottom, end.bottom) - originY)
             pager.translationX = x.toFloat()
             pager.translationY = y.toFloat()
-            if (forward) next.view.translationX = direction * envelope.width() * (1f - f)
+            if (editorPage) {
+                oldState?.apply(from.view, enter = false, fraction = f)
+                newState?.apply(next.view, enter = true, fraction = f)
+            } else if (forward) next.view.translationX = direction * envelope.width() * (1f - f)
             else from.view.translationX = direction * envelope.width() * f
         }
         // Relayout the inner surface only at setup/settle. Start after both frozen pages
@@ -604,11 +615,16 @@ internal class FlMenuPopup(
         moveSurface(envelope)
         surface.doOnLayout {
             if (pageTransition !== motion) return@doOnLayout
+            if (durationMs == 0L) {
+                drawFrame(1f, end.left, end.top)
+                settlePage(motion)
+                return@doOnLayout
+            }
             val fitted = popupBounds()
             drawFrame(0f, fitted.left, fitted.top)
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = PAGE_DURATION_MS
-                interpolator = DecelerateInterpolator(1.5f)
+                duration = durationMs
+                interpolator = if (editorPage) LinearInterpolator() else DecelerateInterpolator(1.5f)
                 addUpdateListener { drawFrame(it.animatedFraction, fitted.left, fitted.top) }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {

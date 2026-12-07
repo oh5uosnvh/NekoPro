@@ -69,7 +69,9 @@ internal class GroupPageTransition(
         val request = desired
         if (request != null && !closed && !ignoreAutomaticCallbacks() &&
             pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) {
-            if (request.fromLocator) clearVisit() // A locator must not wait behind a cold-page fade.
+            // Interrupt a readiness wait, not a moving indicator: the next visit must
+            // start at the painted endpoint rather than at an unpainted pager index.
+            if (request.fromLocator && frameGate != null) clearVisit()
             if (visit == null && desired === request) beginClick(request)
         }
     }
@@ -95,11 +97,14 @@ internal class GroupPageTransition(
         if (target < 0) return
         val origin = pager.currentItem
         val originId = groups.getOrNull(origin) ?: return
-        if (target == origin) {
+        // A locator may supersede a gated visit after the pager jumped but before
+        // the strip moved. Use the visible selection, not the hidden pager index.
+        val stripOrigin = tabs.selectedTabPosition.takeIf { it in groups.indices } ?: origin
+        if (target == origin && target == stripOrigin) {
             settle(target)
             return
         }
-        val next = Visit(id, origin, target)
+        val next = Visit(id, stripOrigin, target)
         visit = next
         tabs.manualCentering = true
         onThumbVisibilityChanged() // Also suppress the thumb in the outgoing snapshot.
@@ -142,7 +147,7 @@ internal class GroupPageTransition(
         if (outgoing == null) {
             // Let the live RecyclerView bind normally. Don't hold selection or input until
             // a DB result arrives, and never roll back an uncovered jump.
-            finishVisit()
+            if (fromLocator && duration > 0) animateSelection(next, null, duration) else finishVisit()
             return
         }
         awaitPage(next, next.id, next.to, { isPageReady(next.id) },
@@ -150,26 +155,28 @@ internal class GroupPageTransition(
             throttleUnreadyFrames = fromLocator, onReady = {
             val cover = outgoing
             if (duration > 0L && cover != null) {
-                animateCrossfade(next, cover, duration)
+                animateSelection(next, cover, duration)
             } else finishVisit()
         }, onAborted = {
             // The cover gates visual motion, not navigation. If the requested page is still
             // valid, keep it selected and let its asynchronous list render as data arrives.
             // Rolling back here turns a slow bind into a lost click and a second blocked visit.
             if (ownsPage(next, next.id, next.to)) onPageJumped(next.id)
-            if (visit === next) finishVisit()
+            if (visit === next && fromLocator && duration > 0 && ownsPage(next, next.id, next.to)) {
+                uncover(next)
+                animateSelection(next, null, duration)
+            } else if (visit === next) finishVisit()
         })
     }
 
-    private fun animateCrossfade(pending: Visit, cover: OutgoingViewport, duration: Long) {
-        val state = UiPageMotion.ViewState(pages)
+    private fun animateSelection(pending: Visit, cover: OutgoingViewport?, duration: Long) {
+        val state = cover?.let { UiPageMotion.ViewState(pages) }
         visualState = state
-        state.apply(pages, enter = true, fraction = 0f)
+        state?.apply(pages, enter = true, fraction = 0f)
         val start = tabs.scrollX
         val distance = tabs.selectionScrollX(pending.to) - start
         tabs.beginPageSelection(pending.from, pending.to)
-        // Do not advance the capsule during capture, cold fragment mount or first bind. Its
-        // scroll and the card overlap share one timeline after the draw gate.
+        // Scroll, capsule and label weights share this timeline, even without a card cover.
         val motion = ValueAnimator.ofFloat(0f, 1f)
         animator = motion
         motion.duration = duration
@@ -179,8 +186,8 @@ internal class GroupPageTransition(
             traced("NekoPro.groupTap.animate") {
                 val fraction = it.animatedFraction
                 val progress = UiPageMotion.progress(fraction)
-                state.apply(pages, enter = true, fraction = fraction)
-                cover.render(1f - progress)
+                state?.apply(pages, enter = true, fraction = fraction)
+                cover?.render(1f - progress)
                 tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
                 tabs.renderPageSelection(progress)
             }
@@ -262,15 +269,20 @@ internal class GroupPageTransition(
         animator = null
         visualState?.restore(pages)
         visualState = null
-        outgoing?.remove()
-        outgoing = null
-        if (previous.blocksTouches) {
-            pages.removeOnItemTouchListener(blockCoveredPageTouches)
-            pages.importantForAccessibility = restoreAccessibility
-        }
+        uncover(previous)
         tabs.manualCentering = false
         if (closed || ignoreAutomaticCallbacks()) tabs.settleSelection(pager.currentItem)
         releaseColdTail(previous.id)
+    }
+
+    private fun uncover(previous: Visit) {
+        outgoing?.remove()
+        outgoing = null
+        if (previous.blocksTouches) {
+            previous.blocksTouches = false
+            pages.removeOnItemTouchListener(blockCoveredPageTouches)
+            pages.importantForAccessibility = restoreAccessibility
+        }
     }
 
     private fun settle(position: Int) {
@@ -303,7 +315,10 @@ internal class GroupPageTransition(
     }
 
     override fun onPageScrollStateChanged(state: Int) {
-        if (closed || visit != null) return
+        if (closed) return
+        // The uncovered list remains interactive while just the header moves.
+        if (state == ViewPager2.SCROLL_STATE_DRAGGING && outgoing == null) clearVisit()
+        if (visit != null) return
         if (state != ViewPager2.SCROLL_STATE_IDLE) onThumbVisibilityChanged()
         if (state == ViewPager2.SCROLL_STATE_DRAGGING) onDragStarted()
         if (state == ViewPager2.SCROLL_STATE_IDLE) finishVisit()

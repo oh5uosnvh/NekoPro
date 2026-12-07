@@ -19,6 +19,8 @@ import androidx.core.view.updatePadding
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.ui.profile.ConfigEditActivity
+import io.nekohasekai.sagernet.ui.profile.ProfileSettingsActivity
 import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.widget.useCardSurface
 
@@ -131,22 +133,34 @@ abstract class ThemedActivity : AppCompatActivity,
         coveredByOpaquePage = false
     }
 
-    private fun isFullScreenPageLaunch(intent: Intent, options: Bundle?): Boolean {
-        val component = intent.component ?: return false
+    private fun fullScreenPageTarget(intent: Intent, options: Bundle?): Class<*>? {
+        val component = intent.component ?: return null
         if (isDialog || options != null || component.packageName != packageName ||
             intent.flags and (Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0
-        ) return false
+        ) return null
         return try {
             val target = classLoader.loadClass(component.className)
-            ThemedActivity::class.java.isAssignableFrom(target) && target != SwitchActivity::class.java
+            target.takeIf { ThemedActivity::class.java.isAssignableFrom(it) && it != SwitchActivity::class.java }
         } catch (_: ClassNotFoundException) {
-            false
+            null
         }
     }
 
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        val reveal = isFullScreenPageLaunch(intent, options)
+        val target = fullScreenPageTarget(intent, options)
+        val editor = when (target) {
+            null -> false
+            GroupSettingsActivity::class.java, RouteSettingsActivity::class.java, ConfigEditActivity::class.java,
+            SubscriptionConfigActivity::class.java, WebDAVSettingsActivity::class.java,
+            ProfileSelectActivity::class.java, AppListActivity::class.java, AppManagerActivity::class.java -> true
+            else -> ProfileSettingsActivity::class.java.isAssignableFrom(target)
+        }
+        if (editor) {
+            ConfigurationEditorMotion.launch(this, intent) { super.startActivityForResult(it, requestCode, options) }
+            return
+        }
+        val reveal = target != null
         val launchIntent = if (reveal) Intent(intent)
             .putExtra(EXTRA_REVEAL_PAGE, true)
             .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
@@ -168,9 +182,10 @@ abstract class ThemedActivity : AppCompatActivity,
     }
 
     private fun finishWithEditorMotion() {
-        val editorReturn = ConfigurationEditorMotion.finishing(this)
+        val editor = ConfigurationEditorMotion.isEntry(this)
+        if (editor) ConfigurationEditorMotion.finishing(this)
         super.finish()
-        if (editorReturn) ConfigurationEditorMotion.suppressLegacyWindowMotion(this)
+        if (editor) ConfigurationEditorMotion.suppressLegacyWindowMotion(this)
     }
 
     override fun setTheme(resId: Int) {

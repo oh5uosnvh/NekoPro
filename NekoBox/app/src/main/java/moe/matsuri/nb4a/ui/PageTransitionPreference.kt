@@ -11,7 +11,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.ui.PageTransitionTiming
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.withPreferenceMotion
 
 class PageTransitionPreference @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
     Preference(context, attrs) {
@@ -40,7 +40,7 @@ class PageTransitionPreference @JvmOverloads constructor(context: Context, attrs
         val dialog = MaterialAlertDialogBuilder(context).setTitle(title)
             .setMessage(help).setView(content)
             .setPositiveButton(R.string.save, null)
-            .setNegativeButton(android.R.string.cancel, null).create().withDialogBackdrop()
+            .setNegativeButton(android.R.string.cancel, null).create().withPreferenceMotion()
         dialog.setOnShowListener {
             dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 val value = PageTransitionTiming.parse(input.text.toString())

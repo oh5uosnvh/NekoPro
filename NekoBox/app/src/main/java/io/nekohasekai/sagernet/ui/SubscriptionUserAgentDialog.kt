@@ -20,7 +20,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.group.SubscriptionUserAgentPolicy
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
-import io.nekohasekai.sagernet.widget.withDialogBackdrop
+import io.nekohasekai.sagernet.widget.withPreferenceMotion
 import kotlin.math.roundToInt
 
 /** Keeps edits local until Save, including when the dialog is recreated. */
@@ -126,7 +126,7 @@ internal class SubscriptionUserAgentDialog : DialogFragment() {
         return builder.setTitle(R.string.ua_title).setView(content)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.save, null)
-            .create().withDialogBackdrop().apply {
+            .create().withPreferenceMotion().apply {
                 window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             }
     }

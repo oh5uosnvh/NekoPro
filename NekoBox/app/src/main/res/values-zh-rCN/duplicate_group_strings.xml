@@ -3,7 +3,7 @@
     <string name="duplicate_group_scan">扫描重复分组</string>
     <string name="duplicate_group_title">重复分组</string>
     <string name="duplicate_group_scanning">正在检测重复分组配置…</string>
-    <string name="duplicate_group_empty">未发现重复分组。</string>
+    <string name="duplicate_group_empty">未发现重复分组配置</string>
     <string name="duplicate_group_scan_failed">无法完成扫描，请重试。</string>
     <string name="duplicate_group_rescan">重新扫描</string>
     <string name="duplicate_group_back">返回重复分组结果</string>

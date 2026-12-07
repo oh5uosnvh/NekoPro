@@ -15,6 +15,7 @@ abstract class Pre26PreferenceFragment : PreferenceFragmentCompat() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        (activity as? ThemedActivity)?.let(ConfigurationEditorMotion::contentReady)
         setDivider(null)
         setDividerHeight(0)
         listView.apply {

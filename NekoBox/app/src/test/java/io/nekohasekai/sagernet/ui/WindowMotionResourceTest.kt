@@ -74,6 +74,21 @@ class WindowMotionResourceTest {
         }
     }
 
+    @Test fun preferenceInputsAndChoicesGrowInAndShrinkOutWithoutChangingOtherWindows() {
+        for (enter in listOf(true, false)) {
+            val event = if (enter) "Enter" else "Exit"
+            val parts = motion("Animation.UiUnified.Preference", "window${event}Animation").children()
+            val alpha = parts.single { it.tagName == "alpha" }
+            val scale = parts.single { it.tagName == "scale" }
+            for (endpoint in listOf("from", "to")) {
+                val visible = (endpoint == "to") == enter
+                assertEquals(if (visible) 1f else 0f, alpha.androidAttr("${endpoint}Alpha").toFloat(), 0f)
+                for (axis in listOf("X", "Y")) assertEquals(if (visible) 1f else .982f,
+                    scale.androidAttr("${endpoint}${axis}Scale").toFloat(), 0f)
+            }
+        }
+    }
+
     @Test fun startingAndRuntimeFullScreenThemesUseTheSameCanvasUnderBothSystemBars() {
         for (name in listOf("Theme.Start", "Theme.SagerNet")) {
             val items = styles.getValue(name).items()

@@ -150,7 +150,7 @@ class CopyableEditTextPreferenceDialog : EditTextPreferenceDialogFragmentCompat(
         // 此刻按钮还不存在（见类注释第 2 点），必须等真正显示之后再重排。
         dialog.setOnShowListener { mountButtons(dialog) }
 
-        return dialog.withDialogBackdrop()
+        return dialog.withPreferenceMotion()
     }
 
     /**
