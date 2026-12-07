@@ -32,9 +32,11 @@ class IpQuerySheetInstrumentedTest {
 
     @Test fun reportCombinesCopyTargetsAndNeverSubstitutesLocalAnswersForCarrierResults() {
         val queries = mutableListOf<String?>(); val local = mutableListOf<String>(); val remote = mutableListOf<String>()
-        val fixture = object : QuerySource {
-            override val selfTitle = "落地 IP"
-            override suspend fun server() = "1.1.1.1"
+        var activeRoute = QueryRoute(21, 1, System.nanoTime()); var servers = 0; var probes = 0
+        fun fixture() = object : QuerySource {
+            override val route = activeRoute.copy()
+            override val selfTitle = if (hasEntry) "落地 IP" else "当前网络出口 IP（未连接）"
+            override suspend fun server(): String { servers++; return "1.1.1.1" }
             override suspend fun addresses(host: String): List<String> { local += host; return listOf("8.8.8.8") }
             override suspend fun carrierDns(host: String): CarrierDnsResult {
                 remote += host; return CarrierDnsResult(mapOf("移动" to listOf("4.4.4.4"), "电信" to listOf("4.4.4.4")), "测试测点 · 2/3")
@@ -44,7 +46,7 @@ class IpQuerySheetInstrumentedTest {
                 val cc = if (ip == "8.8.8.8") "CN" else "US"
                 return AddressReport.parse("""{"ip":"${ip ?: "9.9.9.9"}","location":{"country":"$cc"}}""", ip)
             }
-            override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? = null
+            override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? { probes++; return null }
         }
         lateinit var sheet: LargeEditorSheet
         fun views() = sheet.window!!.decorView.tree()
@@ -52,7 +54,7 @@ class IpQuerySheetInstrumentedTest {
         fun addr(ip: String) = views().single { it.contentDescription == "复制 IP：$ip" }
         fun manual(value: String) { views().filterIsInstance<EditText>().single { it.isShown }.setText(value); label("→").performClick() }
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
-            scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture } }; ins.waitForIdleSync()
+            scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture() } }; ins.waitForIdleSync()
             try {
                 scenario.onActivity {
                     assertTrue(label("报告").isSelected); assertTrue(local.isEmpty()); assertTrue(remote.isEmpty())
@@ -67,7 +69,8 @@ class IpQuerySheetInstrumentedTest {
                     assertEquals(listOf("manual.example"), local)
                     val manualCard = label("搜索结果").parent as ViewGroup
                     assertTrue(addr("8.8.8.8") in manualCard.tree()); assertFalse(manualCard.tree().filterIsInstance<TextView>().any { it.text == "黑名单" })
-                    assertTrue(label("黑名单").isShown); assertTrue(remote.isEmpty())
+                    assertFalse(views().filterIsInstance<TextView>().any { it.text in listOf("落地 IP", "入口 IP", "黑名单") })
+                    assertTrue(remote.isEmpty())
                     views().single { it.contentDescription == "本地模式，切换为三网" }.performClick()
                 }
                 waitUntil {
@@ -79,11 +82,39 @@ class IpQuerySheetInstrumentedTest {
                     assertEquals(listOf("manual.example"), remote); assertEquals(listOf("manual.example"), local)
                     assertTrue(label("测试测点 · 2/3").isShown); assertTrue(label("联通 · 本次未取得解析结果").isShown)
                     assertTrue(views().any { it.contentDescription == "配置拨测" && it.isShown })
-                    assertEquals(2, views().count { it.contentDescription == "复制 IP：4.4.4.4" }); assertEquals(1, queries.count { it == "4.4.4.4" })
+                    assertTrue(label("移动 / 电信").isShown); assertEquals(1, views().count { it.contentDescription == "复制 IP：4.4.4.4" }); assertEquals(1, queries.count { it == "4.4.4.4" })
                     manual("2001:4860:4860::8888")
                 }; ins.waitForIdleSync()
                 scenario.onActivity {
                     assertTrue(addr("2001:4860:4860::8888").isShown); assertEquals(1, local.size); assertEquals(1, remote.size)
+                    assertEquals(1, servers); assertEquals(1, queries.count { it == null })
+                    views().single { it.contentDescription == "返回当前节点" }.performClick()
+                    assertTrue(addr("1.1.1.1").isShown); assertFalse(views().filterIsInstance<TextView>().any { it.text == "搜索结果" })
+                    assertTrue(views().any { it.contentDescription == "本地模式，切换为三网" })
+                    label("AI").performClick(); label("流媒体").performClick()
+                }; ins.waitForIdleSync()
+                scenario.onActivity {
+                    val measured = probes; assertTrue(measured > 0); val reports = queries.toList()
+                    sheet.dismiss(); sheet = IpQueryDialog.show(it) { fixture() }
+                    assertTrue(addr("9.9.9.9").isShown); assertTrue(addr("1.1.1.1").isShown)
+                    label("AI").performClick(); label("流媒体").performClick(); label("报告").performClick()
+                    assertEquals(measured, probes); assertEquals(reports, queries); assertEquals(1, servers)
+                    views().single { it.contentDescription == "检测" }.performClick()
+                }; ins.waitForIdleSync()
+                scenario.onActivity {
+                    assertEquals(2, servers); assertEquals(2, queries.count { it == null })
+                    activeRoute = activeRoute.copy(profileId = 22); QueryRouteChanges.changed()
+                }; ins.waitForIdleSync()
+                scenario.onActivity {
+                    assertEquals(3, servers); assertEquals(3, queries.count { it == null })
+                    activeRoute = activeRoute.copy(profileId = null); QueryRouteChanges.changed()
+                }; ins.waitForIdleSync()
+                scenario.onActivity {
+                    assertTrue(label("当前网络出口 IP（未连接）").isShown)
+                    assertFalse(views().filterIsInstance<TextView>().any { it.text == "入口 IP" })
+                    assertEquals(3, servers); assertEquals(4, queries.count { it == null })
+                    manual("8.8.8.8"); manual("")
+                    assertTrue(label("当前网络出口 IP（未连接）").isShown); assertEquals(3, servers)
                 }
             } finally { scenario.onActivity { sheet.dismiss() } }
         }

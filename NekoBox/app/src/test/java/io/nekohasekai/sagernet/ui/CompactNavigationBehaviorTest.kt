@@ -98,6 +98,16 @@ class CompactNavigationBehaviorTest {
         assertTrue(code("ui/AppCompatPopupWindowHelper.kt").contains("FlMenu.showReserved"))
     }
 
+    @Test fun manualProtocolPickerUsesMenuTimingNotTheEditorPreference() {
+        val fl = code("widget/FlMenu.kt")
+        val paging = fl.substringAfter("private fun switchPages(").substringBefore("private fun settlePage(")
+        assertTrue(paging.contains("duration = PAGE_DURATION_MS"))
+        assertTrue(paging.contains("interpolator = DecelerateInterpolator(1.5f)"))
+        assertFalse(paging.contains("R.id.action_manual_input"))
+        assertFalse(paging.contains("pageTransitionDurationMs"))
+        assertFalse(paging.contains("UiPageMotion"))
+    }
+
     @Test fun navigationLeftVectorAndSpacedThemeSelectedFrameRemainWired() {
         val fl = code("widget/FlMenu.kt")
         val row = fl.substringAfter("private fun row(item:")

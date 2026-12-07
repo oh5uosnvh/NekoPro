@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.group
 
+import com.google.common.net.InternetDomainName
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okio.ByteString.Companion.decodeBase64
@@ -11,8 +12,7 @@ internal object SubscriptionNames {
     private val legacyPlaceholder = Regex("Subscription #[0-9]{13}")
     private val bodyTitle = Regex("""^[\t ]*#[\t ]*profile-title[\t ]*:[\t ]*(.*)$""", RegexOption.IGNORE_CASE)
     private val percentEscape = Regex("%[0-9a-fA-F]{2}")
-    private val fileSuffix = Regex("""\.(?:yaml|yml|json|txt|conf)$""", RegexOption.IGNORE_CASE)
-    private val localCompoundSuffix = Regex("""\.(?:yaml|yml|json|txt|conf|ini|toml|csv|wg|base64)\.zip$""", RegexOption.IGNORE_CASE)
+    private val formatSuffixes = setOf("yaml", "yml", "json", "txt", "conf", "ini", "toml", "csv", "wg", "base64", "zip")
     private val dispositionParameter = Regex(""";[\t ]*([^=;\s]+)[\t ]*=[\t ]*(?:"((?:\\.|[^"\\])*)"|([^";]*))(?=[\t ]*(?:;|$))""")
     private val quotedPair = Regex("""\\(["\\])""")
 
@@ -27,18 +27,49 @@ internal object SubscriptionNames {
     fun afterRefresh(current: String?, suggested: String?): String? =
         if (needsTitle(current)) suggested ?: current else current
 
-    fun fromLocalFile(displayName: String?): String? {
-        val leaf = displayName?.substringAfterLast('/')?.substringAfterLast('\\')?.trim() ?: return null
-        val compound = localCompoundSuffix.find(leaf)
-        val stem = if (compound != null) leaf.substring(0, compound.range.first) else {
-            val dot = leaf.lastIndexOf('.')
-            if (dot < 0 || !leaf.substring(dot + 1).any(Char::isLetter)) leaf
-            else leaf.substring(0, dot)
+    fun fromLocalFile(displayName: String?): String? =
+        autoTitle(displayName?.substringAfterLast('/')?.substringAfterLast('\\'), localFile = true)
+
+    // Inspect only the tail. Downloaders can insert a copy number before, after, or
+    // between extensions. Preserve its spelling (including spaces and leading zeros).
+    private fun autoTitle(raw: String?, localFile: Boolean = false): String? {
+        val title = validTitle(raw) ?: return null
+        var end = title.length
+        val numbers = mutableListOf<String>()
+        var removed = false
+        while (end > 0) {
+            if (title[end - 1] == ')') {
+                var i = end - 1
+                while (i > 0 && title[i - 1] in '0'..'9') i--
+                if (i < end - 1 && i > 0 && title[i - 1] == '(') {
+                    i--
+                    while (i > 0 && title[i - 1] == ' ') i--
+                    numbers += title.substring(i, end)
+                    end = i
+                    continue
+                }
+            }
+            val dot = title.lastIndexOf('.', end - 1)
+            if (dot < 0) break
+            val suffix = title.substring(dot + 1, end)
+            if (suffix.lowercase() !in formatSuffixes) {
+                // Only actual local files historically dropped an unfamiliar extension.
+                // Never apply that fallback after removing a format, or to a version/domain.
+                if (!localFile || removed || suffix.isEmpty() || !suffix.all(Char::isLetter) ||
+                    (InternetDomainName.isValid(suffix) && InternetDomainName.from(suffix).hasPublicSuffix())) break
+                end = dot
+                removed = true
+                break
+            }
+            end = dot
+            removed = true
         }
-        return validTitle(stem)
+        if (!removed) return title
+        val stem = validTitle(title.substring(0, end)) ?: return null
+        return stem + numbers.asReversed().joinToString("")
     }
 
-    fun fromLinkHints(name: String?, fragment: String?): String? = validTitle(name) ?: validTitle(fragment)
+    fun fromLinkHints(name: String?, fragment: String?): String? = autoTitle(name) ?: autoTitle(fragment)
 
     fun fromUrl(link: String?): String? = link?.toHttpUrlOrNull()?.let { url ->
         fromLinkHints(url.queryParameter("name"), url.fragment)
@@ -62,7 +93,7 @@ internal object SubscriptionNames {
         } else {
             decodeOptionalEscapes(title)
         }
-        return validTitle(decoded)
+        return autoTitle(decoded)
     }
 
     private fun fromDisposition(header: String): String? {
@@ -72,8 +103,7 @@ internal object SubscriptionNames {
             match.groupValues[1] to value.trim()
         }.toList()
         fun filenameTitle(value: String?): String? {
-            val filename = value?.substringAfterLast('/')?.substringAfterLast('\\')?.trim() ?: return null
-            return validTitle(fileSuffix.replace(filename, ""))
+            return autoTitle(value?.substringAfterLast('/')?.substringAfterLast('\\'))
         }
         return parameters.firstNotNullOfOrNull { (name, value) ->
             if (!name.equals("filename*", ignoreCase = true)) return@firstNotNullOfOrNull null

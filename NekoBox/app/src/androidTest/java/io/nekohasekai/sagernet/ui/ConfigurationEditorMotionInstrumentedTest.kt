@@ -124,7 +124,7 @@ class ConfigurationEditorMotionInstrumentedTest {
         }
     }
 
-    @Test fun newGroupForResultAndNewRouteFromFragmentUseTheSameDrawnHandoff() {
+    @Test fun createProtocolFromManualMenuAndCreateGroupAndRouteDrawEditorHandoffs() {
         assumeTrue(instrumentation.targetContext.pageMotionEnabled())
         if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
             instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
@@ -135,20 +135,24 @@ class ConfigurationEditorMotionInstrumentedTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var main: MainActivity
                 scenario.onActivity { main = it }
-                for (group in listOf(true, false)) {
+                for ((action, destination) in listOf(
+                    R.id.action_new_socks to SocksSettingsActivity::class.java,
+                    R.id.action_new_group to GroupSettingsActivity::class.java,
+                    R.id.action_new_route to RouteSettingsActivity::class.java,
+                )) {
                     val open = DrawnPhases()
                     val back = DrawnPhases()
                     var editor: ThemedActivity? = null
                     val callback = ActivityLifecycleCallback { target, stage ->
-                        if (stage == Stage.RESUMED && target is ThemedActivity &&
-                            (if (group) target is GroupSettingsActivity else target is RouteSettingsActivity)) {
+                        if (stage == Stage.RESUMED && target is ThemedActivity && destination.isInstance(target)) {
                             editor = target
                             open.watch(target)
                         }
                     }
                     try {
-                        if (group) {
+                        if (action != R.id.action_new_route) {
                             tapPageControl<ConfigurationFragment>(main, R.id.native_topbar_add)
+                            if (action == R.id.action_new_socks) tapPopupRow(main, R.id.action_manual_input)
                         } else {
                             tapPageControl<ConfigurationFragment>(main, R.id.compact_navigation_anchor)
                             tapPopupRow(main, R.id.nav_route)
@@ -158,9 +162,7 @@ class ConfigurationEditorMotionInstrumentedTest {
                             monitor.addLifecycleCallback(callback)
                             back.watch(main)
                         }
-                        tapPopupRow(main, if (group) R.id.action_new_group else R.id.action_new_route)
-
-                        val destination = if (group) "GroupSettingsActivity" else "RouteSettingsActivity"
+                        tapPopupRow(main, action)
                         await("$destination fully revealed") {
                             editor?.takeIf { it.hasWindowFocus() && open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) }
                         }
@@ -169,7 +171,7 @@ class ConfigurationEditorMotionInstrumentedTest {
                         await("return from $destination to its launching page") {
                             main.takeIf { it.hasWindowFocus() && back.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) &&
                                 it.supportFragmentManager.fragments.any { page -> page.isVisible &&
-                                    (if (group) page is ConfigurationFragment else page is RouteFragment) } }
+                                    (if (action == R.id.action_new_route) page is RouteFragment else page is ConfigurationFragment) } }
                         }
                         instrumentation.runOnMainSync { back.assertComplete() }
                     } finally {

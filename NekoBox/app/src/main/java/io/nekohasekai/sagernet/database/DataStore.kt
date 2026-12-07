@@ -28,6 +28,11 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     // share service state in main & bg process
     @Volatile
     var serviceState = BaseService.State.Idle
+        set(value) {
+            val routeChanged = field.connected != value.connected
+            field = value
+            if (routeChanged) io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+        }
 
     val configurationStore = RoomPreferenceDataStore(PublicDatabase.kvPairDao)
     val profileCacheStore = RoomPreferenceDataStore(TempDatabase.profileCacheDao)
@@ -47,7 +52,17 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         set(value) = configurationStore.putString(Key.WEBDAV_PATH, value)
 
     // last used, but may not be running
-    var currentProfile by configurationStore.long(Key.PROFILE_CURRENT)
+    private var storedCurrentProfile by configurationStore.long(Key.PROFILE_CURRENT)
+    // A selector callback may follow a write from the service process. Compare process-local
+    // notifications, not the DB row (which may already contain the new ID).
+    private val lastNotifiedProfile = java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE)
+    var currentProfile: Long
+        get() = storedCurrentProfile
+        set(value) {
+            storedCurrentProfile = value
+            if (lastNotifiedProfile.getAndSet(value) != value && serviceState.connected)
+                io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+        }
 
     var selectedProxy by configurationStore.long(Key.PROFILE_ID)
     var selectedGroup by configurationStore.long(Key.PROFILE_GROUP) { currentGroupId() } // "ungrouped" group id = 1

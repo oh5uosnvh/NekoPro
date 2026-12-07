@@ -74,6 +74,24 @@ class BuiltInTemplatesTest {
         assertEquals(listOf(0L, 2L, 6L, 5L, 3L, 1L, 4L), BuiltInTemplates.orderedIds(keys))
     }
 
+    @Test fun flowerTrafficAndExpireStayTogetherAheadOfActualNodes() {
+        val rows = listOf("Traffic: 78.43 GB | 1000 GB", "Expire: 2027-01-02", "🇯🇵 日本实验性 IEPL 专线 1", "🇭🇰 香港实验性 IEPL 专线 1")
+        val rules = rules()
+        val keys = rows.mapIndexed { i, label -> i.toLong() to rules.key(label, "Shadowsocks") }
+        assertEquals(listOf(0L, 1L), keys.filter { it.second.isNotice }.map { it.first })
+        assertEquals(listOf(0L, 1L, 3L, 2L), BuiltInTemplates.orderedIds(keys))
+        assertTrue(rules.key("78.43 GiB ｜ 1 TiB", "SS").isNotice)
+        assertFalse(rules.key("HK Traffic relay 100 GB", "SS").isNotice)
+    }
+
+    @Test fun quotaUnitsDoNotVoteForAnEditedCountryAlias() {
+        val rules = rules("- 英国\n- 日本", "英国: [gb]\n日本: [jp]")
+        assertEquals("🇬🇧 GB 01", rules.name("GB 01"))
+        assertEquals("🇯🇵 JP edge 100 GB", rules.name("JP edge 100 GB"))
+        assertEquals("edge 100 GB", rules.name("edge 100 GB"))
+        assertEquals("Traffic: 78.43 GB | 1000 GB", rules.name("Traffic: 78.43 GB | 1000 GB"))
+    }
+
     @Test fun subscriptionHeaderWithLeadingSingaporeTunnelMatchesTheScreenshotOrder() {
         val key = rules("- 香港\n- 新加坡\n- 日本\n")::key
         val labels = listOf("🇸🇬 新加坡隧道", "使用前请先更新下订阅", "服务商续费官网：example.test",

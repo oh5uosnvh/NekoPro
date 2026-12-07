@@ -20,6 +20,9 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 internal interface QuerySource : ProbeTransport {
     val selfTitle: String
+    // Unkeyed (e.g. injected) sources are sheet-local by default.
+    val route: QueryRoute? get() = null
+    val hasEntry: Boolean get() = route?.let { it.profileId != null } ?: true
     suspend fun server(): String?
     suspend fun addresses(host: String): List<String>
     suspend fun carrierDns(host: String): CarrierDnsResult = CarrierDns.resolve(host, CarrierDnsSettings.key, this)
@@ -30,6 +33,12 @@ internal interface QuerySource : ProbeTransport {
 internal class QueryNetwork : QuerySource {
     private val connected = DataStore.serviceState.connected
     private val profileId = if (connected) DataStore.currentProfile else 0L
+    private val network = SagerNet.underlyingNetwork ?: if (!connected && Build.VERSION.SDK_INT >= 23)
+        SagerNet.connectivity.activeNetwork else null
+    override val route = QueryRoute(profileId.takeIf { connected }, network?.let {
+        if (Build.VERSION.SDK_INT >= 23) it.networkHandle else it.hashCode().toLong()
+    }, QueryRouteChanges.revisions.value)
+    override val hasEntry = connected
     override val selfTitle = if (connected) "落地 IP" else "当前网络出口 IP（未连接）"
     private val port = if (connected) DataStore.mixedPort else 0
     private val client = if (connected && port !in 1..65535) null else {

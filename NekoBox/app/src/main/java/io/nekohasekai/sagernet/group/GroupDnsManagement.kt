@@ -112,7 +112,8 @@ object GroupDnsManagement {
                 val title = SubscriptionNames.fromLocalFile(fileName)
                 // The first successful file import names a new group, never the built-in group
                 // or an existing collection receiving additional nodes.
-                if (title != null && !group.ungrouped && previous == null && SagerDatabase.proxyDao.countByGroup(groupId) == 0L) {
+                if (title != null && group.name.isNullOrBlank() && !group.ungrouped && previous == null &&
+                    SagerDatabase.proxyDao.countByGroup(groupId) == 0L) {
                     group.name = title
                 }
                 rememberSidebands(group, sidebands, previous)

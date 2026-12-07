@@ -26,6 +26,14 @@ class QueryPresentationTest {
     }
     @Test fun missingCarriersAreNotInferredAndSharedIPsKeepTheirProvenance() {
         val result = CarrierDnsResult(mapOf("电信" to listOf("1.1.1.1", "bad"), "移动" to listOf("1.1.1.1", "1.1.1.1"), "其他" to listOf("8.8.8.8")), "")
-        assertEquals(listOf("移动" to listOf("1.1.1.1"), "联通" to emptyList(), "电信" to listOf("1.1.1.1")), result.displayGroups())
+        val section = result.section("example.net · 三网")
+        assertEquals(listOf(ReportRow("1.1.1.1", "移动 / 电信")), section.rows)
+        assertEquals(listOf("联通 · 本次未取得解析结果"), section.notes)
+    }
+    @Test fun equivalentIpv6HasOneRowAcrossAllCarriersAndLocalAnswers() {
+        val long = "[2001:0DB8:0:0:0:0:0:0001]"; val short = "2001:db8::1"
+        val answers = mapOf("移动" to listOf(long, short), "联通" to listOf(short), "电信" to listOf(long))
+        assertEquals(listOf(ReportRow(short, "移动 / 联通 / 电信")), CarrierDnsResult(answers, "").section("").rows)
+        assertEquals(listOf(ReportRow(short)), addressSection("", listOf(long, short, "bad")).rows)
     }
 }

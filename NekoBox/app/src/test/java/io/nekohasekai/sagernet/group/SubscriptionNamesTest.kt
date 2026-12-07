@@ -20,6 +20,36 @@ class SubscriptionNamesTest {
         assertNull(SubscriptionNames.fromLocalFile(null))
     }
 
+    @Test fun copyNumberSurvivesBothFilenameConventionsAndKnownFormatChains() {
+        for (name in listOf("Flower_SS.yaml(2)", "Flower_SS(2).YaMl", "Flower_SS.yaml.txt(2)",
+            "Flower_SS.yaml(2).TXT", "Flower_SS(2).yml.conf.ZIP")) {
+            assertEquals(name, "Flower_SS(2)", SubscriptionNames.fromLocalFile(name))
+        }
+        assertEquals("Flower_SS (002)", SubscriptionNames.fromLocalFile("dir/Flower_SS.YAML (002)"))
+        assertEquals("Flower_SS (2)(3)", SubscriptionNames.fromLocalFile("Flower_SS (2).yaml(3).txt"))
+        assertNull(SubscriptionNames.fromLocalFile(".yaml.txt(2)"))
+        for (name in listOf("feed.example.com", "service.co.uk", "Provider.v2", "Provider.1.20", "1.2.3.4")) {
+            assertEquals(name, SubscriptionNames.fromLocalFile(name))
+            assertEquals(name, SubscriptionNames.fromLocalFile("$name.yaml.txt"))
+            assertEquals(name, SubscriptionNames.fromLinkHints(name, null))
+        }
+    }
+
+    @Test fun installUrlAndResponseMetadataNormalizeOnlyAutomaticNamesAfterDecoding() {
+        val link = "https://example.org/sub?name=Flower_SS.yaml%282%29#Ignored"
+        assertEquals("Flower_SS(2)", SubscriptionNames.fromUrl(link))
+        assertEquals("Flower_SS(2)", SubscriptionNames.fromLinkHints(".txt", "Flower_SS(2).yaml.txt"))
+        assertEquals("Airport.custom", SubscriptionNames.fromLinkHints("Airport.custom", null))
+        assertEquals("Peer.v2 (2)", SubscriptionNames.fromResponse("", "Peer.v2.yml%20%282%29", ""))
+        assertEquals("Flower_SS(2)", SubscriptionNames.fromResponse(
+            "# profile-title: base64:Rmxvd2VyX1NTLnlhbWwoMik=", "Wrong", ""))
+        assertEquals("region.net(3)", SubscriptionNames.fromResponse("", "",
+            "attachment; filename=Wrong.txt; filename*=UTF-8''path%2Fregion.net.yaml.txt%283%29"))
+        assertEquals("region.net(3)", SubscriptionNames.fromResponse("", ".yaml(2)",
+            "attachment; filename=region.net(3).conf"))
+        assertNull(SubscriptionNames.fromUrl("https://example.com/api/secret.yaml?token=secret"))
+    }
+
     @Test
     fun unnamedSubscriptionsDisplayFallbackWithoutStoringIt() {
         for (unnamed in listOf(null, "", "  ", legacyPlaceholder)) {
@@ -33,7 +63,7 @@ class SubscriptionNamesTest {
 
     @Test
     fun refreshPreservesPersistedTitlesIncludingAnExplicitFallback() {
-        for (saved in listOf("User title", "my group", "Subscription #2024")) {
+        for (saved in listOf("User title", " Flower_SS.yaml(2) ", "my group", "Subscription #2024")) {
             assertFalse(SubscriptionNames.needsTitle(saved))
             assertEquals(saved, SubscriptionNames.explicitTitle(saved))
             assertEquals(saved, SubscriptionNames.displayName(saved))

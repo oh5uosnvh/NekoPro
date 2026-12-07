@@ -46,9 +46,9 @@ internal class QueryServiceList(ctx: Context, page: QueryPage) : LinearLayout(ct
         ++generation; sortPending = false
         rows.values.forEach { row -> resetMotion(row); row.bind(null) }
     }
-    fun bind(service: QueryService, result: ProbeResult) {
+    fun bind(service: QueryService, result: ProbeResult, animate: Boolean = canAnimateContent()) {
         rows.getValue(service).bind(result)
-        if (rows.values.all { it.result != null }) finish()
+        if (rows.values.all { it.result != null }) finish(animate)
     }
     private fun resetMotion(view: View) {
         view.animate().cancel(); view.animate().startDelay = 0; view.translationY = 0f; ContentMotion.apply(view, 1f)

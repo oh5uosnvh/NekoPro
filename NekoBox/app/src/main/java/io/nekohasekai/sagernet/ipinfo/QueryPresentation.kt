@@ -18,7 +18,20 @@ internal fun ProbeResult.displayRegion(service: QueryService): String? = when (s
 internal fun <T> Iterable<T>.availableFirst(status: (T) -> ProbeStatus?) = sortedBy { status(it) != ProbeStatus.AVAILABLE }
 internal fun AddressReport.showExtraFacts(manual: Boolean) = !manual || country != "CN"
 
-/** Keep missing carriers visible instead of filling holes from local DNS. */
-internal fun CarrierDnsResult.displayGroups() = listOf("移动", "联通", "电信").map { carrier ->
-    carrier to answers[carrier].orEmpty().mapNotNull(ReportAddress::literal).distinct()
+/** Group by canonical IP, preserving every reporting carrier and explicit missing lines. */
+internal fun CarrierDnsResult.section(detail: String): ReportSection {
+    val lines = linkedMapOf<String, MutableList<String>>()
+    val notes = mutableListOf<String>()
+    if (note.isNotBlank()) notes += note
+    for (carrier in listOf("移动", "联通", "电信")) {
+        val ips = answers[carrier].orEmpty().mapNotNull(ReportAddress::literal).distinct()
+        if (ips.isEmpty()) notes += "$carrier · 本次未取得解析结果"
+        ips.forEach { lines.getOrPut(it) { mutableListOf() } += carrier }
+    }
+    return ReportSection(detail, notes, lines.map { (ip, carriers) -> ReportRow(ip, carriers.joinToString(" / ")) })
+}
+
+internal fun addressSection(detail: String, raw: List<String>): ReportSection {
+    val rows = raw.mapNotNull(ReportAddress::literal).distinct().map { ReportRow(it) }
+    return ReportSection(detail, if (rows.isEmpty()) listOf("本次未取得解析结果") else emptyList(), rows)
 }

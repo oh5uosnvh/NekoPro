@@ -105,6 +105,23 @@ object RawUpdater : GroupUpdater() {
         }
     }
 
+    private suspend fun documentTitle(link: String): String? {
+        val signal = CancellationSignal()
+        val column = android.provider.OpenableColumns.DISPLAY_NAME
+        return awaitRead(signal::cancel) { checkpoint ->
+            val name = try {
+                app.contentResolver.query(link.toUri(), arrayOf(column), null, null, null, signal)?.use { cursor ->
+                    val index = cursor.getColumnIndex(column)
+                    if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+                }
+            } catch (_: RuntimeException) {
+                checkpoint() // A provider may serve the stream without exposing metadata.
+                null
+            }
+            SubscriptionNames.fromLocalFile(name)
+        }
+    }
+
     // Keep the cancellation handler installed through the entire body read, and do not
     // release the group lock until the I/O child has disposed of its resources.
     private suspend fun <T> awaitRead(cancel: () -> Unit, read: (() -> Unit) -> T): T = coroutineScope {
@@ -400,6 +417,9 @@ object RawUpdater : GroupUpdater() {
             if (proxies.isEmpty()) error(app.getString(R.string.no_proxies_found_in_subscription))
             if (adoptDns) adoptedNodeDnsCandidate = extractClashNameserverPolicyDoh(contentText, proxies)
             downloadedRawText = contentText
+            if (SubscriptionNames.needsTitle(proxyGroup.name)) {
+                suggestedTitle = SubscriptionNames.fromResponse(contentText, "", "") ?: documentTitle(link)
+            }
             winningUserAgent = "content-uri"
         } else {
             val userAgentWaves = SubscriptionUserAgentPolicy.waves(

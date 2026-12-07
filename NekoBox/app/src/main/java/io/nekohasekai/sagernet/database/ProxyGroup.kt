@@ -205,7 +205,9 @@ data class ProxyGroup(
         if (type == GroupType.SUBSCRIPTION) {
             return io.nekohasekai.sagernet.group.SubscriptionNames.displayName(name)
         }
-        return name.takeIf { !it.isNullOrBlank() } ?: app.getString(R.string.group_default)
+        // Keep the editor's default label out of storage so an explicitly typed "My group"
+        // is distinguishable from an unnamed group receiving its first file.
+        return name.takeUnless { it.isNullOrBlank() } ?: if (ungrouped) app.getString(R.string.group_default) else "My group"
     }
 
     @androidx.room.Dao

@@ -50,7 +50,9 @@ internal class TemplateRules(
         var tokenRank = Int.MAX_VALUE
         var phraseRank = Int.MAX_VALUE
         var phraseLength = 0
-        val words = word.findAll(folded).map { it.value }.toList()
+        // A unit after a quantity is not an ISO country code, even in user-edited templates.
+        val geography = amountInName.replace(folded, " ")
+        val words = word.findAll(geography).map { it.value }.toList()
         for ((index, token) in words.withIndex()) {
             tokenRank = minOf(tokenRank, tokens[token] ?: Int.MAX_VALUE)
             // JP02 and SG27 are common, but an alias such as IN must never match inside a word.
@@ -109,7 +111,9 @@ internal class TemplateRules(
         private val infoContact = Regex("(?:官网|续费|售后|客服|官方群)\\s*[:=]\\s*(?:https?://|[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.[a-z]{2,}\\b|[0-9]{5,})")
         private val labelDecoration = Regex("^[\\s\\p{S}\\p{M}\\[\\(【]+")
         private const val TRAFFIC_AMOUNT = "[0-9]+(?:\\.[0-9]+)?\\s*(?:[kmgt]i?b)"
-        private val trafficBalance = Regex("$TRAFFIC_AMOUNT(?:\\s*/\\s*$TRAFFIC_AMOUNT)?")
+        private val amountInName = Regex("(?<![a-z0-9])$TRAFFIC_AMOUNT(?![a-z0-9])")
+        // Require an actual quantity. A node called “Traffic relay” is not a quota notice.
+        private val trafficBalance = Regex("(?:(?:traffic|流量)\\s*[:=]\\s*)?$TRAFFIC_AMOUNT(?:\\s*[/|]\\s*$TRAFFIC_AMOUNT)?")
 
         private fun isNotice(core: String): Boolean {
             val label = labelDecoration.replace(core.trim(), "")

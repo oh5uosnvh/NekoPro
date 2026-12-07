@@ -209,6 +209,11 @@ class SagerNet : Application(),
 
         @Volatile
         var underlyingNetwork: Network? = null
+            set(value) {
+                if (field == value) return
+                field = value
+                io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+            }
 
         var appVersionNameForDisplay = {
             var n = BuildConfig.VERSION_NAME

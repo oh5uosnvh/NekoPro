@@ -24,21 +24,21 @@ import java.util.zip.ZipOutputStream
 @RunWith(AndroidJUnit4::class)
 class BatchGroupImportInstrumentedTest {
     @Test fun urlBatchValidatesEverythingAndReturnsIndependentOrderedTemplates() = inDatabase { db, store ->
-        val template = ProxyGroup(name = "Shared", isSelector = true, frontProxy = 42, subscription = SubscriptionBean().apply {
+        val template = ProxyGroup(name = "Shared.yaml", isSelector = true, frontProxy = 42, subscription = SubscriptionBean().apply {
             customUserAgent = "Fixture-UA"
             userAgentPresetMask = 3
             adoptedNodeDns = "old DNS"
             lastUpdated = 100
         })
-        val first = "https://one.invalid/sub?name=First"
-        val second = "http://two.invalid/sub#Second"
+        val first = "https://one.invalid/sub?name=First.yaml%282%29"
+        val second = "http://two.invalid/sub#Second(3).yml.txt"
         val invalid = runCatching { create(db, store, template, links = listOf(first, "file:///no")) }.exceptionOrNull()
         assertEquals(2, (invalid as BatchGroupImport.InvalidInput).index)
         assertEquals(BatchGroupImport.Problem.INVALID_URL, invalid.problem)
         assertTrue(db.groupDao().allGroups().isEmpty())
         val groups = create(db, store, template, links = listOf(first, second))
         assertEquals(listOf(first, second), groups.map { it.subscription?.link })
-        assertEquals(listOf("Shared · First", "Shared · Second"), groups.map { it.name })
+        assertEquals(listOf("Shared.yaml · First(2)", "Shared.yaml · Second(3)"), groups.map { it.name })
         assertEquals(listOf(1L, 2L), groups.map { it.userOrder })
         assertEquals(groups.map { it.id }, db.groupDao().allGroups().map { it.id })
         assertTrue(groups.all { it.type == GroupType.SUBSCRIPTION && it.isSelector && it.frontProxy == 42L })
@@ -51,8 +51,8 @@ class BatchGroupImportInstrumentedTest {
 
     @Test fun localFilesKeepTheirOwnNodesOrderedSourceAndYamlReferences() = inDatabase { db, store ->
         val groups = create(db, store, ProxyGroup(type = GroupType.SUBSCRIPTION, landingProxy = 72),
-            files = listOf(local("Provider.v2.YAML", yaml), local("Separate.txt", link)))
-        assertEquals(listOf("Provider.v2", "Separate"), groups.map { it.name })
+            files = listOf(local("Provider.v2.YAML(2)", yaml), local("Separate(3).yaml.txt", link)))
+        assertEquals(listOf("Provider.v2(2)", "Separate(3)"), groups.map { it.name })
         assertTrue(groups.all { it.landingProxy == 72L && it.type == GroupType.BASIC && it.subscription == null })
         assertEquals(2L, db.proxyDao().countByGroup(groups[0].id))
         assertEquals(1L, db.proxyDao().countByGroup(groups[1].id))

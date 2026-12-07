@@ -7,6 +7,8 @@ internal class QueryTasks<K>(private val scope: CoroutineScope, private val chan
     private val timeoutMs: Long = 10_000L) {
     private val jobs = mutableMapOf<K, Job>()
     fun busy(key: K) = key in jobs
+    fun cancel(key: K) { jobs.remove(key)?.let { it.cancel(); changed() } }
+    fun cancelAll() { jobs.keys.toList().forEach(::cancel) }
     fun run(key: K, failed: () -> Unit, work: suspend () -> Unit) {
         jobs.remove(key)?.cancel()
         val next = scope.launch(start = CoroutineStart.LAZY) {

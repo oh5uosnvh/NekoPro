@@ -45,21 +45,37 @@ class TemplateImportInstrumentedTest {
     }
 
     @Test fun firstLocalFileNamesTheNewGroupButLaterImportsKeepItsName() = runBlocking(Dispatchers.IO) {
-        val groupId = groups.createGroup(ProxyGroup(name = "My group"))
+        val groupId = groups.createGroup(ProxyGroup())
         val source = "proxies: [{name: Fixture, type: socks5, server: proxy.example, port: 1080}]"
         try {
             GroupDnsManagement.importProfiles(groupId, emptyList(), GroupYamlSidebands.Empty, source, "Empty.yaml")
-            assertEquals("My group", groups.getById(groupId)?.name)
-            val first = requireNotNull(RawUpdater.parseRaw(source, "Provider.v2.YAML"))
-            GroupDnsManagement.importProfiles(groupId, first, GroupYamlSidebands.Empty, source, "Provider.v2.YAML")
-            assertEquals("Provider.v2", groups.getById(groupId)?.name)
+            assertEquals("My group", groups.getById(groupId)?.displayName())
+            val first = requireNotNull(RawUpdater.parseRaw(source, "Flower_SS.yaml(2)"))
+            GroupDnsManagement.importProfiles(groupId, first, GroupYamlSidebands.Empty, source, "Flower_SS.yaml(2)")
+            assertEquals("Flower_SS(2)", groups.getById(groupId)?.name)
             val next = requireNotNull(RawUpdater.parseRaw(source, "Later.yml"))
             GroupDnsManagement.importProfiles(groupId, next, GroupYamlSidebands.Empty, source, "Later.yml")
-            assertEquals("Provider.v2", groups.getById(groupId)?.name)
+            assertEquals("Flower_SS(2)", groups.getById(groupId)?.name)
         } finally {
             profiles.deleteByGroup(groupId)
             groups.deleteById(groupId)
             SubscriptionConfigStore.delete(groupId)
+        }
+    }
+
+    @Test fun firstFileDoesNotOverwriteExplicitOrPersistedBasicNames() = runBlocking(Dispatchers.IO) {
+        val source = "socks5://proxy.example:1080#Fixture"
+        for (name in listOf("My group", "Manual.yml(2)")) {
+            val id = groups.createGroup(ProxyGroup(name = name))
+            try {
+                val nodes = requireNotNull(RawUpdater.parseRaw(source))
+                GroupDnsManagement.importProfiles(id, nodes, GroupYamlSidebands.Empty, source, "Other.yaml(2)")
+                assertEquals(name, groups.getById(id)?.name)
+            } finally {
+                profiles.deleteByGroup(id)
+                groups.deleteById(id)
+                SubscriptionConfigStore.delete(id)
+            }
         }
     }
 

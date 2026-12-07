@@ -92,6 +92,7 @@ import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
+import io.nekohasekai.sagernet.group.SubscriptionNames
 import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
 import io.nekohasekai.sagernet.ipinfo.IpQueryDialog
@@ -1318,7 +1319,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val link = uri.getQueryParameter("url")?.takeIf { it.isNotBlank() && it.length <= 8192 }
                 onMainDispatcher {
                     val host = activity as? MainActivity ?: return@onMainDispatcher
-                    if (link != null) host.launchNewGroup(link) else host.importSubscription(uri)
+                    if (link != null) {
+                        val title = SubscriptionNames.fromLinkHints(uri.getQueryParameter("name"), uri.fragment)
+                        host.launchNewGroup(link, title)
+                    } else host.importSubscription(uri)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

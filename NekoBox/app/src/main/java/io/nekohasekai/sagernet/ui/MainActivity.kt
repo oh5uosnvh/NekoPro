@@ -109,10 +109,11 @@ class MainActivity : ThemedActivity(),
         }
     }
 
-    internal fun launchNewGroup(subscriptionLink: String? = null) {
+    internal fun launchNewGroup(subscriptionLink: String? = null, suggestedName: String? = null) {
         if (isFinishing || isDestroyed) return
         createGroup.launch(Intent(this, GroupSettingsActivity::class.java).apply {
             if (subscriptionLink != null) putExtra(GroupSettingsActivity.EXTRA_SUBSCRIPTION_LINK, subscriptionLink)
+            if (suggestedName != null) putExtra(GroupSettingsActivity.EXTRA_SUGGESTED_NAME, suggestedName)
         })
     }
 

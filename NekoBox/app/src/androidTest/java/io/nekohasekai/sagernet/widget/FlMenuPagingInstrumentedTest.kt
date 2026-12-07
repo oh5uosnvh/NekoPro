@@ -129,8 +129,10 @@ class FlMenuPagingInstrumentedTest {
                 lateinit var windowBounds: Rect
                 var layouts = 0
                 var selected = 0
-                val submenuItem = 1001
-                val leaf = 1002
+                // Exercise the real IDs that previously selected editor motion in both directions.
+                val submenuItem = R.id.action_manual_input
+                val leaf = R.id.action_new_socks
+                var sawSlide = false
                 scenario.onActivity {
                     val menu = PopupMenu(it, anchor).menu
                     val sub = menu.addSubMenu(0, submenuItem, 0, "More")
@@ -154,6 +156,19 @@ class FlMenuPagingInstrumentedTest {
                         rootGeometry = geometry(popup)
                         windowBounds = bounds(popup.contentView.rootView)
                         popup.visibleMenu.viewTreeObserver.addOnPreDrawListener {
+                            if (popup.isTransitioning) {
+                                val surface = popup.visibleMenu
+                                val parentPage = surface.findViewById<View>(submenuItem)?.parent?.parent as? ScrollView
+                                val protocolPage = surface.findViewById<View>(leaf)?.parent?.parent as? ScrollView
+                                if (parentPage != null && protocolPage != null) {
+                                    if (parentPage.alpha != 1f || protocolPage.alpha != 1f ||
+                                        parentPage.scaleX != 1f || parentPage.scaleY != 1f ||
+                                        protocolPage.scaleX != 1f || protocolPage.scaleY != 1f) {
+                                        frameError = "$fixture submenu pages scaled or faded"
+                                    }
+                                    sawSlide = sawSlide || protocolPage.translationX != 0f
+                                }
+                            }
                             if (popup.isTransitioning && Build.VERSION.SDK_INT >= 24) {
                                 val view = popup.visibleMenu
                                 val outline = Outline().also { view.outlineProvider.getOutline(view, it) }
@@ -176,6 +191,7 @@ class FlMenuPagingInstrumentedTest {
                         val step = "$fixture cycle=${cycle + 1}"
                         scenario.onActivity {
                             layouts = 0
+                            sawSlide = false
                             assertTrue(popup.visibleMenu.findViewById<View>(submenuItem).performClick())
                         }
                         await(scenario) { !popup.isTransitioning }
@@ -191,6 +207,8 @@ class FlMenuPagingInstrumentedTest {
                             val placement = "$step root[$rootGeometry] push[${geometry(popup)}]"
                             if (expectAbove) assertEquals(placement, rootBounds.bottom, expanded.bottom)
                             else assertEquals(placement, rootBounds.top, expanded.top)
+                            if (anchor.context.motionEnabled()) assertTrue("$step no push slide", sawSlide)
+                            sawSlide = false
                             layouts = 0
                             assertTrue(surface.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE)))
                         }
@@ -201,7 +219,8 @@ class FlMenuPagingInstrumentedTest {
                             assertEquals("$step root[$rootGeometry] pop[${geometry(popup)}]",
                                 rootBounds, bounds(popup.visibleMenu))
                             assertTrue("$step pop layouts=$layouts", layouts <= 2)
-                            assertNull("$step transient jump", frameError)
+                            if (anchor.context.motionEnabled()) assertTrue("$step no pop slide", sawSlide)
+                            assertNull("$step unexpected paging frame", frameError)
                             assertTrue(popup.isShowing)
                             assertEquals(0, selected)
                         }

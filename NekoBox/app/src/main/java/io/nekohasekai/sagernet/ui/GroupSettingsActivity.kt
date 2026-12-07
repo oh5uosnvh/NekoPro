@@ -157,9 +157,7 @@ class GroupSettingsActivity(
         val isSubscription = type == GroupType.SUBSCRIPTION
         name = SubscriptionNames.explicitTitle(DataStore.groupName) ?: if (isSubscription) {
             SubscriptionNames.fromUrl(DataStore.subscriptionLink)
-        } else {
-            "My group"
-        }
+        } else null
         if (isSubscription) {
             subscription = (subscription ?: SubscriptionBean().applyDefaultValues()).apply {
                 if (link != DataStore.subscriptionLink) {
@@ -439,6 +437,7 @@ class GroupSettingsActivity(
         const val EXTRA_GROUP_ID = "id"
         internal const val EXTRA_CREATED_GROUP_ID = "created_group_id"
         internal const val EXTRA_SUBSCRIPTION_LINK = "subscription_link"
+        internal const val EXTRA_SUGGESTED_NAME = "suggested_subscription_name"
         private const val EXTRA_BATCH_LINKS = "batch_subscription_links"
         private const val EXTRA_BATCH_FILES = "batch_local_sources"
 
@@ -497,7 +496,8 @@ class GroupSettingsActivity(
                     val link = intent.getStringExtra(EXTRA_SUBSCRIPTION_LINK)?.takeIf { it.isNotBlank() }
                     if (batchType != null) ProxyGroup(type = checkNotNull(batchType)).init()
                     else if (link == null) ProxyGroup().init()
-                    else ProxyGroup(name = SubscriptionNames.fromUrl(link), type = GroupType.SUBSCRIPTION).apply {
+                    else ProxyGroup(name = intent.getStringExtra(EXTRA_SUGGESTED_NAME) ?: SubscriptionNames.fromUrl(link),
+                        type = GroupType.SUBSCRIPTION).apply {
                         subscription = SubscriptionBean().applyDefaultValues().apply { this.link = link }
                     }.init()
                 } else {
