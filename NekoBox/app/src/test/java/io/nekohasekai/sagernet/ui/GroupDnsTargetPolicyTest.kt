@@ -72,6 +72,33 @@ class GroupDnsTargetPolicyTest {
         assertTrue(GroupDnsTargetPolicy.canPick(ProxyGroup(id = 1), withPolicy) { listOf("node.example") })
     }
 
+    @Test fun matchingProxySuffixChecksAllThreeResolversButNotGlobalDuplicatesOrLookalikes() {
+        val chain = listOf("https://resolver.example/dns-query", "https://192.0.2.53/dns-query", "https://198.51.100.53/dns-query")
+        val source = requireNotNull(LocalGroupDnsSource.parse("""
+            dns:
+              proxy-server-nameserver-policy:
+                '+.tx.bilibili.com': [${chain.joinToString()}]
+                '+.other.example': ${chain[0]}
+              proxy-server-nameserver: [${chain[1]}]
+              nameserver: [${chain[2]}]
+            proxies: [{type: anytls, server: jptv1.tx.bilibili.com, sni: other.example}]
+        """.trimIndent()))
+        val profile = requireNotNull(source.matchingDnsPolicy { source.inlineNodes })
+        assertTrue(profile.matchesPrivateNode)
+        assertEquals(mapOf("+.tx.bilibili.com" to chain), profile.privatePolicy.serverRules)
+        val picker = LocalDnsRowSelection(profile, "", suggestDefaults = true)
+        fun checked() = profile.rows.indices.filter(picker::checked)
+        assertEquals(listOf(0, 1, 2), checked())
+        picker.clear(); assertTrue(checked().isEmpty()); picker.selectSmart()
+        assertEquals(listOf(0, 1, 2), checked())
+        val saved = GroupDnsPolicy.parse(picker.editorText())
+        assertEquals(mapOf("+.tx.bilibili.com" to chain), saved.serverRules)
+        assertTrue(saved.rules.isEmpty() && saved.servers.isEmpty())
+        val unrelated = requireNotNull(source.dnsCandidates(listOf("nottx.bilibili.com", "tx.bilibili.com.invalid")))
+        assertFalse(unrelated.matchesPrivateNode)
+        assertTrue(LocalDnsRowSelection(unrelated, "", true).endpoints().isEmpty())
+    }
+
     @Test fun hostsMustApplyToNodeAndBeEnabledInTheSource() {
         val hosts = "hosts: {'+.example': 192.0.2.8}\n"
         val source = requireNotNull(LocalGroupDnsSource.parse(proxies + hosts))
