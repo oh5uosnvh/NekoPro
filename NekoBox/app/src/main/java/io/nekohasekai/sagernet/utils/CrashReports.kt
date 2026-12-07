@@ -66,10 +66,10 @@ internal object CrashReports {
         val id = CrashReportSelection.parse(name) ?: return null
         val report = reportNamed(context, name)?.takeIf { isUiReport(context, it) } ?: return null
         if (fromLatencyNotice) {
-            // 原来只允许有 latency context 的 java 类型，现在也允许 native
+            // 只放行带 duringLatencyTest 标记的最近崩溃；无标记的无关退出保持静默
             if (!CrashReportSelection.isRecent(id, System.currentTimeMillis())) return null
             if (id.kind != "java" && id.kind != "native") return null
-            if (id.kind == "java" && !hasLatencyContext(report)) return null
+            if (!hasLatencyContext(report)) return null
         } else if (id.kind != "java") return null
         return runCatching {
             val shareDir = File(context.cacheDir, SHARE_DIR)
@@ -128,8 +128,7 @@ internal object CrashReports {
         return reports(context).firstOrNull { report ->
             val id = CrashReportSelection.parse(report.name) ?: return@firstOrNull false
             CrashReportSelection.isRecent(id, now) && !shownMarker(report).exists() &&
-                isUiReport(context, report) &&
-                (hasLatencyContext(report) || id.kind == "native")  // native crash 也直接提示分享
+                isUiReport(context, report) && hasLatencyContext(report)  // 须发生在延迟测试期间
         }?.name
     }
 
