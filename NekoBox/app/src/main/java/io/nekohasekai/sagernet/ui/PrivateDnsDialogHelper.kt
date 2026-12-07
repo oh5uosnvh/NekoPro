@@ -39,9 +39,11 @@ import io.nekohasekai.sagernet.group.SubscriptionConfigStore
 import io.nekohasekai.sagernet.ui.GroupDnsTargetPolicy.Target
 import io.nekohasekai.sagernet.ktx.dp2px
 import io.nekohasekai.sagernet.ktx.getColour
+import io.nekohasekai.sagernet.widget.ContentMotion
 import io.nekohasekai.sagernet.widget.GroupPillTabLayout
 import io.nekohasekai.sagernet.widget.GroupTabPill
 import io.nekohasekai.sagernet.widget.ReferenceSwitch
+import io.nekohasekai.sagernet.widget.motionEnabled
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -604,9 +606,36 @@ object PrivateDnsDialogHelper {
             hostsTab = isHosts
             if (changedTab) tabs.selectManagerTab(if (isHosts) 1 else 0, animated = true)
             rendering = true
-            // Reserve the same space and swap controls in one frame, including on rapid taps.
-            toggle.visibility = if (isHosts) View.INVISIBLE else View.VISIBLE
-            swap.visibility = if (isHosts) View.VISIBLE else View.INVISIBLE
+            // Reserve the same space; cross-fade the controls with a scale dip instead of a visibility snap.
+            if (changedTab && toggle.isLaidOut && toggle.isAttachedToWindow && activity.motionEnabled()) {
+                val outgoing = if (isHosts) toggle else swap
+                val incoming = if (isHosts) swap else toggle
+                outgoing.animate().cancel()
+                incoming.animate().cancel()
+                outgoing.alpha = 1f; outgoing.scaleX = 1f; outgoing.scaleY = 1f
+                outgoing.visibility = View.VISIBLE
+                incoming.alpha = 0f
+                incoming.scaleX = ContentMotion.MIN_SCALE
+                incoming.scaleY = ContentMotion.MIN_SCALE
+                incoming.visibility = View.VISIBLE
+                outgoing.animate().alpha(0f)
+                    .scaleX(ContentMotion.MIN_SCALE)
+                    .scaleY(ContentMotion.MIN_SCALE)
+                    .setDuration(ContentMotion.EXIT_MS)
+                    .setInterpolator(ContentMotion.easing)
+                    .withEndAction {
+                        outgoing.visibility = View.INVISIBLE
+                        incoming.animate().alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(ContentMotion.ENTER_MS)
+                            .setInterpolator(ContentMotion.easing)
+                            .start()
+                    }.start()
+            } else {
+                toggle.visibility = if (isHosts) View.INVISIBLE else View.VISIBLE
+                swap.visibility = if (isHosts) View.VISIBLE else View.INVISIBLE
+            }
             manualDnsNotice?.visibility = if (isHosts) View.GONE else View.VISIBLE
             input.hint = activity.getText(if (isHosts) R.string.group_dns_manager_hosts_hint else R.string.group_dns_manager_doh_hint)
             val text = if (isHosts) draft.hosts.text else draft.doh.text

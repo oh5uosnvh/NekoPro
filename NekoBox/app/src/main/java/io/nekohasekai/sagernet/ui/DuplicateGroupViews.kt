@@ -15,7 +15,6 @@ import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.appcompat.widget.Toolbar
@@ -75,20 +74,19 @@ internal class DuplicateGroupReviewViews(
     private val summaries = SummaryAdapter(session::openDetail, delete)
     private val summaryList = makeList(R.id.duplicate_group_result_list).apply { adapter = summaries }
     val detailList = makeList(R.id.duplicate_group_detail_list)
-    private val progress = ProgressBar(context)
     private val message = context.label(16f).apply {
         gravity = Gravity.CENTER
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val scanningLabel = context.label(16f).apply {
+        gravity = Gravity.CENTER
+        setText(R.string.duplicate_group_scanning)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val scanningContent = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        addView(progress, context.dp(32), context.dp(32))
-        addView(context.label(16f).apply {
-            gravity = Gravity.CENTER
-            setText(R.string.duplicate_group_scanning)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
+        addView(scanningLabel, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
     }
     private val statusText = FrameLayout(context).apply {
         id = R.id.duplicate_group_status
