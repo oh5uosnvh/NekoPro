@@ -25,6 +25,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
 import androidx.appcompat.widget.Toolbar
@@ -92,6 +93,7 @@ import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.ktx.FixedLinearLayoutManager
 import io.nekohasekai.sagernet.ipinfo.AddressRedactor
+import io.nekohasekai.sagernet.ipinfo.IpQueryDialog
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.SubscriptionFoundException
 import io.nekohasekai.sagernet.ktx.alert
@@ -1466,6 +1468,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 else (activity as? MainActivity)?.let {
                     PrivateDnsDialogHelper.showManagerForReview(it, review.displayedGroupId) { isCurrentReviewTarget(review) }
                 }
+            }
+
+            R.id.action_ip_query -> {
+                val activity = requireActivity() as? AppCompatActivity ?: return false
+                IpQueryDialog.show(activity, displayedId)
+                return true
             }
 
             R.id.action_order_origin, R.id.action_order_by_name, R.id.action_order_by_delay -> {

@@ -730,4 +730,24 @@
     <string name="subscription_config_cache_line">Cached · %1$s · UA: %2$s</string>
     <string name="subscription_config_meta_uncached">Not cached locally yet — fetching remote configuration…</string>
     <string name="subscription_config_applied_toast">Saved config and updated %1$d node(s)</string>
+    <string name="ip_query_title">信息查询</string>
+    <string name="ip_query_menu">信息查询…</string>
+    <string name="ip_query_search_hint">输入 IP 或域名</string>
+    <string name="ip_query_tab_report">报告</string>
+    <string name="ip_query_tab_ai">AI</string>
+    <string name="ip_query_tab_streaming">流媒体</string>
+    <string name="ip_query_region">地区</string>
+    <string name="ip_query_asn">ASN</string>
+    <string name="ip_query_org">组织</string>
+    <string name="ip_query_registered">注册地</string>
+    <string name="ip_query_native">原生性</string>
+    <string name="ip_query_native_yes">原生 IP</string>
+    <string name="ip_query_native_no">非原生</string>
+    <string name="ip_query_type">类型</string>
+    <string name="ip_query_type_residential">家庭</string>
+    <string name="ip_query_type_datacenter">机房</string>
+    <string name="ip_query_blacklist">黑名单</string>
+    <string name="ip_query_blacklist_clean">干净</string>
+    <string name="ip_query_blacklist_flagged">命中</string>
+    <string name="ip_query_entry_none">无法解析入口 IP</string>
 </resources>

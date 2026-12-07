@@ -93,6 +93,7 @@
                 </menu>
             </item>
             <item android:id="@+id/action_group_private_dns" android:title="@string/compact_doh_hosts" />
+            <item android:id="@+id/action_ip_query" android:title="@string/ip_query_menu" />
         </menu>
     </item>
 </menu>
