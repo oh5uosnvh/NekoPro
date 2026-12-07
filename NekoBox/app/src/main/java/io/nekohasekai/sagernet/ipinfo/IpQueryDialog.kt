@@ -504,10 +504,10 @@ object IpQueryDialog {
         pane.removeAllViews()
         if (exit != null) {
             // Landing IP card
-            val flag = IpOwner.countryFlag(exit.countryCode.ifBlank { exit.country })
+            val flag = IpOwner.countryFlag(exit.countryCode)
             val landCard = card(ctx)
             cardRow(ctx, landCard, "$flag ${exit.ip}", "", bold1 = true)
-            cardRow(ctx, landCard, ctx.getString(R.string.ip_query_region), "${exit.country} ${exit.city}".trim())
+            cardRow(ctx, landCard, ctx.getString(R.string.ip_query_region), "${exit.countryCode} ${exit.city}".trim())
             cardRow(ctx, landCard, ctx.getString(R.string.ip_query_asn), exit.asn)
             cardRow(ctx, landCard, ctx.getString(R.string.ip_query_org), exit.org)
             pane.addView(landCard, lp(ctx, bottomDp = 8))
@@ -516,17 +516,16 @@ object IpQueryDialog {
             val grid = GridLayout(ctx).apply { columnCount = 2; useDefaultMargins = false }
             val regFlag = IpOwner.countryFlag(exit.registeredCountry.ifBlank { exit.countryCode })
             smallCard(ctx, grid, ctx.getString(R.string.ip_query_registered),
-                "$regFlag ${exit.registeredCountry.ifBlank { exit.country }}".trim(), -1)
-            val isNative = exit.nativeVerdict == "native"
+                "$regFlag ${exit.registeredCountry.ifBlank { exit.countryCode }}".trim(), -1)
             smallCard(ctx, grid, ctx.getString(R.string.ip_query_native),
-                if (isNative) ctx.getString(R.string.ip_query_native_yes) else ctx.getString(R.string.ip_query_native_no),
-                if (isNative) 0xFF10B981.toInt() else 0xFFF59E0B.toInt())
+                if (exit.isNative) ctx.getString(R.string.ip_query_native_yes) else ctx.getString(R.string.ip_query_native_no),
+                if (exit.isNative) 0xFF10B981.toInt() else 0xFFF59E0B.toInt())
             smallCard(ctx, grid, ctx.getString(R.string.ip_query_type),
-                exit.ipType.ifBlank { "未知" }, -1)
+                exit.type.ifBlank { "未知" }, -1)
             smallCard(ctx, grid, ctx.getString(R.string.ip_query_blacklist),
-                if (!exit.blacklisted) "${exit.healthGrade} (${exit.healthScore})"
+                if (!exit.blacklist) exit.grade.ifBlank { "正常" }
                 else ctx.getString(R.string.ip_query_blacklist_flagged),
-                if (!exit.blacklisted) 0xFF10B981.toInt() else 0xFFEF4444.toInt())
+                if (!exit.blacklist) 0xFF10B981.toInt() else 0xFFEF4444.toInt())
             pane.addView(grid, lp(ctx, bottomDp = 12))
         }
 
