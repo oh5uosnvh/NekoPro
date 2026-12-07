@@ -2773,8 +2773,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val last = layoutManager.findLastVisibleItemPosition()
                 val drawable = first != RecyclerView.NO_POSITION && last in first until itemCount &&
                     (first..last).all { position ->
-                        val holder = list.findViewHolderForAdapterPosition(position) as? ConfigurationHolder
-                        holder?.isWaiting == false && holder.itemView.isLaidOut && !holder.itemView.isLayoutRequested
+                        // LayoutManager excludes hidden outgoing holders. Reattaching a cached
+                        // card can clear isLaidOut while keeping valid bounds and its binding.
+                        val card = layoutManager.findViewByPosition(position) ?: return@all false
+                        val holder = list.getChildViewHolder(card) as? ConfigurationHolder ?: return@all false
+                        val id = configurationIdList[position]
+                        !holder.isWaiting && holder.bindingAdapter === this &&
+                            holder.bindingAdapterPosition == position && holder.itemId == id && holder.entity.id == id &&
+                            card.parent === list && card.isAttachedToWindow && card.visibility == View.VISIBLE &&
+                            card.width > 0 && card.height > 0 && !card.isLayoutRequested
                     }
                 // The first batch has already laid out; if it cannot serve the visible
                 // window, let the next batch advance without claiming this frame is ready.
