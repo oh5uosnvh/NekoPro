@@ -419,7 +419,7 @@ object PrivateDnsDialogHelper {
                 addParagraph(row.category.key, isBold = true)
                 previousCategory = row.category
             }
-            row.policy?.let { addParagraph(context.getString(if (row.matchesNode && row.category == ClashDnsCandidates.Category.POLICY)
+            row.policy?.let { addParagraph(context.getString(if (row.matchesNode && row.isNodePolicy)
                 R.string.group_dns_candidates_matching_policy else R.string.group_dns_candidates_policy, it)) }
             val endpoint = row.selectable
             if (endpoint != null) {

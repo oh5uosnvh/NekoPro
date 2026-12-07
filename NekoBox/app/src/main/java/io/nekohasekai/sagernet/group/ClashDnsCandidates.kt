@@ -35,6 +35,11 @@ internal object ClashDnsCandidates {
     class Row(val category: Category, val policy: String?, val label: String?, val status: Status,
               val patterns: List<String> = emptyList(), val matchesNode: Boolean = false) {
         val selectable: String? get() = label.takeIf { status == Status.SELECTABLE }
+        val isNodePolicy: Boolean get() = category == Category.POLICY || category == Category.PROXY_POLICY
+        // Ordinary nameserver-policy candidates retain their established picker defaults.
+        // For the node-specific table only propose rules that actually address a group node.
+        val defaultInLocalPicker: Boolean get() = selectable != null &&
+            (category == Category.POLICY || category == Category.PROXY_POLICY && matchesNode)
     }
 
     class Profile(
@@ -292,13 +297,18 @@ internal object ClashDnsCandidates {
                 append(value, null, emptyList(), supported = true)
             }
         }
-        val defaults = rows.filter { it.category == Category.POLICY }.mapNotNull(Row::selectable).distinct()
+        val defaults = rows.filter { it.defaultInLocalPicker }.mapNotNull(Row::selectable).distinct()
         // Preview only complete, winning node rules with a non-public resolver. Keep the
         // full row list for explicit detection, including portable public/default DNS.
-        val (policy, privatePatterns) = if (truncated || domains.isEmpty()) GroupDnsPolicy.Empty to emptySet()
-            else privatePolicy(dns[GroupDnsPolicy.POLICY], listener, preferH3, scopedEditor = true)
-        val matches = domains.mapNotNull { GroupHosts.bestMatch(policy.rules, it) }.toSet()
-        val scoped = GroupDnsPolicy(rules = policy.rules.filterKeys { it in matches && it in privatePatterns })
+        fun matchedRules(key: String): Map<String, List<String>> {
+            if (truncated || domains.isEmpty()) return emptyMap()
+            val (policy, privatePatterns) = privatePolicy(dns[key], listener, preferH3, scopedEditor = true)
+            if (privatePatterns.isEmpty()) return emptyMap()
+            val matches = domains.mapNotNull { GroupHosts.bestMatch(policy.rules, it) }.toSet()
+            return policy.rules.filterKeys { it in matches && it in privatePatterns }
+        }
+        val scoped = GroupDnsPolicy(rules = matchedRules(GroupDnsPolicy.POLICY),
+            serverRules = matchedRules(GroupDnsPolicy.SERVER_POLICY))
         return Profile(rows, emptyList(), hasDns = true, truncated = truncated, smart = defaults,
             privatePolicy = scoped, matchesPrivateNode = !scoped.isEmpty)
     }

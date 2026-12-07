@@ -63,10 +63,7 @@ internal class LocalDnsRowSelection(
     private val selected = linkedSetOf<Int>()
     private val nodeDefaults = setOf(ClashDnsCandidates.Category.PROXY, ClashDnsCandidates.Category.NAMESERVER,
         ClashDnsCandidates.Category.FALLBACK, ClashDnsCandidates.Category.DIRECT)
-    private val defaultRows = profile.rows.indices.filter {
-        val row = profile.rows[it]
-        row.category == ClashDnsCandidates.Category.POLICY && row.selectable != null
-    }
+    private val defaultRows = profile.rows.indices.filter { profile.rows[it].defaultInLocalPicker }
     private val hadSelection: Boolean
 
     init {

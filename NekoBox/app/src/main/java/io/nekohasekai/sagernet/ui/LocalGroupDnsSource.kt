@@ -43,8 +43,9 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
     }
 
     fun matchingDnsPolicy(nodeAddresses: () -> Collection<String>): ClashDnsCandidates.Profile? {
-        val policies = dns?.get(ClashDnsCandidates.Category.POLICY.key) as? Map<*, *> ?: return null
-        if (policies.isEmpty() || dns["enable"] == false) return null
+        val section = dns ?: return null
+        if (section["enable"] == false || listOf(GroupDnsPolicy.POLICY, GroupDnsPolicy.SERVER_POLICY)
+                .none { (section[it] as? Map<*, *>)?.isNotEmpty() == true }) return null
         return dnsCandidates(nodeAddresses())
     }
 
