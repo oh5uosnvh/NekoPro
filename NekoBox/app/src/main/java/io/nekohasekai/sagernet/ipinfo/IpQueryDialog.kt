@@ -451,15 +451,20 @@ object IpQueryDialog {
             showPane(currentTab)
 
             queryJob = activity.lifecycleScope.launch {
-                val exitD    = async { queryExitIp("") }
-                val entryD   = async { resolveEntryIps(host) }
-                val aiD      = async { checkAiUnlock() }
-                val streamD  = async { checkStreamingUnlock() }
-
-                val exit    = exitD.await()
-                val entries = entryD.await()
-                val aiList  = aiD.await()
-                val strList = streamD.await()
+                val exit: IpxAlResult?
+                val entries: List<EntryIpResult>
+                val aiList: List<UnlockResult>
+                val strList: List<UnlockResult>
+                coroutineScope {
+                    val exitD   = async { queryExitIp("") }
+                    val entryD  = async { resolveEntryIps(host) }
+                    val aiD     = async { checkAiUnlock() }
+                    val streamD = async { checkStreamingUnlock() }
+                    exit    = exitD.await()
+                    entries = entryD.await()
+                    aiList  = aiD.await()
+                    strList = streamD.await()
+                }
 
                 withContext(Dispatchers.Main) {
                     if (!dialog.isShowing) return@withContext

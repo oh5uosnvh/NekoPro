@@ -749,5 +749,6 @@
     <string name="ip_query_blacklist">黑名单</string>
     <string name="ip_query_blacklist_clean">干净</string>
     <string name="ip_query_blacklist_flagged">命中</string>
+    <string name="ip_query_entry_ip">入口 IP</string>
     <string name="ip_query_entry_none">无法解析入口 IP</string>
 </resources>
