@@ -20,15 +20,17 @@ final class NativeCrashTrace {
         byte[] data = out.toByteArray();
         Cursor root = new Cursor(data, 0, data.length);
         long tid = -1;
-        String signal = "";
+        String signal = "", fdEvent = "";
         while (root.more()) {
             int tag = root.tag();
             if (tag == (6 << 3)) tid = root.number();
             else if (tag == ((10 << 3) | 2)) signal = root.slice().textField(2);
+            else if (tag == ((14 << 3) | 2)) fdEvent = fdSummary(root.slice().label(false));
             else root.skip(tag);
         }
         StringBuilder report = new StringBuilder();
         if (!signal.isEmpty()) report.append("signal=").append(signal).append('\n');
+        if (!fdEvent.isEmpty()) report.append(fdEvent).append('\n');
         root.pos = 0;
         while (tid >= 0 && root.more()) {
             int tag = root.tag();
@@ -69,6 +71,21 @@ final class NativeCrashTrace {
             break;
         }
         return report.append("No crashing-thread backtrace supplied by Android").toString();
+    }
+
+    // Only fixed AOSP owner names are exported. Do not include the abort message, pointers or paths.
+    private static final String OWNER = "(?:owned by (FILE\\*|DIR\\*|unique_fd|FileInputStream|FileOutputStream|RandomAccessFile|ParcelFileDescriptor|sqlite|ART FdFile|DatagramSocketImpl|SocketImpl|ZipArchive|native_handle_t|Parcel|native object of unknown type|Java object of unknown type) 0x[0-9a-fA-F]{1,16}|unowned)";
+    private static final java.util.regex.Pattern CLOSE = java.util.regex.Pattern.compile("attempted to close file descriptor [0-9]{1,10}, expected to be " + OWNER + ", actually " + OWNER);
+    private static final java.util.regex.Pattern SWAP = java.util.regex.Pattern.compile("failed to exchange ownership of file descriptor: fd [0-9]{1,10} is " + OWNER + ", was expected to be " + OWNER);
+    private static String owner(String s) { return s == null ? "unowned" : s; }
+    private static String fdSummary(String s) {
+        if (s.startsWith("fdsan: ")) s = s.substring(7);
+        java.util.regex.Matcher m = CLOSE.matcher(s);
+        if (m.matches()) return "fdsan=close expected=" + owner(m.group(1)) + " actual=" + owner(m.group(2));
+        m = SWAP.matcher(s);
+        if (m.matches()) return "fdsan=exchange expected=" + owner(m.group(2)) + " actual=" + owner(m.group(1));
+        if (s.matches("double-close of file descriptor [0-9]{1,10} detected")) return "fdsan=double-close";
+        return "";
     }
 
     /** Length-delimited views share one bounded buffer, including skipped memory-dump fields. */

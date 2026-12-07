@@ -32,6 +32,17 @@ public class NativeCrashTraceTest {
         assertEquals("signal=SIGABRT\ncrashingTid=42\n#0 pc 2000 libgojni.so (probe.run+0) BuildId=deadbeef",
             NativeCrashTrace.format(new ByteArrayInputStream(root)));
     }
+    @Test public void exportsOwnerTypesOnlyAndRejectsFreeFormAbortData() throws Exception {
+        String[] messages = {"fdsan: attempted to close file descriptor 31, expected to be unowned, actually owned by FileInputStream 0xaabb",
+            "failed to exchange ownership of file descriptor: fd 42 is owned by unique_fd 0xaabb, was expected to be unowned",
+            "double-close of file descriptor 19 detected",
+            "attempted to close file descriptor 31, expected to be unowned, actually owned by FileInputStream 0xaabb/private"};
+        String[] expected = {"fdsan=close expected=unowned actual=FileInputStream", "fdsan=exchange expected=unowned actual=unique_fd", "fdsan=double-close", ""};
+        for (int i=0; i<messages.length; i++) {
+            String r = NativeCrashTrace.format(new ByteArrayInputStream(str(14, messages[i])));
+            assertEquals((expected[i].isEmpty() ? "" : expected[i]+"\n") + "No crashing-thread backtrace supplied by Android", r);
+        }
+    }
     @Test public void rejectsTruncatedInputAndBoundsLargeTrace() throws Exception {
         assertThrows(IOException.class, () -> NativeCrashTrace.format(new ByteArrayInputStream(new byte[]{82, 127})));
         assertTrue(NativeCrashTrace.format(new ByteArrayInputStream(new byte[4*1024*1024+1])).contains("size limit"));
