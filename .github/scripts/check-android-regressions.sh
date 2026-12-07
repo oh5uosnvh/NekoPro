@@ -49,6 +49,7 @@ extra+=,io.nekohasekai.sagernet.ui.LargeUiStateInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.RecoveredGroupConfigInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionLinkWarningInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.DuplicateGroupNavigationInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.GroupPickerGestureInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.CardSwipeDeletionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupCardClipboardExportInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionUserAgentInstrumentedTest

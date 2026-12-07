@@ -64,6 +64,16 @@ class DuplicateGroupNavigationInstrumentedTest {
                 button.isShown && !root.isLayoutRequested && button.getGlobalVisibleRect(buttonBounds)
             }
             scenario.onActivity {
+                val button = root.findViewById<View>(R.id.duplicate_group_rescan)
+                val messages = ArrayList<View>()
+                root.findViewsWithText(messages, root.context.getText(R.string.duplicate_group_empty),
+                    View.FIND_VIEWS_WITH_TEXT)
+                val message = messages.single { it.isShown }
+                val bounds = Rect()
+                assertTrue(message.getGlobalVisibleRect(bounds))
+                assertTrue(button.getGlobalVisibleRect(buttonBounds))
+                assertTrue("Rescan must be below, not beside, the empty message", buttonBounds.top > bounds.bottom)
+                assertTrue("Rescan must be centered under the message", kotlin.math.abs(buttonBounds.centerX() - bounds.centerX()) <= 1)
                 render(DuplicateGroupSession.Result.Scanning)
                 assertFalse(root.findViewById<View>(R.id.duplicate_group_rescan).isClickable)
             }

@@ -505,6 +505,7 @@ internal class LargeEditorSheet(
     @StringRes secondaryLabel: Int = 0,
     centerTitle: Boolean = false,
     alwaysExpanded: Boolean = false,
+    headerActions: View? = null,
 ) : RoundedBottomSheet(activity, title, anchor, theme = R.style.ThemeOverlay_NekoPro_LargeEditorSheet,
     editorDetents = true, alwaysExpanded = alwaysExpanded,
 ) {
@@ -576,15 +577,25 @@ internal class LargeEditorSheet(
             minimumHeight = buttonSize
             isClickable = true
             setPaddingRelative(sidePadding, 0, sidePadding, 0)
-            addView(titleView, titleParams)
-            addView(LinearLayout(activity).apply {
-                addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
-                addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, startParams)
-            addView(LinearLayout(activity).apply {
-                secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
-                addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
-            }, endParams)
+            if (headerActions != null) {
+                // Use remaining width for the title; custom actions need not be icon-sized.
+                addView(LinearLayout(activity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(close, buttonSize, buttonSize)
+                    addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(headerActions)
+                }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL))
+            } else {
+                addView(titleView, titleParams)
+                addView(LinearLayout(activity).apply {
+                    addView(close, LinearLayout.LayoutParams(buttonSize, buttonSize))
+                    addView(trash, LinearLayout.LayoutParams(buttonSize, buttonSize))
+                }, startParams)
+                addView(LinearLayout(activity).apply {
+                    secondary?.let { addView(it, LinearLayout.LayoutParams(buttonSize, buttonSize)) }
+                    addView(save, LinearLayout.LayoutParams(buttonSize, buttonSize))
+                }, endParams)
+            }
         }, LinearLayout.LayoutParams(-1, -2))
         panel.addView(input, LinearLayout.LayoutParams(-1, 0, 1f).apply {
             val textInset = activity.editorDp(8)

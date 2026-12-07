@@ -91,9 +91,10 @@ internal class DuplicateGroupReviewViews(
         setOnClickListener { if (session.state.value.result != DuplicateGroupSession.Result.Scanning) session.rescan() }
     }
     private val resultRow = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        addView(message, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1f))
-        addView(retry, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = context.dp(8) })
+        addView(message, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(retry, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
     }
     private val status = FrameLayout(context).apply {
         id = R.id.duplicate_group_status

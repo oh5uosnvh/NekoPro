@@ -733,8 +733,8 @@ internal class TopBarController(
             list.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
             list.isFocusableInTouchMode = true
             list.requestFocus()
-            touch.attachToRecyclerView(list)
-            adapter.startDrag = { holder ->
+            list.attachDragHelper(touch)
+            list.onHandleDown = { holder ->
                 if (!closed && !drag.isSelected) touch.startDrag(holder)
             }
             list.cancelDrag = { drag.cancelGesture() }
@@ -947,7 +947,7 @@ internal class TopBarController(
             deferredResult?.second?.error?.let { showFailure() }
             deferredResult = null
             list.cancelDrag = null
-            adapter.startDrag = null
+            list.onHandleDown = null
             // Explicit finalization is idempotent with a late clearView/exit animation.
             drag.close()
             list.itemAnimator?.endAnimations()

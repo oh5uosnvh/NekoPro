@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.ui
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.text.Spannable
@@ -28,18 +27,64 @@ internal fun groupPickerItemAnimator() = DefaultItemAnimator().apply {
 /** Observe cancellation of the entire gesture, not the synthetic child CANCEL on interception. */
 internal class GroupPickerRecyclerView(context: Context) : RecyclerView(context) {
     var cancelDrag: (() -> Unit)? = null
+    var onHandleDown: ((GroupPickerAdapter.Holder) -> Unit)? = null
+    private var installingDragHelper = false
+    private var helperTouchListener: OnItemTouchListener? = null
+    private var gatedTouchListener: OnItemTouchListener? = null
+    private var handleGesture = false
+
+    fun attachDragHelper(helper: ItemTouchHelper) {
+        installingDragHelper = true
+        try { helper.attachToRecyclerView(this) } finally { installingDragHelper = false }
+    }
+
+    // ItemTouchHelper can intercept DOWN anywhere on a recovering row, before a child
+    // receives it, even when long-press drag is disabled. Gate only its touch listener;
+    // the RecyclerView still scrolls normally and the recovery animation keeps running.
+    override fun addOnItemTouchListener(listener: OnItemTouchListener) {
+        if (!installingDragHelper) return super.addOnItemTouchListener(listener)
+        val gated = object : OnItemTouchListener by listener {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean =
+                handleGesture && listener.onInterceptTouchEvent(rv, e)
+        }
+        helperTouchListener = listener
+        gatedTouchListener = gated
+        super.addOnItemTouchListener(gated)
+    }
+
+    override fun removeOnItemTouchListener(listener: OnItemTouchListener) {
+        if (listener !== helperTouchListener) return super.removeOnItemTouchListener(listener)
+        gatedTouchListener?.let { super.removeOnItemTouchListener(it) }
+        helperTouchListener = null
+        gatedTouchListener = null
+    }
+
+    private fun handleUnder(x: Float, y: Float): GroupPickerAdapter.Holder? {
+        val row = findChildViewUnder(x, y) ?: return null
+        val holder = getChildViewHolder(row) as? GroupPickerAdapter.Holder ?: return null
+        val handle = holder.handle
+        val localX = x - row.x - holder.nameCard.x - handle.x
+        val localY = y - row.y - holder.nameCard.y - handle.y
+        return holder.takeIf { localX >= 0 && localX < handle.width && localY >= 0 && localY < handle.height }
+    }
 
     // notifyItemMoved is pending until the next layout, BEFORE ItemAnimator.isRunning is true.
     val isSettling: Boolean
         get() = isComputingLayout || hasPendingAdapterUpdates() || itemAnimator?.isRunning == true
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val holder = handleUnder(event.x, event.y)
+            handleGesture = holder != null
+            val handled = super.dispatchTouchEvent(event) // let the helper record the pointer and origin
+            if (handled && holder != null && holder.bindingAdapterPosition != NO_POSITION) onHandleDown?.invoke(holder)
+            return handled
+        }
         if (event.actionMasked == MotionEvent.ACTION_CANCEL) cancelDrag?.invoke()
         return super.dispatchTouchEvent(event)
     }
 }
 
-@SuppressLint("ClickableViewAccessibility")
 internal class GroupPickerAdapter(
     private val context: Context,
     groups: List<ProxyGroup>,
@@ -75,7 +120,6 @@ internal class GroupPickerAdapter(
             }
         }
     }
-    var startDrag: ((Holder) -> Unit)? = null
     var dragging = false
         private set
     val ids: List<Long> get() = rows.map { it.id }
@@ -99,8 +143,7 @@ internal class GroupPickerAdapter(
     }
 
     class Holder(val row: LinearLayout, val nameCard: LinearLayout,
-                 val label: TextView, val count: TextView, val handle: TextView,
-                 val check: TextView) : RecyclerView.ViewHolder(row) {
+                 val label: TextView, val count: TextView, val handle: TextView) : RecyclerView.ViewHolder(row) {
         var groupId = RecyclerView.NO_ID
     }
 
@@ -150,16 +193,10 @@ internal class GroupPickerAdapter(
             isFocusable = true
             isLongClickable = false
         }
-        val check = TextView(context).apply {
-            text = "\u2713"
-            gravity = Gravity.CENTER
-            textSize = 17f
-            setTextColor(textColor)
-            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        nameCard.addView(check, LinearLayout.LayoutParams(dp(22), dp(48)))
-        // The handle belongs INSIDE the rounded rectangle, flush with its right edge.
-        nameCard.addView(handle, LinearLayout.LayoutParams(dp(48), dp(48)))
+        // Keep a full-height row, but do not turn the whitespace around ≡ into a grip.
+        nameCard.minimumHeight = dp(48)
+        nameCard.addView(handle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8); marginEnd = dp(12) })
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -171,21 +208,10 @@ internal class GroupPickerAdapter(
             isFocusable = true
             isLongClickable = false
         }
-        val holder = Holder(row, nameCard, label, count, handle, check)
+        val holder = Holder(row, nameCard, label, count, handle)
         row.setOnClickListener {
             // A holder can move without rebinding. Never capture an adapter position here.
             if (!dragging && rows.any { it.id == holder.groupId }) onClick(holder.groupId)
-        }
-        handle.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    if (holder.bindingAdapterPosition != RecyclerView.NO_POSITION) {
-                        startDrag?.invoke(holder)
-                    }
-                }
-            }
-            // Consume the whole handle gesture: no row click, long-edit or long-press timer.
-            true
         }
         return holder
     }
@@ -196,7 +222,6 @@ internal class GroupPickerAdapter(
         val selected = group.id == selectedId()
         holder.row.isSelected = selected
         holder.nameCard.isSelected = selected
-        holder.check.visibility = if (selected) android.view.View.VISIBLE else android.view.View.INVISIBLE
         holder.nameCard.background = card(selected)
         bindLabel(holder, group)
     }

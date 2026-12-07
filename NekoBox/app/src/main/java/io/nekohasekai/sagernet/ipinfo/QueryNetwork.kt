@@ -22,6 +22,7 @@ internal interface QuerySource : ProbeTransport {
     val selfTitle: String
     suspend fun server(): String?
     suspend fun addresses(host: String): List<String>
+    suspend fun carrierDns(host: String): CarrierDnsResult = CarrierDns.resolve(host, CarrierDnsSettings.key, this)
     suspend fun report(ip: String?): AddressReport?
 }
 
