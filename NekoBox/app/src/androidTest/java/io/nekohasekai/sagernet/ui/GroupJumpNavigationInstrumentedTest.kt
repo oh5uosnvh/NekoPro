@@ -78,7 +78,11 @@ class GroupJumpNavigationInstrumentedTest {
         DataStore.pageTransitionDurationMs = 1000
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { assertTrue(it.findViewById<View>(android.R.id.content).isShown) }
+                lateinit var main: MainActivity
+                scenario.onActivity {
+                    main = it
+                    assertTrue(it.findViewById<View>(android.R.id.content).isShown)
+                }
                 assumeTrue(instrumentation.targetContext.pageMotionEnabled())
                 val reveals = LinkedBlockingQueue<Pair<Class<*>, Boolean>>()
                 val monitor = ActivityLifecycleMonitorRegistry.getInstance()
@@ -100,7 +104,10 @@ class GroupJumpNavigationInstrumentedTest {
                             if (editor == GroupSettingsActivity::class.java) host.launchNewGroup()
                             else host.startActivity(Intent(host, editor))
                         }
-                        assertEquals("editor open", editor to true, reveals.poll(5, TimeUnit.SECONDS))
+                        assertEquals("${editor.simpleName} open", editor to true, reveals.poll(5, TimeUnit.SECONDS))
+                        // RESUMED is where we sample the reveal, not a guarantee of input focus.
+                        // Send the real Back key only after the editor owns focus and has covered Main.
+                        awaitEditorBackTarget(main, editor)
                         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                         assertEquals("return from ${editor.simpleName}", MainActivity::class.java to true,
                             reveals.poll(5, TimeUnit.SECONDS))
@@ -134,6 +141,29 @@ class GroupJumpNavigationInstrumentedTest {
             }
             await(scenario) { handoffs == 1 }
         }
+    }
+
+    private fun awaitEditorBackTarget(main: MainActivity, editor: Class<out ThemedActivity>) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val deadline = SystemClock.uptimeMillis() + 5_000L
+        var observed = ""
+        do {
+            var ready = false
+            instrumentation.runOnMainSync {
+                val mainStage = monitor.getLifecycleStageOf(main)
+                val resumed = monitor.getActivitiesInStage(Stage.RESUMED)
+                val target = resumed.singleOrNull { it.javaClass == editor }
+                val focused = target?.hasWindowFocus() == true
+                // ThemedActivity records opaque coverage in onStop, before a genuine return reveal.
+                ready = mainStage == Stage.STOPPED && focused
+                observed = "Main=$mainStage, resumed=${resumed.map { it.javaClass.simpleName }}, " +
+                    "editorFocused=$focused"
+            }
+            if (ready) return
+            SystemClock.sleep(10)
+        } while (SystemClock.uptimeMillis() < deadline)
+        fail("${editor.simpleName} did not become the Back target over stopped MainActivity ($observed)")
     }
 
     private fun grantNotificationPermission() {

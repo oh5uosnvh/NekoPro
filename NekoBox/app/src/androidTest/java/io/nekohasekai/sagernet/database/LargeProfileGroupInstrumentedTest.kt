@@ -34,6 +34,10 @@ class LargeProfileGroupInstrumentedTest {
             assertEquals(NODE_COUNT, inserted.size)
             assertEquals(NODE_COUNT, inserted.toSet().size)
             assertEquals(NODE_COUNT.toLong(), dao.countByGroup(groupId))
+            val empty = db.groupDao().createGroup(ProxyGroup(name = "Empty count fixture"))
+            assertEquals(emptyList<ProxyEntity.Dao.GroupCount>(), dao.countGroups(listOf(empty)))
+            assertEquals(listOf(ProxyEntity.Dao.GroupCount(groupId, NODE_COUNT.toLong())),
+                dao.countGroups(listOf(groupId, empty)))
 
             // A distant-group jump exposes every ordered ID, hydrating 30 entities per stage.
             val ordered = dao.getIdsByGroup(groupId)

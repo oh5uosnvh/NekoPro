@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -455,7 +454,6 @@ private class SummaryHolder(val card: MaterialCardView, edit: (Match) -> Unit, d
             context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true)
             if (ripple.resourceId != 0) setBackgroundResource(ripple.resourceId)
             contentDescription = context.getString(description)
-            if (Build.VERSION.SDK_INT >= 26) tooltipText = contentDescription
             setOnClickListener { match?.let(click) }
         }
 

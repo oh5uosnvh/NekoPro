@@ -1,5 +1,8 @@
 package io.nekohasekai.sagernet.widget
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -17,7 +20,11 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.appcompat.widget.AppCompatTextView
 import com.google.android.material.tabs.TabLayout
 
@@ -37,6 +44,23 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
     private var boldWidth = 0
     private var rasters: LabelRasters? = null
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val extraWidth = dp(GroupTabUpdateMotion.SLOT_DP)
+    internal var subscriptionGroupId: Long? = null
+        private set
+    private var updating = false
+    private var slotReserved = false
+    private var updateProgress = 0f
+    private var angle = 0f
+    private var updateMotion: ValueAnimator? = null
+    private var rotation: ValueAnimator? = null
+    private var measuredSlot = 0
+    private var updateStrip: GroupPillTabLayout? = null
+    private val directionSign get() = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
+    internal val labelCenterOffset get() = -directionSign * measuredSlot / 2f
+    internal val isUpdateSlotReserved get() = slotReserved
+    internal val updateExtensionFraction get() = GroupTabUpdateMotion.extension(updateProgress)
+    internal val updateExtension get() = directionSign * measuredSlot * updateExtensionFraction
     private val addPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
     }
@@ -73,11 +97,12 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         // move the surrounding names or change the horizontal scroll range.
         boldWidth = labelWidth(bold) + paddingLeft + paddingRight
         val width = maxOf(labelWidth(regular) + paddingLeft + paddingRight, boldWidth)
-        val measured = resolveSize(width, widthMeasureSpec)
+        val measured = resolveSize(width + if (slotReserved) extraWidth else 0, widthMeasureSpec)
+        measuredSlot = if (slotReserved) minOf(extraWidth, measured / 3) else 0
         super.onMeasure(View.MeasureSpec.makeMeasureSpec(measured, View.MeasureSpec.EXACTLY), heightMeasureSpec)
     }
 
-    internal fun selectionWidth(): Int = minOf(width, boldWidth)
+    internal fun selectionWidth(): Int = minOf(width - measuredSlot, boldWidth)
 
     private fun labelWidth(face: Typeface): Int {
         measuringPaint.set(paint)
@@ -89,7 +114,7 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         val displayText = transformationMethod?.getTransformation(text, this) ?: text ?: ""
-        val available = width - compoundPaddingLeft - compoundPaddingRight
+        val available = width - measuredSlot - compoundPaddingLeft - compoundPaddingRight
         if (available <= 0 || displayText.isEmpty()) {
             rasters = null
             return
@@ -141,8 +166,10 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         }
 
     override fun onDraw(canvas: Canvas) {
+        drawUpdateRing(canvas)
         val layers = rasters ?: return
-        val x = ((width + compoundPaddingLeft - compoundPaddingRight - layers.normal.width) / 2f).roundToInt().toFloat()
+        val x = ((width + compoundPaddingLeft - compoundPaddingRight - layers.normal.width) / 2f + labelCenterOffset)
+            .roundToInt().toFloat()
         val top = (baseline - layers.baseline).toFloat()
         val alpha = (selectionWeight * 255f).roundToInt()
         bitmapPaint.alpha = 255
@@ -162,6 +189,139 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         }
     }
 
+    internal fun bindSubscription(strip: GroupPillTabLayout, id: Long?) {
+        if (updateStrip === strip && subscriptionGroupId == id) return
+        updateStrip = strip
+        subscriptionGroupId = id
+        showSubscriptionUpdate(id != null && strip.isSubscriptionUpdating(id), animate = false)
+    }
+
+    internal fun showSubscriptionUpdate(active: Boolean, animate: Boolean) {
+        val target = GroupTabUpdateMotion.target(active)
+        if (animate && updating == active) return
+        updating = active
+        cancelUpdateMotion()
+        if (active) reserveUpdateSlot(true)
+        if (!animate || !canAnimateContent() || updateProgress == target) {
+            settleUpdate()
+            return
+        }
+        val animation = ValueAnimator.ofFloat(updateProgress, target).apply {
+            duration = GroupTabUpdateMotion.duration(updateProgress, active)
+            interpolator = LinearInterpolator()
+            addUpdateListener { renderUpdateProgress(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (updateMotion !== animation) return
+                    updateMotion = null
+                    settleUpdate()
+                }
+            })
+        }
+        updateMotion = animation
+        animation.start()
+    }
+
+    private fun renderUpdateProgress(progress: Float) {
+        updateProgress = progress
+        syncRotation()
+        invalidate()
+        updateStrip?.invalidate()
+    }
+
+    private fun settleUpdate() {
+        cancelUpdateMotion()
+        if (!updating) reserveUpdateSlot(false)
+        renderUpdateProgress(GroupTabUpdateMotion.target(updating))
+    }
+
+    private fun reserveUpdateSlot(reserve: Boolean) {
+        if (reserve) updateStrip?.subscriptionDecorated = true
+        if (slotReserved == reserve) return
+        slotReserved = reserve
+        requestLayout()
+    }
+
+    private fun syncRotation() {
+        if (GroupTabUpdateMotion.ring(updateProgress) <= 0f || !isAttachedToWindow ||
+            !isShown || windowVisibility != View.VISIBLE) {
+            stopRotation()
+        } else if (rotation == null && context.motionEnabled()) {
+            val spin = ValueAnimator.ofFloat(angle, angle + 360f).apply {
+                duration = 850L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    angle = (it.animatedValue as Float) % 360f
+                    invalidate()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (rotation === animation) rotation = null
+                    }
+                })
+            }
+            rotation = spin
+            spin.start()
+        }
+    }
+
+    private fun stopRotation() {
+        val spin = rotation
+        rotation = null
+        spin?.cancel()
+        angle = 0f
+    }
+
+    private fun cancelUpdateMotion() {
+        val animation = updateMotion
+        updateMotion = null
+        animation?.cancel()
+    }
+
+    private fun drawUpdateRing(canvas: Canvas) {
+        val opacity = GroupTabUpdateMotion.ring(updateProgress)
+        if (opacity <= 0f || measuredSlot == 0) return
+        val radius = measuredSlot * .29f
+        val x = if (directionSign > 0) width - measuredSlot * .78f else measuredSlot * .78f
+        val y = height / 2f
+        val color = currentTextColor
+        val save = canvas.save()
+        val scale = .65f + .35f * opacity
+        canvas.scale(scale, scale, x, y)
+        canvas.rotate(angle, x, y)
+        dotPaint.color = color
+        for (index in DOT_X.indices) {
+            dotPaint.alpha = (Color.alpha(color) * opacity * (.30f + .70f * index / DOT_X.lastIndex)).roundToInt()
+            canvas.drawCircle(x + radius * DOT_X[index], y + radius * DOT_Y[index], measuredSlot * .074f, dotPaint)
+        }
+        canvas.restoreToCount(save)
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (subscriptionGroupId == null) return
+        if (isShown) syncRotation() else settleUpdate()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (subscriptionGroupId == null) return
+        if (visibility == View.VISIBLE) syncRotation() else settleUpdate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (subscriptionGroupId != null) settleUpdate()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelUpdateMotion()
+        stopRotation()
+        // TabLayout may recycle the TabView; the next binding supplies its own ID and state.
+        super.onDetachedFromWindow()
+    }
+
     internal fun renderSelectionWeight(weight: Float) {
         if (selectionWeight == weight) return
         selectionWeight = weight
@@ -170,6 +330,10 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
     companion object {
+        private const val DOT_COUNT = 8
+        private val DOT_X = FloatArray(DOT_COUNT) { cos(2 * PI * it / DOT_COUNT).toFloat() }
+        private val DOT_Y = FloatArray(DOT_COUNT) { sin(2 * PI * it / DOT_COUNT).toFloat() }
+
         fun bindTab(tab: TabLayout.Tab, label: CharSequence?, limitGroupName: Boolean = false) {
             tab.text = label; tab.contentDescription = label
             val existing = tab.customView as? GroupTabPill

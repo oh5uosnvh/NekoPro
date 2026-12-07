@@ -13,9 +13,19 @@ import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.interpolator.view.animation.FastOutSlowInInterpolator
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.tabs.TabLayout
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.bg.SubscriptionUpdateMonitor
+import io.nekohasekai.sagernet.group.GroupUpdater
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** One scrolling track with one indicator painted behind the tab labels. */
@@ -32,6 +42,39 @@ class GroupPillTabLayout @JvmOverloads constructor(
         try { it.getColor(0, android.graphics.Color.BLACK) } finally { it.recycle() }
     }
     private val track = RectF()
+    private val updatingPill = RectF()
+    private var subscriptionUpdates = emptySet<Long>()
+    internal var subscriptionDecorated = false
+
+    internal fun observeSubscriptionUpdates(owner: LifecycleOwner) {
+        owner.lifecycleScope.launch {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var animate = false
+                try {
+                    combine(GroupUpdater.updateStates, SubscriptionUpdateMonitor.activeGroups(context).onStart { emit(emptySet()) }) { local, remote ->
+                        local.keys + remote
+                    }.collect { active ->
+                        renderSubscriptionUpdates(active, animate)
+                        animate = true
+                    }
+                } finally {
+                    renderSubscriptionUpdates(emptySet(), animate = false)
+                }
+            }
+        }
+    }
+
+    internal fun isSubscriptionUpdating(id: Long): Boolean = id in subscriptionUpdates
+
+    internal fun renderSubscriptionUpdates(active: Set<Long>, animate: Boolean) {
+        if (subscriptionUpdates == active && animate) return
+        subscriptionUpdates = active
+        for (index in 0 until tabCount) {
+            val pill = label(getTabAt(index)) ?: continue
+            val id = pill.subscriptionGroupId ?: continue
+            pill.showSubscriptionUpdate(id in active, animate)
+        }
+    }
     private val path = Path()
     private val indicator = RectF()
     private val swipeEnd = RectF()
@@ -213,13 +256,52 @@ class GroupPillTabLayout @JvmOverloads constructor(
         val view = tab.view
         val row = getChildAt(0)
         if (view.parent !== row || label.width <= 0 || label.height <= 0) return false
-        val center = row.left + view.x + label.left + label.width / 2f
+        val center = row.left + view.x + label.left + label.width / 2f + label.labelCenterOffset
         val y = row.top + view.top + label.top + label.height / 2f
         val halfWidth = label.selectionWidth() / 2f
         // Fit the selected corners inside the outer capsule even at either end.
         val halfHeight = label.height / 2f
-        out.set(center - halfWidth, y - halfHeight, center + halfWidth, y + halfHeight)
+        val extension = label.updateExtension
+        out.set(center - halfWidth + minOf(0f, extension), y - halfHeight,
+            center + halfWidth + maxOf(0f, extension), y + halfHeight)
         return true
+    }
+
+    // A selected-tab removal owns the reveal independently of taps and pager scrolling.
+    internal var mutationSelectionProgress = 1f
+        private set
+
+    internal fun renderMutationSelection(progress: Float) {
+        mutationSelectionProgress = progress
+        label(activeTab)?.renderSelectionWeight(progress)
+        invalidate()
+    }
+
+    /** Copy the painted accent into the selected pill's local snapshot before recycling its tab. */
+    internal fun drawMutationSelectionSnapshot(canvas: Canvas, tab: Tab) {
+        if (tab !== activeTab || !indicatorBounds()) return
+        val pill = label(tab) ?: return
+        val row = getChildAt(0)
+        val local = RectF(indicator).apply {
+            offset(-(row.left + tab.view.x + pill.left), -(row.top + tab.view.top + pill.top).toFloat())
+        }
+        drawSelection(canvas, local)
+    }
+
+    private fun drawSelection(canvas: Canvas, bounds: RectF) {
+        val progress = mutationSelectionProgress
+        if (progress <= 0f) return
+        paint.color = accent
+        val radius = bounds.height() / 2f
+        if (progress >= 1f) {
+            canvas.drawRoundRect(bounds, radius, radius, paint)
+        } else {
+            paint.alpha = (paint.alpha * progress).roundToInt()
+            val save = canvas.save()
+            canvas.scale(progress, progress, bounds.centerX(), bounds.centerY())
+            canvas.drawRoundRect(bounds, radius, radius, paint)
+            canvas.restoreToCount(save)
+        }
     }
 
     private fun indicatorBounds(): Boolean {
@@ -244,6 +326,24 @@ class GroupPillTabLayout @JvmOverloads constructor(
         out.set(mix(start.left, end.left) - extra * if (rightward) .35f else .65f,
             mix(start.top, end.top), mix(start.right, end.right) + extra * if (rightward) .65f else .35f,
             mix(start.bottom, end.bottom))
+    }
+
+    private fun drawUpdatingPillBackgrounds(canvas: Canvas) {
+        if (!subscriptionDecorated) return
+        var hasDecoration = false
+        for (index in 0 until tabCount) {
+            val tab = getTabAt(index) ?: continue
+            val pill = label(tab) ?: continue
+            if (!pill.isUpdateSlotReserved) continue
+            hasDecoration = true
+            if (pill.alpha <= 0f || pill.updateExtension == 0f) continue
+            if (tab === activeTab && swipeTab == null && motionFraction == 1f) continue
+            if (!bounds(tab, updatingPill) || updatingPill.right <= track.left || updatingPill.left >= track.right) continue
+            paint.color = ColorUtils.blendARGB(surface, accent, .24f * pill.updateExtensionFraction * pill.alpha)
+            val radius = updatingPill.height() / 2f
+            canvas.drawRoundRect(updatingPill, radius, radius, paint)
+        }
+        subscriptionDecorated = hasDecoration
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -272,11 +372,8 @@ class GroupPillTabLayout @JvmOverloads constructor(
         canvas.translate(track.left, 0f)
         canvas.clipPath(path)
         canvas.translate(-track.left, 0f)
-        if (indicatorBounds()) {
-            paint.color = accent
-            val selectionRadius = indicator.height() / 2f
-            canvas.drawRoundRect(indicator, selectionRadius, selectionRadius, paint)
-        }
+        drawUpdatingPillBackgrounds(canvas)
+        if (indicatorBounds()) drawSelection(canvas, indicator)
         super.dispatchDraw(canvas)
         // Departing labels use viewport coordinates but share the shell's clip.
         drawLeavingPills?.let { draw ->

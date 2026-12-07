@@ -171,6 +171,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var duplicateGroupIds = emptyList<Long>()
     private val searchAcrossGroups get() = isBrowsingDuplicates || searchScope.current == SearchScopeController.Scope.GLOBAL
     private var duplicateGroupPicker: FlMenuPopup? = null
+    private var duplicatePickerLoad: Job? = null
     private var duplicateActionPopup: FlMenuPopup? = null
     private var duplicateCleanupDialog: androidx.appcompat.app.AlertDialog? = null
     private data class ReviewTarget(val scope: Any, val displayedGroupId: Long)
@@ -379,6 +380,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     internal fun invalidateReviewActions(next: DuplicateGroupSession.Browse?) {
         duplicateBrowseScope = next?.let { Any() }
+        duplicatePickerLoad?.cancel()
+        duplicatePickerLoad = null
+        duplicateGroupPicker?.cancelImmediately()
+        duplicateGroupPicker = null
         tabGroupPopup?.cancelImmediately()
         dismissReviewPopup()
         duplicateCleanupDialog?.dismiss()
@@ -395,22 +400,29 @@ class ConfigurationFragment @JvmOverloads constructor(
         duplicateGroupPicker?.cancelImmediately()
         val groups = adapter.groupList.toList()
         if (groups.isEmpty()) return
-        val menu = PopupMenu(requireContext(), anchor).menu
-        val currentId = groups.getOrNull(groupPager.currentItem)?.id
-        groups.forEachIndexed { position, group ->
-            menu.add(0, position + 1, position, group.displayName()).apply {
-                isCheckable = true
-                isChecked = group.id == currentId
-            }
-        }
         val target = captureReviewTarget() ?: return
-        duplicateGroupPicker = FlMenu.showNavigation(anchor, menu) { item ->
-            if (isCurrentReviewTarget(target)) {
-                val id = groups.getOrNull(item.itemId - 1)?.id
-                val position = adapter.groupList.indexOfFirst { it.id == id }
-                if (position >= 0) requestGroupPage(position)
+        duplicatePickerLoad?.cancel()
+        duplicatePickerLoad = viewLifecycleOwner.lifecycleScope.launch {
+            val counts = withContext(Dispatchers.IO) {
+                groups.map { it.id }.chunked(500).flatMap(SagerDatabase.proxyDao::countGroups)
+                    .associate { it.groupId to it.total }
             }
-            true
+            if (!anchor.isAttachedToWindow || !isCurrentReviewTarget(target)) return@launch
+            val menu = PopupMenu(requireContext(), anchor).menu
+            groups.forEachIndexed { position, group ->
+                menu.add(0, position + 1, position, "${group.displayName()}\u00b7${counts[group.id] ?: 0L}").apply {
+                    isCheckable = true
+                    isChecked = group.id == target.displayedGroupId
+                }
+            }
+            duplicateGroupPicker = FlMenu.showNavigation(anchor, menu) { item ->
+                if (isCurrentReviewTarget(target)) {
+                    val id = groups.getOrNull(item.itemId - 1)?.id
+                    val position = adapter.groupList.indexOfFirst { it.id == id }
+                    if (position >= 0) requestGroupPage(position)
+                }
+                true
+            }
         }
     }
 
@@ -463,6 +475,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         groupPager = view.findViewById(R.id.group_pager)
         tabLayout = view.findViewById(R.id.group_tab)
         tabLayout.fillShortGroupRow = true
+        tabLayout.observeSubscriptionUpdates(viewLifecycleOwner)
         groupPillMotion = GroupPillMotion(tabLayout)
         val capsule = view.findViewById<View>(R.id.group_tab_bar)
         fun updateGroupHeader() {
@@ -507,6 +520,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         val id = group.id
         tabLongPressBindings.remove(tab.view)?.unbind()
         GroupTabPill.bindTab(tab, group.displayName(), limitGroupName = true)
+        bindTabUpdate(tab, group)
         // Material installs its name tooltip while updating the tab. Clear it before
         // binding our action (on API <26 TooltipCompat also clears the long-click listener).
         androidx.appcompat.widget.TooltipCompat.setTooltipText(tab.view, null)
@@ -533,6 +547,12 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
+    private fun bindTabUpdate(tab: TabLayout.Tab, group: ProxyGroup) {
+        (tab.customView as? GroupTabPill)?.bindSubscription(
+            tabLayout, group.id.takeIf { group.type == GroupType.SUBSCRIPTION },
+        )
+    }
+
     private fun updateGroupTabViews(): Map<Long, TabLayout.Tab> {
         val ids = adapter.groupList.map { it.id }
         val wanted = ids.toHashSet()
@@ -557,7 +577,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 bindGroupTab(added, group)
             } else if (tab.text != group.displayName()) {
                 bindGroupTab(tab, group)
-            }
+            } else bindTabUpdate(tab, group)
         }
         return ids.associateWith { groupTabs.getValue(it) }
     }
@@ -1074,6 +1094,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onStop() {
         tabGroupPopup?.cancelImmediately()
+        duplicatePickerLoad?.cancel()
+        duplicatePickerLoad = null
         duplicateGroupPicker?.cancelImmediately()
         duplicateGroupPicker = null
         dismissReviewPopup()
@@ -2283,16 +2305,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 if (viewLifecycleOwnerLiveData.value !== owner || adapter !== this@GroupPagerAdapter) return@launch
                 allGroups = newGroupList
-                if (isBrowsingDuplicates) {
-                    val scoped = groupsInScope()
-                    if (scoped.map { it.id } == groupList.map { it.id } && groupSelection.pendingId == null) {
-                        groupList = scoped
-                        syncGroupTabs()
-                    } else applyScopedGroups(scoped)
-                    return@launch
-                }
-
-                val ids = newGroupList.map { it.id }
+                val nextGroups = if (isBrowsingDuplicates) groupsInScope() else newGroupList
+                val ids = nextGroups.map { it.id }
                 val oldIds = groupList.map { it.id }
                 // A generic reload can observe a committed deletion before its callback.
                 val visibleIds = ids.toHashSet()
@@ -2304,22 +2318,26 @@ class ConfigurationFragment @JvmOverloads constructor(
                 recentlyRemovedGroups.addAll(removed)
                 while (recentlyRemovedGroups.size > 64) recentlyRemovedGroups.remove(recentlyRemovedGroups.first())
                 if (removed.isNotEmpty() || restored) {
-                    val current = groupSelection.pendingId ?: oldIds.getOrNull(groupPager.currentItem)
+                    val current = oldIds.getOrNull(groupPager.currentItem)
                     val selectedWasRemoved = current != null && current in removed
-                    val keepId = if (current != null && selectedWasRemoved) {
-                        groupAfterRemoval(oldIds.filter { it == current || it in ids }, current, current)
+                    val keepId = groupSelection.pendingId?.takeIf(visibleIds::contains) ?: if (current != null && selectedWasRemoved) {
+                        groupAfterRemoval(oldIds.filter { it == current || it in visibleIds }, current, current)
                     } else current
-                    applyGroupMutation(newGroupList, keepId, selectedWasRemoved)
+                    applyGroupMutation(nextGroups, keepId, selectedWasRemoved)
                     return@launch
                 }
 
                 // Profile-only refreshes must not interrupt a running strip animation.
                 if (oldIds == ids && groupSelection.pendingId == null) {
-                    groupList = newGroupList
+                    groupList = nextGroups
                     syncGroupTabs()
                     return@launch
                 }
                 groupPillMotion?.finish()
+                if (isBrowsingDuplicates) {
+                    applyScopedGroups(nextGroups)
+                    return@launch
+                }
                 // Resolve against the arriving list using the latest selection, not a stale DB snapshot.
                 val preferred = duplicateBrowse?.groupId ?: selectedItem?.groupId
                     ?: DataStore.configurationStore.getLong(Key.PROFILE_GROUP, -1L)
@@ -2357,8 +2375,11 @@ class ConfigurationFragment @JvmOverloads constructor(
             groupSelectionPreDraw = null
             restoringPager = true
             try {
-                resetPageTransition()
                 selectedGroupIndex = position
+                val replace = {
+                    resetPageTransition()
+                    replaceGroups(groups)
+                }
                 val align = {
                     if (position >= 0) {
                         if (groupPager.currentItem != position) groupPager.setCurrentItem(position, false)
@@ -2368,13 +2389,20 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                 }
                 val motion = groupPillMotion
-                if (motion != null && !isHidden && tabLayout.isShown && tabLayout.isLaidOut && before.isNotEmpty()) {
-                    motion.change(before, ids, selectedId, revealSelection, { replaceGroups(groups) }, align)
+                if (motion != null && !isHidden && tabLayout.canAnimateContent() && before.isNotEmpty()) {
+                    motion.change(before, ids, selectedId, revealSelection, replace, align)
                 } else {
                     motion?.finish()
-                    replaceGroups(groups)
+                    replace()
                     align()
                     tabLayout.settleSelection(position)
+                    if (revealSelection && position >= 0) {
+                        tabLayout.doOnPreDraw {
+                            if (!tabLayout.isViewportLocked && groupPager.currentItem == position &&
+                                groupList.getOrNull(position)?.id == selectedId
+                            ) tabLayout.scrollTo(tabLayout.selectionScrollX(position), 0)
+                        }
+                    }
                 }
                 if (selectedId != null) {
                     groupSelection.pendingId?.let(groupSelection::complete)
@@ -2436,7 +2464,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val orderChanged = groupList[index].userOrder != group.userOrder
                 groupList[index] = group
                 if (orderChanged) reload() else {
-                    groupTabs[group.id]?.let { GroupTabPill.bindTab(it, group.displayName(), limitGroupName = true) }
+                    groupTabs[group.id]?.let { tab ->
+                        if (tab.text != group.displayName()) bindGroupTab(tab, group)
+                        else bindTabUpdate(tab, group)
+                    }
                 }
             }
         }

@@ -394,6 +394,11 @@
                 tools:node="remove" />
         </provider>
 
+        <service
+            android:name="io.nekohasekai.sagernet.bg.SubscriptionUpdateMonitor"
+            android:exported="false"
+            android:process=":bg" />
+
         <!-- Bind WorkManager 2.10 multiprocess components to :bg so background SubscriptionUpdater
              observes live VPN serviceState in the same process as ProxyService/VpnService. -->
         <service

@@ -61,6 +61,56 @@ class ConfigurationChromeInstrumentedTest {
         assertFalse(button.isPressed)
     }
 
+    @Test fun toolbarButtonsKeepAccessibleLabelsWithoutVisualTooltips() = onMain { context ->
+        val root = LayoutInflater.from(context).inflate(R.layout.layout_appbar, null)
+        val toolbar = root.findViewById<androidx.appcompat.widget.Toolbar>(R.id.toolbar)
+        toolbar.setNavigationIcon(R.drawable.ic_navigation_menu)
+        toolbar.setNavigationContentDescription(R.string.topbar_drawer_desc)
+        var taps = 0
+        toolbar.setNavigationOnClickListener { taps++ }
+        toolbar.inflateMenu(R.menu.add_group_menu)
+        layout(root, 1080, 320)
+        val navigation = (0 until toolbar.childCount).map(toolbar::getChildAt).single {
+            it.contentDescription == context.getText(R.string.topbar_drawer_desc)
+        }
+        val search = checkNotNull(toolbar.findViewById<View>(R.id.action_search_groups))
+        assertFalse(search.contentDescription.isNullOrEmpty())
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            assertEquals(null, navigation.tooltipText)
+            assertEquals(null, search.tooltipText)
+        } else {
+            assertFalse(navigation.isLongClickable)
+            assertFalse(search.isLongClickable)
+        }
+        assertTrue(navigation.performClick())
+        assertEquals(1, taps)
+    }
+
+    @Test fun subscriptionDecorationStaysWithTheUpdatingGroupAndClearsAfterItFinishes() = onMain { context ->
+        val strip = configurationStrip(context)
+        val tabs = listOf(11L, 22L).map { id ->
+            strip.newTab().apply { GroupTabPill.bindTab(this, "Group $id") }
+                .also { strip.addTab(it, strip.tabCount == 0) }
+        }
+        val labels = tabs.map { it.customView as GroupTabPill }
+        labels[0].bindSubscription(strip, 11L)
+        labels[1].bindSubscription(strip, 22L)
+        layout(strip, 960, 160)
+        assertTrue(labels.none { it.isUpdateSlotReserved })
+        strip.renderSubscriptionUpdates(setOf(22L), animate = false)
+        layout(strip, 960, 160)
+        assertFalse(labels[0].isUpdateSlotReserved)
+        assertTrue(labels[1].isUpdateSlotReserved)
+        assertTrue(labels[1].updateExtension > 0f)
+        assertEquals(0, strip.selectedTabPosition)
+        strip.renderSubscriptionUpdates(setOf(11L, 22L), animate = false)
+        assertTrue(labels.all { it.isUpdateSlotReserved })
+        strip.renderSubscriptionUpdates(emptySet(), animate = false)
+        layout(strip, 960, 160)
+        assertTrue(labels.none { it.isUpdateSlotReserved })
+        assertTrue(labels.all { it.updateExtension == 0f })
+    }
+
     @Test fun groupPickerUsesPhysicalRightEdgeEvenInAnOffsetWindow() {
         val window = Rect(240, 40, 740, 800)
         assertEquals(492, TopBarController.rightAlignedPickerLeft(window, 240, 8))
@@ -240,7 +290,10 @@ class ConfigurationChromeInstrumentedTest {
             assertEquals(name, tabs[1].view.contentDescription.toString())
             assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, labels[1].importantForAccessibility)
             val node = tabs[0].view.createAccessibilityNodeInfo()
-            try { assertTrue(node.isSelected) } finally { node.recycle() }
+            try {
+                // Material exposes selection through its collection item metadata.
+                assertTrue(node.collectionItemInfo?.isSelected == true)
+            } finally { node.recycle() }
         }
         fun ink(label: GroupTabPill): Int {
             val frame = draw(label)

@@ -56,6 +56,7 @@ class GroupTimingStressInstrumentedTest {
                         name = "Fixture card ${row + 1}"
                         serverAddress = "192.0.2.1"
                         serverPort = 1080
+                        initializeDefaultValues()
                     })
                 profiles.put(BackupRepository.encodeParcel(proxy))
             }

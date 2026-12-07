@@ -24,7 +24,6 @@ import android.widget.PopupWindow
 import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.widget.TooltipCompat
 import androidx.appcompat.widget.Toolbar
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.animation.doOnEnd
@@ -405,7 +404,6 @@ class SubscriptionConfigActivity : ThemedActivity() {
                     intArrayOf(accent, androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 180))
                 },
             ))
-            TooltipCompat.setTooltipText(this, getString(label))
             addOnCheckedChangeListener { button, checked ->
                 button.paint.isFakeBoldText = checked
                 invalidateSearch()

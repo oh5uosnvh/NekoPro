@@ -715,6 +715,9 @@ data class ProxyEntity(
         @Query("SELECT groupId, COUNT(*) AS total FROM proxy_entities GROUP BY groupId")
         fun countAllGroups(): List<GroupCount>
 
+        @Query("SELECT groupId, COUNT(*) AS total FROM proxy_entities WHERE groupId IN (:groupIds) GROUP BY groupId")
+        fun countGroups(groupIds: List<Long>): List<GroupCount>
+
         @Query("SELECT  MAX(userOrder) + 1 FROM proxy_entities WHERE groupId = :groupId")
         fun nextOrder(groupId: Long): Long?
 

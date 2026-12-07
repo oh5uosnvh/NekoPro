@@ -49,15 +49,23 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
             frame(tab)?.let { id to it }
         }.toMap()
         val afterSet = afterIds.toHashSet()
+        val selectionStart = when {
+            revealSelection -> 0f
+            selectedId == selected -> strip.mutationSelectionProgress
+            else -> 1f
+        }
         val departing = ghosts.filterKeys { it !in afterSet }.toMutableMap()
         val returning = ghosts.filterKeys { it in afterSet }.mapValues { it.value.frame }
         for ((id, oldFrame) in frames) {
             if (id in afterSet || id in departing || oldFrame.alpha <= 0f ||
                 oldFrame.right <= 0f || oldFrame.left >= strip.width) continue
-            val pill = before[id]?.customView as? GroupTabPill ?: continue
+            val tab = before[id] ?: continue
+            val pill = tab.customView as? GroupTabPill ?: continue
             if (pill.width == 0 || pill.height == 0) continue
             val bitmap = Bitmap.createBitmap(pill.width, pill.height, Bitmap.Config.ARGB_8888)
-            pill.draw(Canvas(bitmap))
+            val canvas = Canvas(bitmap)
+            strip.drawMutationSelectionSnapshot(canvas, tab)
+            pill.draw(canvas)
             departing[id] = Ghost(bitmap, oldFrame)
         }
 
@@ -66,6 +74,8 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
         strip.lockViewport(scroll, strip.selectedTabPosition)
         bound = update()
         alignSelection()
+        strip.settleSelection(bound[selectedId]?.position ?: -1)
+        strip.renderMutationSelection(selectionStart)
         pendingFrames = frames
         ghosts = departing
         val oldOrder = before.keys.toList()
@@ -112,12 +122,16 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
                     pill.scaleY = pill.scaleX
                     pill.alpha = mix(start.alpha, 1f, progress)
                 }
+                // Keep one accent at a time: the old pill shrinks into the gap as
+                // neighbors start moving; the replacement grows during their last stretch.
+                val exit = if (revealSelection) (progress / .5f).coerceIn(0f, 1f) else progress
+                val enter = if (revealSelection) ((progress - .5f) / .5f).coerceIn(0f, 1f) else progress
                 for ((id, pair) in leaving) {
                     val (start, center) = pair
-                    ghosts.getValue(id).frame = start.copy(center = mix(start.center, center, progress),
-                        scale = start.scale * (1f - progress), alpha = start.alpha * (1f - progress))
+                    ghosts.getValue(id).frame = start.copy(center = mix(start.center, center, exit),
+                        scale = start.scale * (1f - exit), alpha = start.alpha * (1f - exit))
                 }
-                strip.invalidate()
+                strip.renderMutationSelection(mix(selectionStart, 1f, enter))
             }
             // Install the start transforms in this pre-draw, before the new layout can be seen.
             render(0f)
@@ -177,6 +191,7 @@ internal class GroupPillMotion(private val strip: GroupPillTabLayout) {
             }
         }
         strip.settleSelection(bound[selected]?.position ?: -1)
+        strip.renderMutationSelection(1f)
         bound = emptyMap()
         strip.unlockViewport()
         strip.invalidate()

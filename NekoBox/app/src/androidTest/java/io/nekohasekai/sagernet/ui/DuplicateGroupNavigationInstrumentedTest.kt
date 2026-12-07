@@ -128,6 +128,7 @@ class DuplicateGroupNavigationInstrumentedTest {
             scenario.onActivity { host ->
                 review.render(summaries, searchOpen = false)
                 if (host.pageTransitionDurationMs() > 0) {
+                    assertTrue(review.isTransitionRunning)
                     assertSame(adapter, review.detailList.adapter)
                     assertTrue(review.detailList.isShown)
                     assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,

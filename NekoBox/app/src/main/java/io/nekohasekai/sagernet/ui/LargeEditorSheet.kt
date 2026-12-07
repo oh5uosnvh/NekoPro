@@ -34,7 +34,6 @@ import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.appcompat.widget.ButtonBarLayout
-import androidx.appcompat.widget.TooltipCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -838,7 +837,6 @@ internal fun Context.editorIcon(
     setImageResource(icon)
     supportImageTintList = context.editorActionTint(ink)
     contentDescription = getString(label)
-    TooltipCompat.setTooltipText(this, getText(label))
     setPadding(editorDp(12), editorDp(12), editorDp(12), editorDp(12))
     background = RippleDrawable(
         ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 30)),
