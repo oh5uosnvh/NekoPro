@@ -624,7 +624,9 @@ internal class FlMenuPopup(
             drawFrame(0f, fitted.left, fitted.top)
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = durationMs
-                interpolator = if (editorPage) LinearInterpolator() else DecelerateInterpolator(1.5f)
+                // Separate assignments avoid inferring the API 22 BaseInterpolator on API 21.
+                if (editorPage) interpolator = LinearInterpolator()
+                else interpolator = DecelerateInterpolator(1.5f)
                 addUpdateListener { drawFrame(it.animatedFraction, fitted.left, fitted.top) }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
