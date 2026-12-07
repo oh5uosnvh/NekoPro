@@ -178,8 +178,9 @@ internal object CrashReports {
             if (!reportNames.add(name)) continue
             val tombstone = if (kind == "native") {
                 runCatching {
-                    exit.traceInputStream?.bufferedReader()?.use { it.readText().take(32768) }
-                }.getOrNull()
+                    exit.traceInputStream?.use(NativeCrashTrace::format)
+                        ?: "Android did not supply a native tombstone"
+                }.getOrDefault("Android tombstone unreadable")
             } else null
             val text = header(exit.timestamp, process) +
                 "kind=$kind\n" + latencyLine(exit.processStateSummary?.decodeToString()) +
