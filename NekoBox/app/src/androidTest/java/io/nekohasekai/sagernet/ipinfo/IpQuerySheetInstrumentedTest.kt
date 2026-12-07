@@ -106,10 +106,15 @@ class IpQuerySheetInstrumentedTest {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture } }; ins.waitForIdleSync()
             try {
-                scenario.onActivity { label("AI").performClick() }; ins.waitForIdleSync()
+                // The busy ring deliberately animates until the fixture is released. Waiting for
+                // UI idleness here can outlast the 10s query deadline and observe the idle button.
                 scenario.onActivity {
-                    assertTrue(label("AI").isSelected); assertTrue(views().single { it.contentDescription == "检测中" }.isShown)
-                    assertFalse(views().any { it.contentDescription?.contains("重新检测") == true }); gate.complete(Unit)
+                    label("AI").performClick()
+                    assertTrue(label("AI").isSelected)
+                    val busy = views().filterIsInstance<QueryAction>().singleOrNull { it.contentDescription == "检测中" }
+                    assertTrue("Pending AI probes must show one disabled busy action", busy != null && busy.isShown && !busy.isEnabled)
+                    assertFalse(views().any { it.contentDescription?.contains("重新检测") == true })
+                    gate.complete(Unit)
                 }
                 waitUntil {
                     var sorted = false; scenario.onActivity {
