@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.getColour
@@ -28,12 +29,12 @@ object IpQueryDialog {
 
     private const val TIMEOUT_S = 10L
 
-    // ipx.al API
-    private const val IPX_AL_URL = "https://ipx.al/api?ip="
+    // ipx.al API — verified endpoint
+    private const val IPX_AL_BASE = "https://ipx.al/json"
+    private const val IPX_AL_URL  = "https://ipx.al/json?ip="
 
-    // 三网入口 IP 解析（首选 tcping.cn，兜底 antping）
-    private const val TCPING_CN_URL = "https://www.tcping.cn/api/pingByAddress?host="
-    private const val ANTPING_URL   = "https://antping.com/api/v1/ping?host="
+    // tcping.cn and antping are NOT used for domain→IP resolution (require PoW/session-key).
+    // Domain resolution uses IpInfoStore.resolveEntry() instead (sing-box/DoH backed).
 
     private fun httpClient(): OkHttpClient {
         val builder = OkHttpClient.Builder()
@@ -53,7 +54,7 @@ object IpQueryDialog {
     // ipx.al 落地 IP 查询
     suspend fun queryExitIp(ip: String): IpxAlResult? = withContext(Dispatchers.IO) {
         try {
-            val url = if (ip.isBlank()) "https://ipx.al/api" else "$IPX_AL_URL$ip"
+            val url = if (ip.isBlank()) IPX_AL_BASE else "$IPX_AL_URL$ip"
             val req = Request.Builder().url(url)
                 .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
                 .header("Accept", "application/json").build()
@@ -75,66 +76,37 @@ object IpQueryDialog {
         } catch (_: Exception) { null }
     }
 
-    // 入口 IP 解析（域名 → IP 列表）
-    // 若 server 本身是 IP，直接用 ipx.al 查；否则尝试三网 tcping.cn，兜底 antping
+    // 入口 IP 解析（域名 → 本地物理网络 DNS 解析 → 逐个 ipx.al 查归属）
     suspend fun resolveEntryIps(host: String): List<EntryIpResult> = withContext(Dispatchers.IO) {
         if (IpInfoStore.isIpLiteral(host)) {
             val r = queryExitIp(host) ?: return@withContext emptyList()
-            return@withContext listOf(EntryIpResult(r.ip, buildGeoLabel(r), ""))
+            return@withContext listOf(EntryIpResult(r.ip, buildGeoLabel(r), "IP"))
         }
-        resolveViaTcpingCn(host).ifEmpty { resolveViaAntping(host) }
+        // 优先物理网络，避免 TUN FakeDNS 污染；过滤 FakeIP/保留地址
+        val addresses = runCatching {
+            SagerNet.underlyingNetwork?.getAllByName(host)
+        }.getOrNull() ?: runCatching {
+            java.net.InetAddress.getAllByName(host)
+        }.getOrNull() ?: return@withContext emptyList()
+        val ips = addresses.asSequence()
+            .mapNotNull { it.hostAddress?.split("%")?.first() }
+            .filter(IpInfoStore::isUsableEntryIp)
+            .distinct()
+            .take(3)
+            .toList()
+        if (ips.isEmpty()) return@withContext emptyList()
+        ips.mapIndexed { index, ip ->
+            async {
+                val r = runCatching { queryExitIp(ip) }.getOrNull()
+                EntryIpResult(ip, r?.let(::buildGeoLabel) ?: "", "A/AAAA ${index + 1}")
+            }
+        }.awaitAll().filter { it.ip.isNotBlank() }
     }
 
     private fun buildGeoLabel(r: IpxAlResult): String {
         val parts = listOf(r.country, r.region, r.city).filter(String::isNotBlank)
         val isp = r.org.ifBlank { r.asn }
         return (parts.joinToString("") + if (isp.isNotBlank()) " $isp" else "").trim()
-    }
-
-    private suspend fun resolveViaTcpingCn(host: String): List<EntryIpResult> = withContext(Dispatchers.IO) {
-        try {
-            val url = "$TCPING_CN_URL$host"
-            val req = Request.Builder().url(url)
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-                .header("Accept", "application/json").build()
-            // 入口 IP 解析走直连，不走代理
-            val directClient = OkHttpClient.Builder().callTimeout(TIMEOUT_S, TimeUnit.SECONDS).build()
-            val body = directClient.newCall(req).execute().use { it.body?.string() } ?: return@withContext emptyList()
-            val arr = runCatching { JsonParser.parseString(body).asJsonObject.getAsJsonArray("data") }.getOrNull()
-                ?: return@withContext emptyList()
-            arr.mapNotNull { el ->
-                runCatching {
-                    val o = el.asJsonObject
-                    val ip = o["ip"]?.asString ?: return@mapNotNull null
-                    val location = o["location"]?.asString.orEmpty()
-                    val isp = o["isp"]?.asString.orEmpty()
-                    EntryIpResult(ip, "$location $isp".trim(), o["node"]?.asString.orEmpty())
-                }.getOrNull()
-            }
-        } catch (_: Exception) { emptyList() }
-    }
-
-    private suspend fun resolveViaAntping(host: String): List<EntryIpResult> = withContext(Dispatchers.IO) {
-        try {
-            val url = "$ANTPING_URL$host"
-            val req = Request.Builder().url(url)
-                .header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-                .header("Accept", "application/json").build()
-            val directClient = OkHttpClient.Builder().callTimeout(TIMEOUT_S, TimeUnit.SECONDS).build()
-            val body = directClient.newCall(req).execute().use { it.body?.string() } ?: return@withContext emptyList()
-            val arr = runCatching { JsonParser.parseString(body).asJsonObject.getAsJsonArray("data") }.getOrNull()
-                ?: return@withContext emptyList()
-            arr.mapNotNull { el ->
-                runCatching {
-                    val o = el.asJsonObject
-                    val ip = o["ip"]?.asString ?: return@mapNotNull null
-                    val country = o["country"]?.asString.orEmpty()
-                    val city = o["city"]?.asString.orEmpty()
-                    val isp = o["isp"]?.asString.orEmpty()
-                    EntryIpResult(ip, "$country$city $isp".trim(), o["name"]?.asString.orEmpty())
-                }.getOrNull()
-            }
-        } catch (_: Exception) { emptyList() }
     }
 
     // AI 解锁检测（Gemini + ChatGPT + Claude）
