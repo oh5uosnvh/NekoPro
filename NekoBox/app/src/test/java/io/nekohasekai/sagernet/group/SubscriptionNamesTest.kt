@@ -35,6 +35,18 @@ class SubscriptionNamesTest {
         }
     }
 
+    @Test fun batchesUseTheSameTitlesButNeverCleanTheManualPrefixOrInventAUrlTitle() {
+        val prefix = "Custom.YAML(2)"
+        val link = "https://one.invalid/feed?name=Flower_SS.yaml%282%29"
+        assertEquals("$prefix · Flower_SS(2)", SubscriptionNames.forBatchUrl(prefix, link, 1))
+        assertEquals("Flower_SS(2)", SubscriptionNames.forBatchUrl(null, link, 1))
+        assertEquals("$prefix · Flower_SS(2)", SubscriptionNames.forBatchFile(prefix, "Flower_SS(2).yaml.txt", 2))
+        assertEquals("Flower_SS(2)", SubscriptionNames.forBatchFile(null, "Flower_SS.yaml(2)", 2))
+        assertEquals("2", SubscriptionNames.forBatchFile(null, ".yaml", 2))
+        assertNull(SubscriptionNames.forBatchUrl(null, "https://one.invalid/private", 2))
+        assertEquals("$prefix · 2", SubscriptionNames.forBatchUrl(prefix, "https://one.invalid/private", 2))
+    }
+
     @Test fun installUrlAndResponseMetadataNormalizeOnlyAutomaticNamesAfterDecoding() {
         val link = "https://example.org/sub?name=Flower_SS.yaml%282%29#Ignored"
         assertEquals("Flower_SS(2)", SubscriptionNames.fromUrl(link))

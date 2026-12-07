@@ -75,6 +75,15 @@ internal object SubscriptionNames {
         fromLinkHints(url.queryParameter("name"), url.fragment)
     }
 
+    fun forBatchFile(prefix: String?, file: String?, index: Int): String =
+        batchName(prefix, fromLocalFile(file), index) ?: index.toString()
+
+    fun forBatchUrl(prefix: String?, link: String, index: Int): String? =
+        batchName(prefix, fromUrl(link), index)
+
+    private fun batchName(prefix: String?, hint: String?, index: Int): String? =
+        explicitTitle(prefix)?.trim()?.let { "$it · ${hint ?: index}" } ?: hint
+
     // A path already distinguishes a subscription from this client's root-only HTTP
     // proxy format. For root URLs, a non-proxy query (e.g. ?token=...) is a useful hint.
     fun isSubscriptionUrl(url: HttpUrl): Boolean = url.encodedPath != "/" ||

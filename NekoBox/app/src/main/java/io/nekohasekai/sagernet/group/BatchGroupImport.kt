@@ -86,7 +86,7 @@ internal object BatchGroupImport {
             val link = raw.trim()
             if (!validUrl(link)) throw InvalidInput(index + 1, Problem.INVALID_URL)
             Draft(template.newGroup(
-                GroupType.SUBSCRIPTION, groupName(template.name, SubscriptionNames.fromUrl(link), index + 1),
+                GroupType.SUBSCRIPTION, SubscriptionNames.forBatchUrl(template.name, link, index + 1),
             ).apply { subscription = template.subscription.settingsFor(link) })
         } else files.mapIndexed { index, uri ->
             job.ensureActive()
@@ -103,7 +103,7 @@ internal object BatchGroupImport {
                 throw InvalidInput(item, Problem.UNREADABLE_FILE)
             }
             val group = template.newGroup(GroupType.BASIC,
-                groupName(template.name, SubscriptionNames.fromLocalFile(file.name) ?: "$item", item))
+                SubscriptionNames.forBatchFile(template.name, file.name, item))
             try {
                 if (file.bytes.size > limit) throw InputLimit()
                 remainingBytes -= file.bytes.size
@@ -210,9 +210,6 @@ internal object BatchGroupImport {
         }
         return !uri.rawAuthority.isNullOrEmpty() && link.toHttpUrlOrNull() != null
     }
-
-    private fun groupName(prefix: String?, hint: String?, index: Int): String? =
-        SubscriptionNames.explicitTitle(prefix)?.trim()?.let { "$it · ${hint ?: index}" } ?: hint
 
     private fun ProxyGroup.newGroup(type: Int, name: String?) = copy(
         id = 0L, userOrder = 0L, ungrouped = false, name = name, type = type,
