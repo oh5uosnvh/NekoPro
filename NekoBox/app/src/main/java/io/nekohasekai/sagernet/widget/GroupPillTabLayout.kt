@@ -208,6 +208,7 @@ class GroupPillTabLayout @JvmOverloads constructor(
     }
 
     private fun bounds(tab: Tab?, out: RectF): Boolean {
+        if (tab == null) return false
         val label = label(tab) ?: return false
         val view = tab.view
         val row = getChildAt(0)
