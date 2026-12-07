@@ -63,21 +63,33 @@ class ConfigurationGroupMotionInstrumentedTest {
     }
 
     @Test fun neighboringAndDistantTapsFadeCardsAndSlideTheCapsule() = withFixture { scenario, f ->
-        scenario.onActivity { assertTrue(f.strip.getTabAt(1)!!.view.performClick()) }
-        waitUntil(scenario) { f.transition.isActive && f.pager.currentItem == 1 }
+        var hiddenAtJump = false
+        var alignedHiddenFrames = 0
         scenario.onActivity {
-            assertEquals(View.INVISIBLE, f.pages.visibility)
-            assertEquals(0, f.strip.selectedTabPosition)
-            assertTrue(f.thumbSuppression.last())
-        }
-        // Force at least one traversal with an aligned, but not yet bound, target.
-        waitUntil(scenario) { f.pages.layoutManager?.findViewByPosition(1)?.left == 0 }
-        scenario.onActivity {
-            assertEquals(View.INVISIBLE, f.pages.visibility)
-            f.ready = true
+            f.onSelected = { position ->
+                if (position == 1) {
+                    hiddenAtJump = f.pages.visibility == View.INVISIBLE &&
+                        f.strip.selectedTabPosition == 0 && f.thumbSuppression.last()
+                }
+            }
+            // Observe and unblock the gated traversal on the UI thread, not through
+            // ActivityScenario polling (which waits for the UI thread to be idle).
+            f.onFrame = {
+                if (f.transition.isActive && f.pager.currentItem == 1 &&
+                    f.pages.layoutManager?.findViewByPosition(1)?.left == 0 && !f.ready
+                ) {
+                    assertEquals(View.INVISIBLE, f.pages.visibility)
+                    assertEquals(0, f.strip.selectedTabPosition)
+                    if (++alignedHiddenFrames == 2) f.ready = true
+                }
+            }
+            assertTrue(f.strip.getTabAt(1)!!.view.performClick())
         }
         waitUntil(scenario) { !f.transition.isActive && f.settled.lastOrNull() == 1 }
         scenario.onActivity {
+            assertTrue("The tap must jump while the cards are hidden", hiddenAtJump)
+            assertEquals(2, alignedHiddenFrames)
+            f.onFrame = {}
             assertEquals(listOf(2L to false), f.preparations)
             f.assertTap(0, 1)
             f.frames.clear()
@@ -144,6 +156,7 @@ class ConfigurationGroupMotionInstrumentedTest {
         val offsets = mutableListOf<Float>()
         val frames = mutableListOf<Frame>()
         var onSelected: (Int) -> Unit = {}
+        var onFrame: () -> Unit = {}
         var ready = false
         lateinit var transition: GroupPageTransition
             private set
@@ -184,6 +197,7 @@ class ConfigurationGroupMotionInstrumentedTest {
                 override fun onPageSelected(position: Int) = onSelected(position)
             })
             frame.viewTreeObserver.addOnPreDrawListener {
+                onFrame()
                 if (transition.isActive && pages.visibility == View.VISIBLE) {
                     frames.add(Frame(pager.currentItem, pages.alpha, pages.scaleX, strip.scrollX, strip.selectedTabPosition))
                     assertEquals(0f, pages.translationX, 0f)
