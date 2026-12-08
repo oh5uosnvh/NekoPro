@@ -23,6 +23,9 @@ bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroid
     -PforegroundCrashProbe=true &&
     bash .github/scripts/check-crash-share.sh --disposable-emulator || crash_status=$?
 
+# Both A/B test exits live inside this disposable emulator.
+adb -s "$ANDROID_SERIAL" shell appops set moe.nb4a.oh5uosnvh.mg.debug ACTIVATE_VPN allow
+
 instrumentation_status=0
 extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupDnsManagerSheetInstrumentedTest
@@ -55,6 +58,7 @@ extra+=,io.nekohasekai.sagernet.ui.CardSwipeDeletionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupCardClipboardExportInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionUserAgentInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.BatchGroupImportInstrumentedTest
+extra+=,io.nekohasekai.sagernet.group.AppRouteTrafficInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
 if (( instrumentation_status != 0 )); then
   evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"

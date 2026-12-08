@@ -22,6 +22,18 @@ public class GroupHostsUiWiringTest {
     private String source(String relative) throws Exception {
         return new String(Files.readAllBytes(app().resolve(relative)), StandardCharsets.UTF_8);
     }
+    @Test public void subscriptionSettingsPrecedeDnsAndUpdateSettings() throws Exception {
+        org.w3c.dom.NodeList categories = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            .newDocumentBuilder().parse(app().resolve("src/main/res/xml/group_preferences.xml").toFile())
+            .getElementsByTagName("PreferenceCategory");
+        java.util.List<String> titles = new java.util.ArrayList<>();
+        for (int i = 0; i < categories.getLength(); i++) {
+            titles.add(((org.w3c.dom.Element) categories.item(i)).getAttribute("app:title"));
+        }
+        assertEquals(java.util.Arrays.asList("@string/subscription_settings", "@string/group_custom_dns",
+            "@string/update_settings", "@string/cag_misc"), titles);
+    }
+
     @Test public void unifiedManagerKeepsBothTabsAndActionsWired() throws Exception {
         String helper = source("src/main/java/io/nekohasekai/sagernet/ui/PrivateDnsDialogHelper.kt");
         assertTrue(helper.contains("fun showForCurrentGroup(fragment: Fragment, hosts: Boolean = false"));

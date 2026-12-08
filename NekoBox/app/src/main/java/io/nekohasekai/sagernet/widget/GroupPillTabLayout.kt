@@ -250,6 +250,10 @@ class GroupPillTabLayout @JvmOverloads constructor(
         weightedTo = to
     }
 
+    // The physical rightmost tab has no scrollable space beyond its outer edge.
+    private fun extendsLeft(tab: Tab): Boolean = tab.position ==
+        (if (getChildAt(0).layoutDirection == LAYOUT_DIRECTION_RTL) 0 else tabCount - 1)
+
     private fun bounds(tab: Tab?, out: RectF): Boolean {
         if (tab == null) return false
         val label = label(tab) ?: return false
@@ -262,9 +266,9 @@ class GroupPillTabLayout @JvmOverloads constructor(
         // Fit the selected corners inside the outer capsule even at either end.
         val halfHeight = label.height / 2f
         val extension = label.updateExtension
-        // This is draw-only: left edge, label center and scroll range never change
-        // during an update. Selection and ViewPager listeners see identical tab sizes.
-        out.set(center - halfWidth, y - halfHeight, center + halfWidth + extension, y + halfHeight)
+        // Extend only the painted capsule; the label, hit target and scroll range stay put.
+        out.set(center - halfWidth, y - halfHeight, center + halfWidth, y + halfHeight)
+        if (extendsLeft(tab)) out.left -= extension else out.right += extension
         return true
     }
 
@@ -382,9 +386,17 @@ class GroupPillTabLayout @JvmOverloads constructor(
                 val pill = label(tab) ?: continue
                 if (!pill.hasUpdateDecoration || pill.alpha <= 0f || pill.updateExtension == 0f) continue
                 if (!bounds(tab, updatingPill) || updatingPill.right <= track.left || updatingPill.left >= track.right) continue
-                // Do not draw the badge at the viewport edge for a label mostly off-screen.
-                if (updatingPill.right - pill.updateExtension >= track.right) continue
-                pill.drawUpdateRing(canvas, updatingPill.right, updatingPill.centerY(), track.right)
+                // Keep the ring on the same side as the extension. Don't pin a badge
+                // to the viewport after its label has scrolled entirely out of sight.
+                val slot = pill.updateExtension
+                val x = if (extendsLeft(tab)) {
+                    if (updatingPill.left + slot >= track.right) continue
+                    maxOf(updatingPill.left, track.left) + slot * .53f
+                } else {
+                    if (updatingPill.right - slot >= track.right) continue
+                    minOf(updatingPill.right, track.right) - slot * .53f
+                }
+                pill.drawUpdateRing(canvas, x, updatingPill.centerY())
             }
         }
         // Departing labels use viewport coordinates but share the shell's clip.

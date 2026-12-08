@@ -264,13 +264,10 @@ class GroupTabPill(context: Context) : AppCompatTextView(context) {
         animation?.cancel()
     }
 
-    internal fun drawUpdateRing(canvas: Canvas, capsuleRight: Float, y: Float, viewportRight: Float) {
+    internal fun drawUpdateRing(canvas: Canvas, x: Float, y: Float) {
         val opacity = GroupTabUpdateMotion.ring(updateProgress)
         if (opacity <= 0f) return
         val radius = extraWidth * .29f
-        // Prefer the extension, but keep the ring inside the rounded right edge even
-        // when this tab already sits flush with the right end of the viewport.
-        val x = minOf(capsuleRight, viewportRight) - extraWidth * .53f
         val color = currentTextColor
         val save = canvas.save()
         val scale = .65f + .35f * opacity

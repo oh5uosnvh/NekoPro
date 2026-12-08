@@ -141,6 +141,59 @@ class ConfigurationChromeInstrumentedTest {
         assertEquals(original, accentEdges())
     }
 
+    @Test fun rightmostSubscriptionExtendsLeftWithItsRingInsideTheViewport() = onMain { context ->
+        val strip = configurationStrip(context).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        repeat(6) { index ->
+            strip.addTab(strip.newTab().apply { GroupTabPill.bindTab(this, "Group $index") })
+        }
+        val tab = strip.getTabAt(strip.tabCount - 1)!!
+        val pill = tab.customView as GroupTabPill
+        pill.bindSubscription(strip, 42L)
+        pill.setTextColor(Color.MAGENTA)
+        val density = context.resources.displayMetrics.density
+        layout(strip, (230 * density).toInt(), (64 * density).toInt())
+        strip.settleSelection(tab.position)
+        val end = strip.selectionScrollX(tab.position)
+        assertTrue(end > 0)
+        strip.scrollTo(end, 0)
+
+        // Reproduce the translation normally applied by the parent when drawing a scrolled child.
+        fun frame() = Bitmap.createBitmap(strip.width, strip.height, Bitmap.Config.ARGB_8888).also {
+            val canvas = Canvas(it)
+            canvas.translate(-strip.scrollX.toFloat(), 0f)
+            strip.draw(canvas)
+        }
+        val attrs = context.obtainStyledAttributes(intArrayOf(R.attr.colorMaterial300))
+        val accent = try { attrs.getColor(0, Color.TRANSPARENT) } finally { attrs.recycle() }
+        val y = strip.getChildAt(0).top + tab.view.top + pill.top + pill.height / 2
+        fun edges(bitmap: Bitmap): IntRange {
+            val xs = (0 until bitmap.width).filter { bitmap.getPixel(it, y) == accent }
+            assertTrue(xs.isNotEmpty())
+            return xs.first()..xs.last()
+        }
+        val idle = frame()
+        val before = try { edges(idle) } finally { idle.recycle() }
+        strip.renderSubscriptionUpdates(setOf(42L), animate = false)
+        val updated = frame()
+        try {
+            val after = edges(updated)
+            assertEquals(before.last, after.last)
+            assertEquals(before.first - pill.updateExtension, after.first.toFloat(), 1f)
+            // Only ring dots carry magenta in the new slot. Check both halves of the ring.
+            val ink = (after.first until before.first).filter { x ->
+                (y - pill.height / 4..y + pill.height / 4).any { py ->
+                    val color = updated.getPixel(x, py)
+                    Color.red(color) - Color.green(color) > 35 && Color.blue(color) - Color.green(color) > 35
+                }
+            }
+            assertTrue("missing or clipped update ring", ink.size >= 2 && ink.last() - ink.first() > pill.updateExtension * .5f)
+            assertEquals(end, strip.scrollX)
+        } finally { updated.recycle() }
+        strip.renderSubscriptionUpdates(emptySet(), animate = false)
+        val cleared = frame()
+        try { assertEquals(before, edges(cleared)) } finally { cleared.recycle() }
+    }
+
     @Test fun groupPickerUsesPhysicalRightEdgeEvenInAnOffsetWindow() {
         val window = Rect(240, 40, 740, 800)
         assertEquals(492, TopBarController.rightAlignedPickerLeft(window, 240, 8))
