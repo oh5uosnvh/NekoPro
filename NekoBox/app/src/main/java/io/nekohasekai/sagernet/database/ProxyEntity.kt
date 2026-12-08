@@ -745,6 +745,9 @@ data class ProxyEntity(
         @Query("UPDATE proxy_entities SET exitIp = '', exitProvider = '' WHERE exitIp != '' OR exitProvider != ''")
         fun clearLegacyExitIpInfo(): Int
 
+        @Query("UPDATE proxy_entities SET tx = 0, rx = 0 WHERE groupId = :groupId AND (tx != 0 OR rx != 0)")
+        fun clearTrafficCounters(groupId: Long)
+
         @Query("UPDATE proxy_entities SET tx = :tx, rx = :rx WHERE id = :proxyId")
         fun updateTraffic(
             proxyId: Long,

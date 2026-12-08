@@ -152,6 +152,96 @@ class CardLatencyBindingInstrumentedTest {
     }
 
     @SdkSuppress(minSdkVersion = 26)
+    @Test fun liveTrafficReversesClearAndUpdatesDigitsWithoutRestarting() = withAnimationsEnabled {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var binding: CardTrafficBinding
+            lateinit var label: TextView
+            val ready = CountDownLatch(1)
+            val done = CountDownLatch(1)
+            var reversed = false
+            var updated = false
+            scenario.onActivity { activity ->
+                val slot = FrameLayout(activity)
+                label = TextView(activity).apply { visibility = View.GONE }
+                slot.addView(label)
+                activity.setContentView(slot)
+                binding = CardTrafficBinding(label)
+                binding.bind("100 B", false)
+                slot.post { ready.countDown() }
+            }
+            assertTrue(ready.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                binding.bind(null, true)
+                assertEquals("100 B", label.text.toString())
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                fun observe(frame: Long) {
+                    val alpha = label.alpha
+                    if (!reversed && alpha in .01f.. .99f && label.scaleX < 1f) {
+                        binding.bind("1 B", true)
+                        assertEquals(alpha, label.alpha, .001f)
+                        reversed = true
+                    } else if (reversed && !updated && alpha in .01f.. .99f) {
+                        binding.bind("2 B", true)
+                        assertEquals(alpha, label.alpha, .001f)
+                        updated = true
+                    }
+                    if (updated && label.alpha == 1f) done.countDown()
+                    else if (frame < deadline && label.visibility == View.VISIBLE) {
+                        Choreographer.getInstance().postFrameCallback(::observe)
+                    }
+                }
+                Choreographer.getInstance().postFrameCallback(::observe)
+            }
+            assertTrue(done.await(4, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertEquals("2 B", label.text.toString())
+                assertEquals(View.VISIBLE, label.visibility)
+                binding.bind("3 B", true)
+                assertEquals(1f, label.alpha, 0f)
+                binding.bind(null, true)
+                binding.reset() // holder recycled during exit
+                assertEquals(View.GONE, label.visibility)
+                binding.bind("other node", false)
+                assertEquals(1f, label.scaleX, 0f)
+                assertEquals("other node", label.text.toString())
+                binding.bind(null, false)
+                assertEquals(View.GONE, label.visibility)
+                binding.bind("4 B", true)
+                assertEquals(0f, label.alpha, .001f)
+                assertTrue(label.scaleY < 1f)
+                binding.finish() // detached while entering
+                assertEquals(1f, label.alpha, 0f)
+            }
+        }
+    }
+
+    @Test fun clearLatencyDropsTheErrorActionAndDoesNotShowPendingDots() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val slot = FrameLayout(activity)
+                val label = TextView(activity)
+                slot.addView(label)
+                val binding = CardLatencyBinding(label)
+                for (animate in listOf(false, true)) {
+                    binding.showResult(false) {
+                        label.text = "timeout"
+                        label.setOnClickListener { error("old action") }
+                    }
+                    binding.clearResult(animate) {
+                        label.text = ""
+                        label.setOnClickListener(null)
+                        label.isClickable = false
+                    }
+                    assertFalse(label.performClick())
+                    assertEquals("", label.text.toString())
+                    assertEquals(View.INVISIBLE, slot.getChildAt(1).visibility)
+                    assertFalse(binding.isPending)
+                }
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 26)
     @Test fun storedLatencyShrinksBeforePendingDotsEnter() = withAnimationsEnabled {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var binding: CardLatencyBinding

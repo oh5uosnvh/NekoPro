@@ -82,6 +82,15 @@ internal class CardLatencyBinding(private val label: TextView) : View.OnAttachSt
         }
     }
 
+    fun clearResult(animate: Boolean, clear: () -> Unit) {
+        val wasPending = isPending
+        finishMotion()
+        restoreLabel()
+        // The inactive spinner is an invisible destination: only the old label exits.
+        // Clear the real text and its error action immediately, including for accessibility.
+        swap.change(label, spinner, animate && !wasPending, update = clear)
+    }
+
     fun reset() {
         finishMotion()
         restoreLabel()

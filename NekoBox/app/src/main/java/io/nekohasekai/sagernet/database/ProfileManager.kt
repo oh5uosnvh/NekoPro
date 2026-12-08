@@ -17,6 +17,7 @@ object ProfileManager {
 
     interface Listener {
         suspend fun onAdd(profile: ProxyEntity)
+        suspend fun onTrafficCleared(groupId: Long) = Unit
         suspend fun onUpdated(data: TrafficData)
         suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean)
         suspend fun onRemoved(groupId: Long, profileId: Long)
@@ -109,6 +110,12 @@ object ProfileManager {
         profiles.forEach {
             iterator { onUpdated(it, false) }
         }
+    }
+
+    suspend fun clearTrafficCounters(groupId: Long) {
+        SagerDatabase.proxyDao.clearTrafficCounters(groupId)
+        // Also clear live counters that have not been persisted yet.
+        iterator { onTrafficCleared(groupId) }
     }
 
     suspend fun updateTraffic(profileId: Long, tx: Long, rx: Long) {

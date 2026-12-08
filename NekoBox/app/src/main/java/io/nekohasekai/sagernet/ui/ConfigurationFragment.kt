@@ -1525,18 +1525,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             R.id.action_clear_traffic_statistics -> {
                 val groupId = displayedId ?: return true
                 runOnDefaultDispatcher {
-                    val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
-                    val toClear = mutableListOf<ProxyEntity>()
-                    if (profiles.isNotEmpty()) for (profile in profiles) {
-                        if (profile.tx != 0L || profile.rx != 0L) {
-                            profile.tx = 0
-                            profile.rx = 0
-                            toClear.add(profile)
-                        }
-                    }
-                    if (toClear.isNotEmpty()) {
-                        ProfileManager.updateProfile(toClear)
-                    }
+                    ProfileManager.clearTrafficCounters(groupId)
                 }
             }
 
@@ -1547,23 +1536,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (cleanupGroup == null) { DataStore.releaseTestToken(cleanupToken); return true }
                 runOnDefaultDispatcher {
                     try {
-                    val groupId = cleanupGroup
-                    SagerDatabase.proxyDao.clearTestResults(groupId)
-                    onMainDispatcher {
-                        if (!isAdded || !::adapter.isInitialized) return@onMainDispatcher
-                        adapter.groupFragments.values.forEach { fragment ->
-                            fragment.adapter?.apply {
-                                configurationList.values.forEach { profile ->
-                                    if (profile.groupId == groupId) {
-                                        profile.status = 0
-                                        profile.ping = 0
-                                        profile.error = null
-                                    }
-                                }
-                                notifyDataSetChanged()
-                            }
+                        SagerDatabase.proxyDao.clearTestResults(cleanupGroup)
+                        onMainDispatcher {
+                            if (!isAdded || !::adapter.isInitialized) return@onMainDispatcher
+                            adapter.groupFragments.values.forEach { it.adapter?.clearLatency(cleanupGroup) }
                         }
-                    }
                     } finally { DataStore.releaseTestToken(cleanupToken) }
                 }
             }
@@ -2727,15 +2704,15 @@ class ConfigurationFragment @JvmOverloads constructor(
             private val pendingLoads = mutableMapOf<Int, Job>()
             private val boundPageSize = GroupCardLoading.BATCH_SIZE
             private val coldTail = if (coldStart) CompletableDeferred<Unit>() else null
-            private var latencyRevision = 0L
+            private var cardRevision = 0L
             private var latencyOrderPending = false
             // RecyclerView can retain detached holders after their row leaves the LRU.
-            private val latencyHolders = java.util.WeakHashMap<ConfigurationHolder, Unit>()
+            private val boundHolders = java.util.WeakHashMap<ConfigurationHolder, Unit>()
 
             internal fun acceptSavedLatency(groupId: Long, saved: Map<Long, LatencyMeasurement>) {
                 val query = searchGeneration.currentQuery
                 if (proxyGroup.id != groupId && query?.isGlobal != true) return
-                latencyRevision++
+                cardRevision++
                 fun merge(row: ProxyEntity) {
                     val value = saved[row.id] ?: return
                     row.status = value.status
@@ -2743,7 +2720,47 @@ class ConfigurationFragment @JvmOverloads constructor(
                     row.error = value.error
                 }
                 configurationList.values.forEach(::merge)
-                latencyHolders.keys.forEach { it.mergeSavedLatency(::merge) }
+                boundHolders.keys.forEach { if (!it.isWaiting) merge(it.entity) }
+                scheduleOrderAfterLatencyChange()
+            }
+
+            internal fun clearLatency(groupId: Long) {
+                if (!includesGroup(groupId)) return
+                cardRevision++
+                fun clear(row: ProxyEntity) {
+                    row.status = 0
+                    row.ping = 0
+                    row.error = null
+                }
+                configurationList.values.forEach { if (it.groupId == groupId) clear(it) }
+                boundHolders.keys.forEach { holder ->
+                    if (!holder.isWaiting && holder.entity.groupId == groupId) {
+                        clear(holder.entity)
+                        holder.refreshLatency()
+                    }
+                }
+                scheduleOrderAfterLatencyChange()
+            }
+
+            override suspend fun onTrafficCleared(groupId: Long) {
+                onMainDispatcher {
+                    if (view == null || adapter !== this@ConfigurationAdapter || !includesGroup(groupId)) return@onMainDispatcher
+                    cardRevision++
+                    fun clear(row: ProxyEntity) {
+                        row.tx = 0
+                        row.rx = 0
+                    }
+                    configurationList.values.forEach { if (it.groupId == groupId) clear(it) }
+                    boundHolders.keys.forEach { holder ->
+                        if (!holder.isWaiting && holder.entity.groupId == groupId) {
+                            clear(holder.entity)
+                            holder.bindTraffic(holder.entity)
+                        }
+                    }
+                }
+            }
+
+            private fun scheduleOrderAfterLatencyChange() {
                 if (DataStore.hideFailedNodeCards || (optimisticOrder ?: proxyGroup.order) == GroupOrder.BY_DELAY) {
                     latencyOrderPending = true
                     scheduleLatencyOrder()
@@ -2845,11 +2862,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var revision: Long
                         var rows: List<ProxyEntity>
                         do {
-                            revision = latencyRevision
+                            revision = cardRevision
                             rows = withContext(Dispatchers.IO) {
                                 traceLatency("NekoPro.cards.loadPage") { ProfileManager.getProfiles(pageIds) }
                             }
-                        } while (revision != latencyRevision)
+                        } while (revision != cardRevision)
                         if (isDuplicateBrowse && rows.any { !includesGroup(it.groupId) }) {
                             reloadProfiles()
                             return@launch
@@ -2892,7 +2909,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onBindViewHolder(holder: ConfigurationHolder, position: Int) {
-                latencyHolders[holder] = Unit
+                boundHolders[holder] = Unit
                 val item = holder.itemView
                 val margins = item.layoutParams as RecyclerView.LayoutParams
                 val verticalMargin = item.resources.getDimensionPixelSize(
@@ -2941,6 +2958,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (holder.isWaiting && configurationIdList.getOrNull(index) == holder.itemId) {
                     val row = configurationList[holder.itemId]
                     if (row != null) holder.bind(row) else loadCards(index)
+                } else if (!holder.isWaiting) {
+                    // A cached holder can miss live updates while detached, then attach without a bind.
+                    val row = configurationList[holder.itemId] ?: holder.entity
+                    holder.entity.tx = row.tx
+                    holder.entity.rx = row.rx
+                    holder.bindTraffic(holder.entity, animate = false)
                 }
                 holder.attachLatency()
             }
@@ -2950,7 +2973,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             override fun onViewRecycled(holder: ConfigurationHolder) {
-                latencyHolders.remove(holder)
+                boundHolders.remove(holder)
                 holder.detachLatency()
                 holder.waitForProfile()
             }
@@ -3002,7 +3025,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val allowedIds = clusterIds?.toHashSet()
                 // A previous Configuration child can still be attached while its page is being removed.
                 if (allowedIds != null && query.groupId !in allowedIds) return
-                val latencyAtStart = latencyRevision
+                val revisionAtStart = cardRevision
                 if (beforeMove != null) {
                     deferredFilter = query
                     deferredMembershipChange = membershipChanged
@@ -3119,7 +3142,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 scheduleLatencyOrder()
                                 return@onMainDispatcher false
                             }
-                            if (latencyAtStart != latencyRevision) {
+                            if (revisionAtStart != cardRevision) {
                                 // Cold loading has multiple stages. Even a later stage can carry
                                 // stale rows (or stale sorted IDs) across a latency transaction.
                                 if (latencyRefresh) {
@@ -3305,7 +3328,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val holder = layoutManager.findViewByPosition(index)
                             ?.let { configurationListView.getChildViewHolder(it) } as? ConfigurationHolder
                         if (holder != null && !holder.isWaiting && holder.entity.id == data.id) {
-                            holder.bindTraffic(latestEntity ?: holder.entity, data)
+                            holder.entity.rx = data.rx
+                            holder.entity.tx = data.tx
+                            holder.bindTraffic(holder.entity)
                         }
                     }
                 } catch (e: Exception) {
@@ -3395,6 +3420,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 indexLatency(null)
                 isWaiting = true
                 cardLatency.reset()
+                trafficBinding.reset()
                 addressMotion.bind(null, animate = false)
                 renderedLatency = null
                 view.visibility = View.INVISIBLE
@@ -3414,7 +3440,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             private var latencyAttached = false
             private var indexedLatencyId: Long? = null
             private var renderedLatency: LatencyMeasurement? = null
-            val trafficText: TextView = view.findViewById(R.id.traffic_text)
+            private val trafficBinding = CardTrafficBinding(view.findViewById(R.id.traffic_text))
             private val dualColumnMenu: ImageView = view.findViewById(R.id.double_column_menu)
             val editButton: ImageView = view.findViewById(R.id.edit)
             val shareLayout: LinearLayout = view.findViewById(R.id.share)
@@ -3428,6 +3454,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val sameCard = !isWaiting && ::entity.isInitialized && entity.id == proxyEntity.id
                 if (!sameCard) {
                     cardLatency.reset()
+                    trafficBinding.reset()
                     renderedLatency = null
                 }
                 entity = proxyEntity
@@ -3500,7 +3527,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 profileType.text = io.nekohasekai.sagernet.widget.TwoColumnProtocolLabel.display(fullProtocol, isDualColumn)
                 profileType.contentDescription = fullProtocol
 
-                bindTraffic(proxyEntity)
+                bindTraffic(proxyEntity, animate = sameCard)
                 bindAddress(animate = false, keepMotion = sameCard)
 
                 if (latencyAttached) indexLatency(entity.id)
@@ -3525,6 +3552,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun detachLatency() {
                 latencyAttached = false
                 indexLatency(null)
+                trafficBinding.finish()
                 addressMotion.finish()
             }
 
@@ -3539,10 +3567,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
                 indexedLatencyId = id
                 if (id != null) cards?.getOrPut(id) { mutableSetOf() }?.add(this)
-            }
-
-            internal fun mergeSavedLatency(merge: (ProxyEntity) -> Unit) {
-                if (!isWaiting && ::entity.isInitialized) merge(entity)
             }
 
             internal fun settleLatencyMotion() = cardLatency.settleMotion()
@@ -3579,7 +3603,12 @@ class ConfigurationFragment @JvmOverloads constructor(
                     bindLatencyResult(pf, proxyEntity, measurement)
                     return
                 }
+                val cleared = measurement.status == 0 && (renderedLatency?.status ?: 0) > 0
                 renderedLatency = measurement
+                if (cleared) {
+                    cardLatency.clearResult(animate && latencyAttached) { bindLatencyResult(pf, proxyEntity, measurement) }
+                    return
+                }
                 cardLatency.showResult(canAnimate && measurement.status == 1) {
                     bindLatencyResult(pf, proxyEntity, measurement)
                 }
@@ -3725,16 +3754,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            fun bindTraffic(profile: ProxyEntity, data: TrafficData? = null) {
-                val tx = data?.tx ?: profile.tx
-                val rx = data?.rx ?: profile.rx
-                val show = (tx != 0L || rx != 0L) && layoutManager !is GridLayoutManager &&
-                    DataStore.profileTrafficStatistics
-                trafficText.isVisible = show
+            fun bindTraffic(profile: ProxyEntity, animate: Boolean = true) {
+                val enabled = layoutManager !is GridLayoutManager && DataStore.profileTrafficStatistics
                 val ctx = view.context
-                trafficText.text = if (show) ctx.getString(
-                    R.string.traffic, Formatter.formatFileSize(ctx, tx), Formatter.formatFileSize(ctx, rx)
-                ) else ""
+                val text = if (enabled && (profile.tx != 0L || profile.rx != 0L)) ctx.getString(
+                    R.string.traffic, Formatter.formatFileSize(ctx, profile.tx), Formatter.formatFileSize(ctx, profile.rx)
+                ) else null
+                trafficBinding.bind(text, animate && latencyAttached && enabled)
             }
 
             private fun showNodePopup(anchor: View, menu: Menu, target: ReviewTarget?, onItem: (MenuItem) -> Boolean) {
