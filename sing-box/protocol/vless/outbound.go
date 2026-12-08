@@ -2,9 +2,9 @@ package vless
 
 import (
 	"context"
-	"github.com/metacubex/mihomo/transport/vless/encryption"
 	"net"
-	"time"
+
+	"github.com/metacubex/mihomo/transport/vless/encryption"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -272,27 +272,22 @@ func (h *vlessDialer) openStream(ctx context.Context) (net.Conn, error) {
 	if err != nil || h.encryption == nil {
 		return conn, err
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	if err := conn.SetDeadline(deadline); err != nil {
-		conn.Close()
-		return nil, err
-	}
+	// Several stream transports do not implement SetDeadline. Close only this
+	// connection on cancellation, and detach the hook before handing it off.
+	handshakeCtx, cancel := context.WithTimeout(ctx, C.TCPTimeout)
+	defer cancel()
 	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { conn.Close(); close(done) })
+	stop := context.AfterFunc(handshakeCtx, func() { conn.Close(); close(done) })
 	secure, err := h.encryption.Handshake(conn)
 	if !stop() {
 		<-done
+		return nil, handshakeCtx.Err()
+	}
+	if cause := handshakeCtx.Err(); cause != nil {
 		conn.Close()
-		return nil, ctx.Err()
+		return nil, cause
 	}
 	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
 		conn.Close()
 		return nil, err
 	}
