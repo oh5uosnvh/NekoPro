@@ -23,8 +23,9 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class SubscriptionRefreshHttpTest {
-    private val uas = SubscriptionUserAgentPolicy.presets.map { it.userAgent }
-    private val waves = SubscriptionUserAgentPolicy.waves(null, null, null, null, "app-default")
+    // Exercise the generic selector with multiple fallback waves, independently of the preset count.
+    private val uas = (0..3).map { "FixtureUA/$it" }
+    private val waves = listOf(listOf(uas[0], uas[2]), listOf(uas[1], uas[3]))
     private val resolver = "https://resolver.example/dns-query"
     private fun nodes(host: String) = "proxies: [{name: $host, type: socks5, server: $host, port: 1080}]\n"
     private fun policy(host: String) = "dns: {enable: true, nameserver-policy: {$host: '$resolver'}}\n"
@@ -201,12 +202,13 @@ class SubscriptionRefreshHttpTest {
         }
     }
 
-    @Test fun disabledSlotsAreNotRequestedOrMovedToAnotherWave() = runBlocking {
+    @Test fun retiredSlotsInOldSettingsNeverSendHttpRequests() = runBlocking {
         val masked = SubscriptionUserAgentPolicy.waves(null, null, 0b0110, null, "app-default")
         val full = nodes("ok.example") + policy("ok.example")
-        server(mapOf(uas[1] to full)).use { http ->
-            winner(select(http, plan = masked), uas[1], full, "ok.example", listOf(resolver))
-            requests(http, listOf(uas[2]), listOf(uas[1]))
+        val verge = "clash-verge/v2.4.2"
+        server(mapOf(verge to full)).use { http ->
+            winner(select(http, plan = masked), verge, full, "ok.example", listOf(resolver))
+            requests(http, listOf(verge))
         }
     }
 

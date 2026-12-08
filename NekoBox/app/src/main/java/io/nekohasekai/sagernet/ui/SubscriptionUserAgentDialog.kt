@@ -35,8 +35,8 @@ internal class SubscriptionUserAgentDialog : DialogFragment() {
         val globalMask = args.getInt(GLOBAL_MASK) and SubscriptionUserAgentPolicy.ALL_PRESETS_MASK
         val initialMask = args.getInt(MASK)
         inherit = savedInstanceState?.getBoolean(INHERIT) ?: (group && initialMask == INHERIT_GLOBAL)
-        overrideMask = savedInstanceState?.getInt(MASK)
-            ?: if (inherit) globalMask else initialMask and SubscriptionUserAgentPolicy.ALL_PRESETS_MASK
+        overrideMask = (savedInstanceState?.getInt(MASK) ?: if (inherit) globalMask else initialMask) and
+            SubscriptionUserAgentPolicy.ALL_PRESETS_MASK
 
         val builder = MaterialAlertDialogBuilder(requireContext())
         val context = builder.context
@@ -70,9 +70,10 @@ internal class SubscriptionUserAgentDialog : DialogFragment() {
             return toggle
         }
         val inheritSwitch = if (group) switchRow(R.id.ua_inherit, context.getString(R.string.ua_inherit_global)) else null
-        val ids = listOf(R.id.ua_clash_meta, R.id.ua_clash_verge, R.id.ua_sing_box, R.id.ua_neko_box)
+        val ids = mapOf(SubscriptionUserAgentPolicy.CLASH_VERGE_BIT to R.id.ua_clash_verge,
+            SubscriptionUserAgentPolicy.NEKO_BOX_BIT to R.id.ua_neko_box)
         val switches = SubscriptionUserAgentPolicy.presets.map { preset ->
-            val id = ids[Integer.numberOfTrailingZeros(preset.bit)]
+            val id = ids.getValue(preset.bit)
             preset.bit to switchRow(id, if (id == R.id.ua_neko_box) preset.userAgent else preset.label)
         }
         val defaultUaHint = AppCompatTextView(context).apply {

@@ -28,7 +28,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SubscriptionUserAgentInstrumentedTest {
-    private val presetIds = listOf(R.id.ua_clash_meta, R.id.ua_clash_verge, R.id.ua_sing_box, R.id.ua_neko_box)
+    private val presetIds = mapOf(R.id.ua_clash_verge to 2, R.id.ua_neko_box to 8)
 
     @Test fun globalPresetsAndCustomPersistOnlyOnSave() = withGlobalSettings(15) {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
@@ -43,23 +43,23 @@ class SubscriptionUserAgentInstrumentedTest {
                     toggle(dialog, R.id.ua_neko_box).contentDescription)
                 assertEquals(View.GONE, custom(dialog).visibility)
                 toggle(dialog, R.id.ua_clash_verge).performClick()
-                assertPresets(dialog, 13)
+                assertPresets(dialog, 8)
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-                assertEquals(13, DataStore.subscriptionUaMask)
+                assertEquals(8, DataStore.subscriptionUaMask)
             }
             scenario.onActivity {
                 val dialog = open(settings)
-                assertPresets(dialog, 13)
-                presetIds.filter { toggle(dialog, it).isChecked }.forEach { toggle(dialog, it).performClick() }
+                assertPresets(dialog, 8)
+                presetIds.keys.filter { toggle(dialog, it).isChecked }.forEach { toggle(dialog, it).performClick() }
                 assertEquals(View.VISIBLE, custom(dialog).visibility)
                 custom(dialog).setText("CancelledFixture/1")
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
             }
             scenario.onActivity {
-                assertEquals(13, DataStore.subscriptionUaMask)
+                assertEquals(8, DataStore.subscriptionUaMask)
                 assertEquals("", DataStore.subscriptionUaCustom)
                 val dialog = open(settings)
-                presetIds.filter { toggle(dialog, it).isChecked }.forEach { toggle(dialog, it).performClick() }
+                presetIds.keys.filter { toggle(dialog, it).isChecked }.forEach { toggle(dialog, it).performClick() }
                 custom(dialog).setText("GlobalFixture/1")
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
                 assertEquals(0, DataStore.subscriptionUaMask)
@@ -176,9 +176,9 @@ class SubscriptionUserAgentInstrumentedTest {
             as SubscriptionUserAgentDialog).requireDialog() as AlertDialog
 
     private fun assertPresets(dialog: AlertDialog, mask: Int, enabled: Boolean = true) {
-        presetIds.forEachIndexed { index, id ->
+        presetIds.forEach { (id, bit) ->
             assertEquals(enabled, toggle(dialog, id).isEnabled)
-            assertEquals(mask and (1 shl index) != 0, toggle(dialog, id).isChecked)
+            assertEquals(mask and bit != 0, toggle(dialog, id).isChecked)
         }
     }
 

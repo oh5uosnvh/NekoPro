@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.database
 
 import android.os.Binder
 import androidx.preference.PreferenceDataStore
+import io.nekohasekai.sagernet.group.SubscriptionUserAgentPolicy
 import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.IPv6Mode
@@ -421,7 +422,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var subscriptionDeduplication by profileCacheStore.boolean(Key.SUBSCRIPTION_DEDUPLICATION)
     var subscriptionUpdateWhenConnectedOnly by profileCacheStore.boolean(Key.SUBSCRIPTION_UPDATE_WHEN_CONNECTED_ONLY)
     var subscriptionUserAgent by profileCacheStore.string(Key.SUBSCRIPTION_USER_AGENT)
-    var subscriptionUaMask by configurationStore.int("subscriptionUaMask") { 15 }
+    var subscriptionUaMask by configurationStore.int("subscriptionUaMask") { SubscriptionUserAgentPolicy.ALL_PRESETS_MASK }
     var subscriptionUaCustom by configurationStore.string("subscriptionUaCustom") { "" }
     var subscriptionGroupUaMask by profileCacheStore.int("subscriptionGroupUaMask") { -1 }
     var subscriptionAutoUpdate by profileCacheStore.boolean(Key.SUBSCRIPTION_AUTO_UPDATE)

@@ -6,9 +6,7 @@
     <string name="ua_custom_hint">Custom UserAgent</string>
     <string name="ua_custom_invalid">UserAgent cannot contain line breaks or control characters.</string>
     <item name="ua_inherit" type="id" />
-    <item name="ua_clash_meta" type="id" />
     <item name="ua_clash_verge" type="id" />
-    <item name="ua_sing_box" type="id" />
     <item name="ua_neko_box" type="id" />
     <item name="ua_custom" type="id" />
 </resources>

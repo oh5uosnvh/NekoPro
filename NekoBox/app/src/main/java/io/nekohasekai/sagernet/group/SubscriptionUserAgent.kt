@@ -2,18 +2,18 @@ package io.nekohasekai.sagernet.group
 
 internal object SubscriptionUserAgentPolicy {
     const val INHERIT_MASK = -1
-    const val ALL_PRESETS_MASK = 0b1111
+    const val CLASH_VERGE_BIT = 1 shl 1
+    const val NEKO_BOX_BIT = 1 shl 3
+    const val ALL_PRESETS_MASK = CLASH_VERGE_BIT or NEKO_BOX_BIT
 
     data class Preset(val bit: Int, val label: String, val userAgent: String)
 
-    // Display order is also the permanent bit order. Do not compact it when a bit is off.
+    // These bits are persisted in preferences, subscription records and backups.
     val presets = listOf(
-        Preset(1 shl 0, "clash.meta", "clash.meta"),
-        Preset(1 shl 1, "clash-verge/v2.4.2", "clash-verge/v2.4.2"),
-        Preset(1 shl 2, "singbox1.14", "sing-box/1.14.0"),
+        Preset(CLASH_VERGE_BIT, "clash-verge/v2.4.2", "clash-verge/v2.4.2"),
         // MatsuriDayo/NekoBoxForAndroid tag 1.4.2, commit 5768494d8ae3c74a057bb6d46c0f8dc071b0d821:
         // ktx/Nets.kt USER_AGENT + VERSION_NAME from nb4a.properties via Helpers.kt.
-        Preset(1 shl 3, "NekoBox 1.4.2 官方 UA", "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)"),
+        Preset(NEKO_BOX_BIT, "NekoBox 1.4.2 官方 UA", "NekoBox/Android/1.4.2 (Prefer ClashMeta Format)"),
     )
 
     fun waves(
@@ -30,8 +30,6 @@ internal object SubscriptionUserAgentPolicy {
             val effectiveCustom = if (explicitGroupMask != null) custom else globalCustom?.trim()?.takeIf(String::isNotEmpty)
             return listOf(listOf(effectiveCustom ?: defaultUserAgent))
         }
-        return listOf(listOf(presets[0], presets[2]), listOf(presets[1], presets[3]))
-            .map { wave -> wave.filter { it.bit and mask != 0 }.map { it.userAgent } }
-            .filter { it.isNotEmpty() }
+        return listOf(presets.filter { it.bit and mask != 0 }.map { it.userAgent })
     }
 }
