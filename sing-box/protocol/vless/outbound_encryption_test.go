@@ -35,6 +35,10 @@ func (tr deadlineLessTransport) DialContext(ctx context.Context) (net.Conn, erro
 }
 func (deadlineLessTransport) Close() error { return nil }
 
+type lostReplyConn struct{ net.Conn }
+
+func (lostReplyConn) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
 func TestEncryptedOutboundRoundTrip(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		name := "raw-tcp"
@@ -69,7 +73,16 @@ func TestEncryptedOutboundRoundTrip(t *testing.T) {
 				ob.(*Outbound).transport = deadlineLessTransport{ln.Addr().String()}
 			}
 			dst := M.ParseSocksaddr("example.test:443")
-			for _, resumed := range []bool{false, true} {
+			// Lose the server's session after a successful resumption. Test both
+			// a delivered rejection and a transport closed before it arrives.
+			for step, resumed := range []bool{false, true, true, false, true} {
+				step, resumed := step, resumed
+				reject := step == 2
+				if reject {
+					srv.RWLock.Lock()
+					clear(srv.Sessions)
+					srv.RWLock.Unlock()
+				}
 				peer := make(chan error, 1)
 				go func() {
 					peer <- func() error {
@@ -82,7 +95,16 @@ func TestEncryptedOutboundRoundTrip(t *testing.T) {
 						if err = c.SetDeadline(deadline); err != nil {
 							return err
 						}
+						if reject && stream {
+							c = lostReplyConn{c}
+						}
 						secure, err := srv.Handshake(c, nil)
+						if reject {
+							if err == nil || err.Error() != "expired ticket" {
+								return fmt.Errorf("expected rejection of forgotten ticket, got %v", err)
+							}
+							return nil
+						}
 						if err != nil {
 							return err
 						}
@@ -116,8 +138,18 @@ func TestEncryptedOutboundRoundTrip(t *testing.T) {
 					t.Fatal(err)
 				}
 				var reply [4]byte
-				if _, err = io.ReadFull(c, reply[:]); err != nil {
-					t.Fatal(err)
+				_, err = io.ReadFull(c, reply[:])
+				if reject {
+					if err == nil {
+						t.Fatal("forgotten ticket accepted")
+					}
+					if err = <-peer; err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("connection %d: client: %v, server: %v", step+1, err, <-peer)
 				}
 				if string(reply[:]) != "pong" {
 					t.Fatal("incorrect response")
