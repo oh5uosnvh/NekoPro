@@ -92,7 +92,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private var preparedGroups: GroupSnapshot? = null
     private var jump: GroupJumpController? = null
     private var highlightCard: com.google.android.material.card.MaterialCardView? = null
-    private var highlightColor: android.content.res.ColorStateList? = null
+    private var jumpPageEntered = false
+    internal fun onJumpPageEntered() { jumpPageEntered = true; jump?.onReady() }
     private val clearHighlightTask = Runnable { clearJumpHighlight() }
     private var searchState: GroupNameOrder.Search = GroupNameOrder.Search.Closed
     private var searchRow: View? = null
@@ -144,9 +145,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     private fun clearJumpHighlight() {
         if (::groupListView.isInitialized) groupListView.removeCallbacks(clearHighlightTask)
-        highlightColor?.let { highlightCard?.setCardBackgroundColor(it) }
+        highlightCard?.isPressed = false
         highlightCard = null
-        highlightColor = null
     }
 
     private fun highlightGroup(id: Long) {
@@ -155,14 +155,9 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         val card = holder.itemView as? com.google.android.material.card.MaterialCardView ?: return
         clearJumpHighlight()
         highlightCard = card
-        highlightColor = card.cardBackgroundColor
-        val foreground = com.google.android.material.color.MaterialColors.getColor(
-            card, com.google.android.material.R.attr.colorOnSurface,
-        )
-        card.setCardBackgroundColor(androidx.core.graphics.ColorUtils.blendARGB(
-            card.cardBackgroundColor.defaultColor, foreground, .12f,
-        ))
-        groupListView.postDelayed(clearHighlightTask, 220L)
+        card.drawableHotspotChanged(card.width / 2f, card.height / 2f)
+        card.isPressed = true
+        groupListView.postDelayed(clearHighlightTask, android.view.ViewConfiguration.getTapTimeout().toLong())
     }
 
     override fun onResume() {
@@ -281,7 +276,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         renderDuplicateReview(duplicateSession.state.value)
 
         jump = GroupJumpController(groupListView, layoutManager, { groupAdapter.groupList.map { it.id } },
-            { isResumed && !isHidden && view.translationX == 0f && groupListView.isShown },
+            { jumpPageEntered && isResumed && !isHidden && groupListView.isShown },
             ::highlightGroup, ::clearJumpHighlight)
         if (preparedGroupId > 0L) {
             jump?.prepare(preparedGroupId)

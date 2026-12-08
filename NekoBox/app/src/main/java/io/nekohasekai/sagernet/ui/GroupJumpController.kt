@@ -1,15 +1,10 @@
 package io.nekohasekai.sagernet.ui
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
-import android.view.animation.DecelerateInterpolator
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import kotlin.math.floor
 
 /** A single stable-ID request; no retry loop, database work or synthetic click events. */
 internal class GroupJumpController(
@@ -21,10 +16,7 @@ internal class GroupJumpController(
     private val clearHighlight: () -> Unit,
 ) : AutoCloseable {
     private var target = -1L
-    private var generation = 0
-    private var animator: ValueAnimator? = null
     private var preDraw: ViewTreeObserver.OnPreDrawListener? = null
-    private var firstFrame = false
     private var active = false
     private val touch = object : RecyclerView.SimpleOnItemTouchListener() {
         override fun onInterceptTouchEvent(rv: RecyclerView, event: MotionEvent): Boolean {
@@ -53,15 +45,14 @@ internal class GroupJumpController(
         observedAdapter?.registerAdapterDataObserver(observer)
     }
 
-    /** Called before show(), so even a cached page previously at the bottom enters at card zero. */
+    /** Called before layout so the first visible frame already contains the requested card. */
     fun prepare(id: Long) {
         cancel()
         if (id <= 0L || id !in ids()) return
         target = id
         snapshot = ids().toList()
         list.stopScroll()
-        manager.scrollToPositionWithOffset(0, 0)
-        firstFrame = true
+        manager.scrollToPositionWithOffset(snapshot.indexOf(id), 0)
     }
 
     fun start() {
@@ -69,12 +60,13 @@ internal class GroupJumpController(
         active = true
         preDraw = ViewTreeObserver.OnPreDrawListener {
             if (target <= 0L) return@OnPreDrawListener true
-            if (firstFrame) {
-                firstFrame = false // Permit one real top-card frame; do not scroll in this draw.
-                list.postInvalidateOnAnimation()
-            } else if (isReady() && list.isShown && !list.isComputingLayout && list.childCount > 0) {
+            val id = target
+            if (isReady() && list.isShown && !list.isComputingLayout &&
+                list.findViewHolderForItemId(id)?.itemId == id) {
                 removePreDraw()
-                animate()
+                target = -1L
+                active = false
+                highlight(id)
             }
             true
         }.also { list.viewTreeObserver.addOnPreDrawListener(it) }
@@ -86,57 +78,6 @@ internal class GroupJumpController(
         if (active && preDraw != null) list.postInvalidateOnAnimation()
     }
 
-    private fun animate() {
-        val position = ids().indexOf(target)
-        if (position < 0) { cancel(); return }
-        val token = generation
-        if (position == 0) { finish(token); return }
-        // Interpolate adapter-space instead of RecyclerView's unbounded offscreen seek loop.
-        // This gives distant and variable-height cards the same 500ms journey without binding
-        // the intervening dataset up front. Only visible rows are measured/bound each frame.
-        animator = ValueAnimator.ofFloat(0f, position.toFloat()).apply {
-            duration = SCROLL_DURATION_MS
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                if (token != generation || ids() != snapshot || !list.isShown || !isReady()) {
-                    this@GroupJumpController.cancel()
-                    return@addUpdateListener
-                }
-                val coordinate = it.animatedValue as Float
-                val row = floor(coordinate).toInt().coerceAtMost(position)
-                val sample = manager.findViewByPosition(row) ?: list.getChildAt(0)
-                val height = sample?.let { manager.getDecoratedMeasuredHeight(it) }?.coerceAtLeast(1) ?: 1
-                manager.scrollToPositionWithOffset(row, -((coordinate - row) * height).toInt())
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (token == generation) { animator = null; finish(token) }
-                }
-            })
-            start()
-        }
-    }
-
-    private fun finish(token: Int) {
-        val id = target
-        val position = ids().indexOf(id)
-        if (token != generation || position < 0) { cancel(); return }
-        manager.scrollToPositionWithOffset(position, 0)
-        // A pre-draw guarantees the final target holder is laid out and stable-ID checked.
-        preDraw = ViewTreeObserver.OnPreDrawListener {
-            removePreDraw()
-            if (token == generation && isReady() && list.isShown && ids() == snapshot &&
-                ids().getOrNull(position) == id &&
-                list.findViewHolderForItemId(id)?.itemId == id) {
-                target = -1L
-                active = false
-                highlight(id)
-            } else cancel()
-            true
-        }.also { list.viewTreeObserver.addOnPreDrawListener(it) }
-        list.invalidate()
-    }
-
     private fun dataChanged() {
         if (target > 0 && ids() != snapshot) cancel() // Deletion/reorder cannot highlight a recycled card.
     }
@@ -145,14 +86,9 @@ internal class GroupJumpController(
         preDraw = null
     }
     fun cancel() {
-        generation++
         target = -1L
         active = false
         removePreDraw()
-        animator?.removeAllUpdateListeners()
-        animator?.removeAllListeners()
-        animator?.cancel()
-        animator = null
         clearHighlight()
     }
     override fun close() {
@@ -161,5 +97,4 @@ internal class GroupJumpController(
         list.removeOnAttachStateChangeListener(attachment)
         observedAdapter?.unregisterAdapterDataObserver(observer)
     }
-    companion object { const val SCROLL_DURATION_MS = 500L }
 }

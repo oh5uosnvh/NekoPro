@@ -419,7 +419,7 @@ class MainActivity : ThemedActivity(),
             if (!page.prepareGroupJump(groupId) || isFinishing || supportFragmentManager.isStateSaved ||
                 !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@launch
             abandonDuplicateBrowse()
-            displayFragment(page)
+            displayFragment(page, afterSlide = page::onJumpPageEntered)
             currentNavigationId = R.id.nav_group
             refreshNavMenu()
         }
