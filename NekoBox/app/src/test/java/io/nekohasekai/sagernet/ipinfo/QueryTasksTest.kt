@@ -22,6 +22,12 @@ class QueryTasksTest {
         advanceTimeBy(9999); assertFalse(failed); assertTrue(tasks.busy("entry"))
         advanceTimeBy(1); runCurrent(); assertTrue(failed); assertFalse(tasks.busy("entry"))
     }
+    @Test fun longerBatchDeadlineLetsQueuedWorkRun() = runTest {
+        val tasks = QueryTasks<String>(this, {}, timeoutMs = 10_000L); var finished = false
+        tasks.run("entry", 60_000L, { fail("batch deadline should not expire") }) { delay(24_000L); finished = true }
+        advanceTimeBy(23_999); runCurrent(); assertFalse(finished)
+        advanceTimeBy(1); runCurrent(); assertTrue(finished)
+    }
     @Test fun dismissCancelsInsteadOfRenderingTimeout() = runTest {
         val scope = CoroutineScope(coroutineContext + Job()); val tasks = QueryTasks<String>(scope, {})
         tasks.run("exit", { fail("dismissal is not a result") }) { awaitCancellation() }; runCurrent()

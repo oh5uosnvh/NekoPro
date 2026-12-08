@@ -107,6 +107,9 @@ object ProfileManager {
             }
             dao.updateProxy(profiles)
         }
+        if (DataStore.serviceState.connected && profiles.any { it.id == DataStore.currentProfile }) {
+            io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+        }
         profiles.forEach {
             iterator { onUpdated(it, false) }
         }

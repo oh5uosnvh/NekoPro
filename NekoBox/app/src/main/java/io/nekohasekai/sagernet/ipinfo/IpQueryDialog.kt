@@ -77,7 +77,7 @@ internal object IpQueryDialog {
             manual: Boolean = false, pending: Boolean = false): Map<String, (AddressReport?) -> Unit> {
             val card = QueryReportCard(this@with, title, section.detail)
             section.notes.forEach(card::note)
-            val slots = section.rows.associate { row -> row.ip to card.address(row.ip, row.lines, compact, manual).also {
+            val slots = section.rows.associate { row -> row.ip to card.address(row.ip, compact, manual).also {
                 if (!pending) it(row.attribution)
             } }
             container.render(card)
@@ -89,14 +89,17 @@ internal object IpQueryDialog {
             val lookup = QueryReportLookup()
             var slots = emptyMap<String, (AddressReport?) -> Unit>()
             container.message(title, "查询中…")
-            tasks.run(if (manual) "search" else "entry", {
+            // DNS simulation plus four-at-a-time IP attribution needs a batch-sized deadline.
+            tasks.run(if (manual) "search" else "entry", 90_000L, {
                 val final = lookup.snapshot()
-                render(container, title, final, !manual, manual); save(final)
+                render(container, title, final, !manual, manual)
             }) {
                 lookup.run(target, host(), manual, {
                     slots = render(container, title, it, !manual, manual, pending = true)
                 }, { ip, result -> slots[ip]?.invoke(result) })
-                save(lookup.snapshot())
+                val completed = lookup.snapshot()
+                // A failed attribution is retryable; do not turn null rows into permanent cache hits.
+                if (completed.isCompleteAttribution()) save(completed)
             }
         }
         fun refreshPage(force: Boolean) {
@@ -121,7 +124,7 @@ internal object IpQueryDialog {
             if (force) { data.exit = null; data.entry = null }
             val cached = data.exit
             if (cached != null) render(exit, target.selfTitle, cached) else {
-                fun finish(s: ReportSection) { data.exit = s; render(exit, target.selfTitle, s) }
+                fun finish(s: ReportSection) { data.exit = s.takeIf { it.isCompleteAttribution() }; render(exit, target.selfTitle, s) }
                 exit.message(target.selfTitle, "查询中…")
                 tasks.run("exit", { finish(ReportSection(notes = listOf("本次检测失败（查询失败或超时）"))) }) {
                     val addr = target.report(null); currentCoroutineContext().ensureActive()

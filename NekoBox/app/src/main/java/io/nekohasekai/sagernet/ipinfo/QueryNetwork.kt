@@ -48,7 +48,12 @@ internal class QueryNetwork : QuerySource {
         if (profileId <= 0) return@withContext null
         val profile = SagerDatabase.proxyDao.getById(profileId) ?: return@withContext null
         if (profile.type == ProxyEntity.TYPE_CHAIN || (profile.type == ProxyEntity.TYPE_CONFIG && profile.configBean?.type != 1)) return@withContext null
-        io.nekohasekai.sagernet.group.GroupHostMapping.entryAddresses(profile.requireBean()).singleOrNull()?.let(ReportAddress::host)
+        val bean = profile.requireBean()
+        val server = if (bean is moe.matsuri.nb4a.proxy.config.ConfigBean) {
+            // Raw single-outbound configs store the endpoint inside JSON, not in the bean placeholder.
+            io.nekohasekai.sagernet.group.GroupHostMapping.entryAddresses(bean).singleOrNull()
+        } else io.nekohasekai.sagernet.group.GroupHostMapping.effectiveServerAddress(bean)
+        server?.let(ReportAddress::host)
     }
 
     override suspend fun addresses(host: String): List<String> {
@@ -66,10 +71,29 @@ internal class QueryNetwork : QuerySource {
     }
 
     override suspend fun report(ip: String?): AddressReport? {
-        if (ip != null && !IpInfoStore.isPublicRoutableIp(ip)) return null
-        val url = ReportAddress.url(ip) ?: return null
-        val response = fetch(url, limit = 256 * 1024L) ?: return null
-        return if (response.code == 200) AddressReport.parse(response.body, ip) else null
+        val expected = ip?.let(ReportAddress::literal)
+        if ((ip != null && expected == null) || (expected != null && !IpInfoStore.isPublicRoutableIp(expected))) return null
+        val url = ReportAddress.url(expected) ?: return null
+        val response = fetch(url, limit = 256 * 1024L)
+        if (response?.code == 200) {
+            AddressReport.parsePublic(response.body, expected)?.let { return it }
+        }
+
+        // Use the same routed client: connected attribution never silently falls back to direct.
+        if (expected == null) return null
+        val providers = listOf(
+            "https://api.ipapi.is/?q=$expected" to { body: String -> IpInfoStore.parseIpApiIsOwner(body.encodeToByteArray(), expected) },
+            "https://ipwho.is/$expected" to { body: String -> IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) },
+        )
+        for ((providerUrl, parse) in providers) {
+            val reply = fetch(providerUrl, limit = 64 * 1024L) ?: continue
+            if (reply.code != 200) continue
+            val owner = parse(reply.body) ?: continue
+            if (!IpInfoStore.isPublicRoutableIp(owner.ip) || !IpInfoStore.sameIp(owner.ip, expected)) continue
+            return AddressReport(owner.ip, owner.countryCode.uppercase(), "", owner.asn,
+                owner.organization, "", "", "", null, "")
+        }
+        return null
     }
 
     override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =

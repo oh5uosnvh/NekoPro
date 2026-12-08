@@ -67,6 +67,32 @@ class GroupHostRewriteTest {
         assertEquals("node.example", GroupHostMapping.forPublicExport(mapped).serverAddress)
     }
 
+    @Test fun storedEffectiveAddressTracksRewriteChainsAndMappingOff() {
+        val bean = TrojanBean().apply { initializeDefaultValues(); serverAddress = "a.example" }
+        val first = GroupHosts.parseHosts("a.example: b.example\nb.example: 192.0.2.10")
+        assertTrue(GroupHostMapping.rewrite(bean, first, true))
+        assertEquals("192.0.2.10", GroupHostMapping.effectiveServerAddress(bean))
+
+        // Rewriting from the new effective mapping restores the logical source before reapplying.
+        val second = GroupHosts.parseHosts("a.example: c.example\nc.example: 192.0.2.20")
+        assertTrue(GroupHostMapping.rewrite(bean, second, true))
+        assertEquals("192.0.2.20", GroupHostMapping.effectiveServerAddress(bean))
+        assertEquals("a.example", GroupHostMapping.originalAddress(bean))
+
+        assertTrue(GroupHostMapping.rewrite(bean, second, false))
+        assertEquals("a.example", GroupHostMapping.effectiveServerAddress(bean))
+        assertNull(bean.mappedOriginalAddress)
+    }
+
+    @Test fun manualServerEditIsNotRevertedWhenMappingTurnsOff() {
+        val bean = TrojanBean().apply { initializeDefaultValues(); serverAddress = "a.example" }
+        assertTrue(GroupHostMapping.rewrite(bean, mapOf("a.example" to listOf("192.0.2.10")), true))
+        bean.serverAddress = "manual.example"
+        assertTrue(GroupHostMapping.rewrite(bean, emptyMap(), false))
+        assertEquals("manual.example", GroupHostMapping.effectiveServerAddress(bean))
+        assertNull(bean.mappedOriginalAddress)
+    }
+
     @Test fun subscriptionAndImportShareOnlyTheProvenPolicyAndKeepOptOuts() {
         val nodes = moe.matsuri.nb4a.proxy.config.ConfigBean().apply {
             type = 1

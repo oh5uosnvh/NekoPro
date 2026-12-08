@@ -30,6 +30,17 @@ class ServiceProbeTest {
         }
         assertEquals(ProbeStatus.BLOCKED, ServiceProbe.check(QueryService.OPENAI, Fixture { response(it, 200, "ip=1.1.1.1\nloc=CN") }).status)
     }
+    @Test fun geminiAcceptsLateRegionAndIqiyiInternationalMarket() = runTest {
+        val late = " ".repeat(845000) + ",2,1,200,\"USA\""
+        val gemini = ServiceProbe.check(QueryService.GEMINI, Fixture { response(it, 200, late) })
+        assertEquals(ProbeStatus.AVAILABLE, gemini.status)
+        assertEquals("US", gemini.region)
+        assertEquals(ProbeStatus.BLOCKED, ServiceProbe.check(QueryService.GEMINI, Fixture { response(it, 200, late.replace("USA", "CHN")) }).status)
+        val iq = ServiceProbe.check(QueryService.IQIYI, Fixture { response(it, 200, headers = mapOf("set-cookie" to "mod=intl; Path=/")) })
+        assertEquals(ProbeStatus.AVAILABLE, iq.status)
+        assertEquals("INTL", iq.region)
+        assertEquals(ProbeStatus.UNKNOWN, ServiceProbe.check(QueryService.IQIYI, Fixture { response(it, 200, headers = mapOf("cf-mitigated" to "challenge")) }).status)
+    }
     @Test fun netflixOriginalsOnlyIsNotFullUnlock() = runTest {
         val f = Fixture { if (it.endsWith("70143836")) response(it, 404) else response(it, 302, headers = mapOf("location" to "/jp/title/81280792")) }
         assertEquals(ProbeStatus.LIMITED, ServiceProbe.check(QueryService.NETFLIX, f).status); assertEquals(2, f.urls.size)

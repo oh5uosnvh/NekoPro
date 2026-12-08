@@ -12,6 +12,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.*
+import com.google.android.material.snackbar.Snackbar
+import io.nekohasekai.sagernet.widget.useCardSurface
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.*
 import io.nekohasekai.sagernet.widget.ContentMotion
@@ -36,7 +38,7 @@ private fun Context.ipLabel(ip: String, code: String) = queryText("${IpOwner.cou
     contentDescription = "复制 IP：$ip"
     setOnClickListener {
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("IP", ip))
-        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, "已复制 IP", Toast.LENGTH_SHORT).show()
+        Snackbar.make(it, "已复制", 1000).useCardSurface().show()
     }
 }
 
@@ -166,9 +168,8 @@ internal class QueryReportCard(ctx: Context, title: String, detail: String = "")
         if (detail.isNotBlank()) surface.addView(ctx.queryText(detail, 13f))
     }
     fun note(value: String) { surface.addView(context.queryText(value, 13f)) }
-    fun address(ip: String, source: String, compact: Boolean, manual: Boolean): (AddressReport?) -> Unit {
+    fun address(ip: String, compact: Boolean, manual: Boolean): (AddressReport?) -> Unit {
         surface.divider()
-        if (source.isNotBlank()) surface.addView(context.queryText(source, 13f))
         val slot = QuerySection(context); surface.addView(slot)
         fun details(r: AddressReport?, fallback: String): LinearLayout = context.column().apply {
             addView(context.ipLabel(ip, r?.country.orEmpty()), LinearLayout.LayoutParams(-1, -2))

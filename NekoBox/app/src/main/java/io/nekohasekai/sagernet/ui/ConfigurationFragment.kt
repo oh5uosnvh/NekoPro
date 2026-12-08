@@ -165,6 +165,22 @@ class ConfigurationFragment @JvmOverloads constructor(
     lateinit var tabLayout: GroupPillTabLayout
     lateinit var groupPager: ViewPager2
 
+    private lateinit var nodeCardSelection: NodeCardSelection
+
+    private fun currentNodeSelection(): NodeCardSelection {
+        val service = DataStore.serviceState
+        val running = if (service.started || service == BaseService.State.Stopping) DataStore.currentProfile else null
+        return NodeCardSelection(DataStore.selectedProxy, running)
+    }
+
+    internal fun refreshNodeSelection() {
+        if (view == null) return
+        nodeCardSelection = currentNodeSelection()
+        childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
+            it.adapter?.refreshNodeSelection(nodeCardSelection)
+        }
+    }
+
     private var lastHideNodeAddress: Boolean? = null
 
     private val topBar = TopBarController(this)
@@ -515,6 +531,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, searchBackCallback)
         DataStore.profileCacheStore.registerChangeListener(this)
         DataStore.configurationStore.registerChangeListener(this)
+        refreshNodeSelection()
         // Main.immediate can resume inline. Publish and wire the adapter first.
         adapter.reload()
     }
@@ -753,6 +770,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (key == Key.ALWAYS_SHOW_ADDRESS) {
                 if (view != null) refreshCardDisplay()
             }
+            if (store === DataStore.configurationStore && (key == Key.PROFILE_ID || key == Key.PROFILE_CURRENT)) {
+                refreshNodeSelection()
+            }
             // editingGroup
             if (store === DataStore.profileCacheStore && key == Key.PROFILE_GROUP) {
                 if (view == null || duplicateBrowse != null || groupSelection.pendingId != null) return@runOnMainDispatcher
@@ -834,6 +854,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onResume() {
         super.onResume()
+        refreshNodeSelection()
         val currentHidden = DataStore.hideNodeAddress
         if (lastHideNodeAddress != currentHidden && ::adapter.isInitialized) {
             lastHideNodeAddress = currentHidden
@@ -2709,6 +2730,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             // RecyclerView can retain detached holders after their row leaves the LRU.
             private val boundHolders = java.util.WeakHashMap<ConfigurationHolder, Unit>()
 
+            internal fun refreshNodeSelection(selection: NodeCardSelection) {
+                boundHolders.keys.forEach { holder ->
+                    if (!holder.isWaiting) holder.bindSelection(selection)
+                }
+            }
+
             internal fun acceptSavedLatency(groupId: Long, saved: Map<Long, LatencyMeasurement>) {
                 val query = searchGeneration.currentQuery
                 if (proxyGroup.id != groupId && query?.isGlobal != true) return
@@ -2947,8 +2974,10 @@ class ConfigurationFragment @JvmOverloads constructor(
 
             override fun onBindViewHolder(holder: ConfigurationHolder, position: Int, payloads: MutableList<Any>) {
                 if (payloads.isNotEmpty() && payloads.all { it === AddressPayload } && !holder.isWaiting &&
-                    holder.entity.id == getItemId(position)) holder.bindAddress(animate = false, keepMotion = true)
-                else super.onBindViewHolder(holder, position, payloads)
+                    holder.entity.id == getItemId(position)) {
+                    holder.bindAddress(animate = false, keepMotion = true)
+                    holder.bindSelection()
+                } else super.onBindViewHolder(holder, position, payloads)
             }
 
             override fun onViewAttachedToWindow(holder: ConfigurationHolder) {
@@ -2964,6 +2993,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     holder.entity.tx = row.tx
                     holder.entity.rx = row.rx
                     holder.bindTraffic(holder.entity, animate = false)
+                    holder.bindSelection()
                 }
                 holder.attachLatency()
             }
@@ -3474,21 +3504,13 @@ class ConfigurationFragment @JvmOverloads constructor(
                         if (isDuplicateBrowse) return@setOnClickListener
                         runOnDefaultDispatcher {
                             if (!SagerNet.isTv && DataStore.selectedProxy == proxyEntity.id) return@runOnDefaultDispatcher
-                            var update: Boolean
-                            var lastSelected: Long
-                            profileAccess.withLock {
-                                update = DataStore.selectedProxy != proxyEntity.id
-                                lastSelected = DataStore.selectedProxy
-                                DataStore.selectedProxy = proxyEntity.id
-                                onMainDispatcher {
-                                    if (!isAdded) return@onMainDispatcher
-                                    if (entity.id == proxyEntity.id) applySelected(true)
-
-                                }
+                            val update = profileAccess.withLock {
+                                val changed = DataStore.selectedProxy != proxyEntity.id
+                                if (changed) DataStore.selectedProxy = proxyEntity.id
+                                changed
                             }
 
                             if (update) {
-                                ProfileManager.postUpdate(lastSelected)
                                 if (DataStore.serviceState.canStop && reloadAccess.tryLock()) {
                                     SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(proxyEntity.id))
                                     reloadAccess.unlock()
@@ -3670,12 +3692,16 @@ class ConfigurationFragment @JvmOverloads constructor(
                             host.adapter.containsItem(profile.groupId) && adapter?.hasCurrentSearchResult() == true)
             }
 
-            private fun isRunningProfile(profile: ProxyEntity): Boolean =
-                (DataStore.serviceState.started || DataStore.serviceState == BaseService.State.Stopping) &&
-                    DataStore.currentProfile == profile.id
+            private fun nodeSelection() = (parentFragment as ConfigurationFragment).currentNodeSelection()
+
+            internal fun bindSelection(selection: NodeCardSelection = (parentFragment as ConfigurationFragment).nodeCardSelection) {
+                applySelected(!isDuplicateBrowse && (selectedItem?.id ?: selection.selectedId) == entity.id)
+                editButton.isEnabled = selection.canEdit(entity.id)
+                removeButton.isEnabled = selection.canDelete(entity.id)
+            }
 
             private fun editNode(profile: ProxyEntity, target: ReviewTarget?) {
-                if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
+                if (!actionAllowed(profile, target) || !nodeSelection().canEdit(profile.id)) return
                 if (target == null && profile.groupId == proxyGroup.id) {
                     val host = activity as? MainActivity ?: return
                     host.startActivity(profile.settingIntent(host, proxyGroup.type == GroupType.SUBSCRIPTION))
@@ -3686,7 +3712,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         val latest = SagerDatabase.proxyDao.getById(profile.id)
                         if (latest?.groupId == profile.groupId) SagerDatabase.groupDao.getById(profile.groupId) else null
                     } ?: return@launch
-                    if (actionAllowed(profile, target) && !isRunningProfile(profile)) {
+                    if (actionAllowed(profile, target) && nodeSelection().canEdit(profile.id)) {
                         val host = activity as? MainActivity ?: return@launch
                         host.startActivity(profile.settingIntent(host, owner.type == GroupType.SUBSCRIPTION))
                     }
@@ -3719,15 +3745,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 shareButton.setColorFilter(view.context.getColour(R.color.card_icon_tint))
                 shareButton.isVisible = true
 
-                val selected = !isDuplicateBrowse && (selectedItem?.id ?: DataStore.selectedProxy) == proxyEntity.id
-                val started = isRunningProfile(proxyEntity)
-                editButton.isEnabled = !started
-                removeButton.isEnabled = !started
+                bindSelection()
                 dualColumnMenu.setOnClickListener(if (showActions && isDualColumn) View.OnClickListener { anchor ->
                     val target = currentReviewTarget()
                     if (actionAllowed(proxyEntity, target)) showDualColumnMenu(anchor, proxyEntity, canShare, target)
                 } else null)
-                applySelected(selected)
             }
 
             private fun applySelected(selected: Boolean) {
@@ -3735,7 +3757,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
 
             private fun removeProfile(profile: ProxyEntity, target: ReviewTarget?) {
-                if (!actionAllowed(profile, target) || isRunningProfile(profile)) return
+                if (!actionAllowed(profile, target) || !nodeSelection().canDelete(profile.id)) return
                 if (target == null) {
                     deleteNodes(listOf(profile.id), groupId = profile.groupId)
                     return
@@ -3775,9 +3797,9 @@ class ConfigurationFragment @JvmOverloads constructor(
             private fun showDualColumnMenu(anchor: View, profile: ProxyEntity, canShare: Boolean, target: ReviewTarget?) {
                 val popup = PopupMenu(anchor.context, anchor)
                 popup.menuInflater.inflate(R.menu.double_column_item_menu, popup.menu)
-                val started = isRunningProfile(profile)
-                popup.menu.findItem(R.id.action_edit)?.isEnabled = !started
-                popup.menu.findItem(R.id.action_delete)?.isEnabled = !started
+                val selection = nodeSelection()
+                popup.menu.findItem(R.id.action_edit)?.isEnabled = selection.canEdit(profile.id)
+                popup.menu.findItem(R.id.action_delete)?.isEnabled = selection.canDelete(profile.id)
                 val share = popup.menu.findItem(R.id.action_share)
                 popup.menu.removeItem(R.id.action_share)
                 if (canShare && share != null) {

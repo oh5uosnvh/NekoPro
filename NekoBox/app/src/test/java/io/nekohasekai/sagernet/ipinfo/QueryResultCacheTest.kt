@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QueryResultCacheTest {
+    @Test fun attributionFailuresAndEmptyDnsAnswersAreNotCacheable() {
+        assertFalse(ReportSection(rows = listOf(ReportRow("8.8.8.8"))).isCompleteAttribution())
+        assertFalse(ReportSection().isCompleteAttribution())
+        val report = AddressReport("8.8.8.8", "US", "", "", "", "", "", "", null, "")
+        assertTrue(ReportSection(rows = listOf(ReportRow("8.8.8.8", attribution = report))).isCompleteAttribution())
+    }
     @Test fun completedSectionsAndMeasuredServicesOnlyBelongToCurrentRoute() {
         val cache = QueryResultCache(); val a = QueryRoute(11, 1, 1); val b = a.copy(profileId = 12)
         val measured = ProbeResult(ProbeStatus.AVAILABLE, "JP", 15)

@@ -34,6 +34,8 @@ internal data class AddressReport(
         private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
         private fun JsonObject.array(key: String) = get(key)?.takeIf { it.isJsonArray }?.asJsonArray
         private fun country(code: String) = code.uppercase(Locale.ROOT).takeIf { it in Locale.getISOCountries() }.orEmpty()
+        fun parsePublic(json: String, expectedIp: String?): AddressReport? = parse(json, expectedIp)
+            ?.takeIf { IpInfoStore.isPublicRoutableIp(it.ip) && (expectedIp == null || IpInfoStore.sameIp(it.ip, expectedIp)) }
         fun parse(json: String, expectedIp: String?): AddressReport? = runCatching {
             val obj = JsonParser.parseString(json).asJsonObject
             val ip = ReportAddress.literal(obj.text("ip")) ?: return null

@@ -7,7 +7,7 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 internal object RegionalDns {
-    val views = mapOf(
+    private val views = mapOf(
         "广东移动" to "211.136.192.0/24", "广东联通" to "210.21.196.0/24", "广东电信" to "202.96.128.0/24",
         "上海移动" to "211.136.150.0/24", "上海联通" to "210.22.70.0/24", "上海电信" to "202.96.209.0/24",
         "北京移动" to "211.136.28.0/24", "北京联通" to "123.123.123.0/24", "北京电信" to "219.141.136.0/24",
@@ -53,35 +53,16 @@ internal object RegionalDns {
                     ?.takeIf { it.code == 200 }?.let { answer(it.body, host, type, subnet) }
             }
         }
-        val jobs = if (!simulated) emptyList() else views.map { (label, subnet) ->
-            async {
-                val ipv4 = async { query(subnet, 1) }
-                val ipv6 = async { query(subnet, 28) }
-                label to awaitAll(ipv4, ipv6)
-            }
+        val jobs = if (!simulated) emptyList() else views.values.flatMap { subnet ->
+            listOf(1, 28).map { type -> async { query(subnet, type) } }
         }
-        val labels = linkedMapOf<String, MutableList<String>>()
-        val notes = mutableListOf<String>()
-        fun merge(label: String, ips: List<String>) {
-            ips.mapNotNull(ReportAddress::literal).distinct().forEach { labels.getOrPut(it) { mutableListOf() }.add(label) }
+        val answers = jobs.awaitAll()
+        val addresses = (local.await() + answers.filterNotNull().flatten()).distinct()
+        val notes = when {
+            addresses.isEmpty() -> listOf("本次未取得解析结果")
+            answers.any { it == null } -> listOf("部分 DNS 查询未完成")
+            else -> emptyList()
         }
-        val localIps = local.await()
-        merge("本机 DNS", localIps)
-        if (localIps.isEmpty()) notes += "本机 DNS · 未取得地址"
-        val failed = mutableListOf<String>(); val partial = mutableListOf<String>(); val empty = mutableListOf<String>()
-        for ((label, families) in jobs.awaitAll()) {
-            val ips = families.filterNotNull().flatten()
-            merge("$label（模拟）", ips)
-            when {
-                families.all { it == null } -> failed += label
-                families.any { it == null } -> partial += label
-                ips.isEmpty() -> empty += label
-            }
-        }
-        if (failed.isNotEmpty()) notes += "查询失败：${failed.joinToString("、")}"
-        if (partial.isNotEmpty()) notes += "A / AAAA 部分查询失败：${partial.joinToString("、")}"
-        if (empty.isNotEmpty()) notes += "无地址记录：${empty.joinToString("、")}"
-        val detail = if (simulated) "$host · 本机 DNS / 阿里公共 DNS（ECS 模拟）" else "$host · 本机 DNS"
-        ReportSection(detail, notes, labels.map { (ip, sources) -> ReportRow(ip, sources.joinToString(" / ")) })
+        ReportSection(host, notes, addresses.map { ReportRow(it) })
     }
 }

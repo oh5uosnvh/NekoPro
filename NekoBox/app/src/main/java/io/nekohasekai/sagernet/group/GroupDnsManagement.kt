@@ -203,17 +203,17 @@ object GroupDnsManagement {
         val hosts = if (enabled) AndroidConfigBuildEnvironment.groupHosts(group) else emptyMap()
         require(!enabled || hosts.isNotEmpty())
         group.rewriteHosts = enabled
-        rewriteProfiles(group, hosts, clearCache = false)
+        rewriteProfiles(group, hosts)
         enabled
     }
 
-    private fun rewriteProfiles(group: ProxyGroup, hosts: Map<String, List<String>>, clearCache: Boolean = true) {
+    private fun rewriteProfiles(group: ProxyGroup, hosts: Map<String, List<String>>) {
         val changed = SagerDatabase.proxyDao.getByGroup(group.id).filter { entity ->
             val bean = entity.requireBean()
             val before = bean.serverAddress
             if (!GroupHostMapping.rewrite(bean, hosts, group.rewriteHosts)) return@filter false
             entity.putBean(bean)
-            if (clearCache && before != bean.serverAddress) clearEndpointCache(entity)
+            if (before != bean.serverAddress) clearEndpointCache(entity)
             true
         }
         if (changed.isNotEmpty()) SagerDatabase.proxyDao.updateProxy(changed)
@@ -262,6 +262,9 @@ object GroupDnsManagement {
             }
         }
         if (notify) {
+            if ((displayOnly || runtimeChanged) && DataStore.serviceState.connected && withContext(Dispatchers.IO) {
+                    SagerDatabase.proxyDao.getById(DataStore.currentProfile)?.groupId == groupId
+                }) io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
             // A card-only change needs a profile refresh, not a second metadata rebind.
             GroupManager.postReload(groupId)
             if (!displayOnly) GroupManager.postUpdate(group)

@@ -43,6 +43,10 @@ object GroupHostMapping {
     fun originalAddress(bean: AbstractBean): String? =
         bean.mappedOriginalAddress?.takeIf { bean.serverAddress == bean.mappedTargetAddress } ?: bean.serverAddress
 
+    /** Current dial target as stored on the profile; mapping rollback metadata is not routing input. */
+    internal fun effectiveServerAddress(bean: AbstractBean): String? =
+        bean.serverAddress?.trim()?.takeIf(String::isNotEmpty)
+
     /** Raw single outbounds own their server; a WireGuard endpoint may have several peers. */
     internal fun entryAddresses(bean: AbstractBean): List<String> = if (bean !is ConfigBean) {
         listOfNotNull(originalAddress(bean)?.trim()?.takeIf(String::isNotEmpty))

@@ -788,6 +788,7 @@ class MainActivity : ThemedActivity(),
         val previousState = renderedServiceState
         renderedServiceState = state
         DataStore.serviceState = state
+        if (state != previousState) retainedConfigurationFragment()?.refreshNodeSelection()
 
         if (state != previousState || msg != null) vpnStartPending = false
         if (!state.connected) {

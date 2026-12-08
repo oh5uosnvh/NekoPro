@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ipinfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -29,7 +30,8 @@ internal class QueryReportLookup {
         val limit = Semaphore(4)
         coroutineScope {
             found.rows.forEach { row -> launch {
-                val result = try { limit.withPermit { net.report(row.ip) } }
+                // Bound each IP independently; permit-queued addresses get a full attempt too.
+                val result = try { limit.withPermit { withTimeoutOrNull(15_000L) { net.report(row.ip) } } }
                     catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 ensureActive()
                 reports[row.ip] = result; attributed(row.ip, result)

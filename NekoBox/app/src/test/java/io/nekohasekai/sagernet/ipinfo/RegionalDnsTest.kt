@@ -27,9 +27,23 @@ class RegionalDnsTest {
         lookup.run(source, "bgp.example.net", true, {}, { _, _ -> })
         assertEquals(18, source.requests.distinct().size); assertEquals(listOf("bgp.example.net"), source.local)
         assertEquals(setOf("1.1.1.1", "8.8.8.8"), source.reports.toSet()); assertEquals(2, source.reports.size)
-        val rows = lookup.snapshot().rows.associateBy { it.ip }
-        assertTrue(rows.getValue("8.8.8.8").lines.startsWith("本机 DNS")); assertFalse("本机 DNS" in rows.getValue("1.1.1.1").lines)
-        for (row in rows.values) for (label in RegionalDns.views.keys) assertTrue(label in row.lines)
+        val section = lookup.snapshot()
+        assertEquals("bgp.example.net", section.detail)
+        assertEquals(listOf("8.8.8.8", "1.1.1.1"), section.rows.map { it.ip })
+        assertTrue(section.notes.isEmpty())
+    }
+    @Test fun queuedIpAttributionGetsItsOwnTimeoutBudget() = runTest {
+        val many = object : Source() {
+            override suspend fun addresses(host: String) = (1..7).map { "8.8.8.$it" }
+            override suspend fun report(ip: String?): AddressReport? {
+                reports += ip
+                delay(8_500L)
+                return AddressReport(ip!!, "US", "", "", "", "", "", "", null, "")
+            }
+        }
+        val lookup = QueryReportLookup(); lookup.run(many, "many.local", true, {}, { _, _ -> })
+        assertEquals(7, many.reports.size)
+        assertTrue(lookup.snapshot().rows.all { it.attribution != null })
     }
     @Test fun literalsAndLocalNamesStayOffPublicDns() = runTest {
         val source = Source(); val lookup = QueryReportLookup()
@@ -37,13 +51,13 @@ class RegionalDnsTest {
         lookup.run(source, "2001:db8::1", true, {}, { _, _ -> }); assertEquals(4, source.local.size); assertTrue(source.requests.isEmpty())
         assertEquals("2001:db8::1", lookup.snapshot().rows.single().ip)
     }
-    @Test fun simulatedTimeoutKeepsLocalResultAndIdentifiesMissingViews() = runTest {
+    @Test fun simulatedTimeoutKeepsLocalResultAndSummarizesPartialFailure() = runTest {
         val source = object : Source() {
             override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? { delay(60_000); return null }
         }
         val result = RegionalDns.resolve("bgp.example.net", source)
-        assertEquals(listOf(ReportRow("8.8.8.8", "本机 DNS")), result.rows)
-        for (label in RegionalDns.views.keys) assertTrue(result.notes.any { label in it })
+        assertEquals(listOf(ReportRow("8.8.8.8")), result.rows)
+        assertEquals(listOf("部分 DNS 查询未完成"), result.notes)
     }
     @Test fun requiresMatchingQuestionAndEcsAndFollowsOnlyReachableAliases() {
         val prefix = "202.96.128.0/24"; val host = "example.net"
