@@ -244,9 +244,9 @@ internal object SubscriptionEditorFormat {
         }
     }
 
-    /** Check the explicit extension on generated VLESS links, not text in a node name or path. */
-    internal fun hasAutomaticEchLink(text: String): Boolean = text.lineSequence().any { line ->
-        line.startsWith("vless://") && line.contains("neko-ech=auto") &&
+    /** Generated native envelopes and explicit ECH extensions need a compatibility notice. */
+    internal fun hasNekoSpecificLink(text: String): Boolean = text.lineSequence().any { line ->
+        line.startsWith("sn://") || line.startsWith("vless://") && line.contains("neko-ech=auto") &&
             line.substringBefore('#').substringAfter('?', "").splitToSequence('&').any { it == "neko-ech=auto" }
     }
 

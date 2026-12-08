@@ -51,8 +51,8 @@ class SubscriptionEditorFormatTest {
         assertEquals(listOf(portable.exportLink(universal = false),
             automatic.exportLink(universal = false, allowNekoEch = true)), lines)
         assertFalse(lines.any { it.startsWith("sn://") })
-        assertTrue(SubscriptionEditorFormat.hasAutomaticEchLink(links.text))
-        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink(lines.first()))
+        assertTrue(SubscriptionEditorFormat.hasNekoSpecificLink(links.text))
+        assertFalse(SubscriptionEditorFormat.hasNekoSpecificLink(lines.first()))
         val after = parseConfigNodeLinks(links.text)
         assertEquals(before.size, after.size)
         assertTrue(before.zip(after).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
@@ -74,10 +74,12 @@ class SubscriptionEditorFormatTest {
 
     @Test fun automaticEchNoticeRequiresTheExactQueryParameter() {
         val link = "vless://9a000002-0000-4000-8000-000000000002@edge.example:443"
-        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp#neko-ech=auto"))
-        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&host=neko-ech=auto"))
-        assertFalse(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&neko-ech=automatic"))
-        assertTrue(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&neko-ech=auto#Fixture"))
+        assertFalse(SubscriptionEditorFormat.hasNekoSpecificLink("$link?type=xhttp#neko-ech=auto"))
+        assertFalse(SubscriptionEditorFormat.hasNekoSpecificLink("$link?type=xhttp&host=neko-ech=auto"))
+        assertFalse(SubscriptionEditorFormat.hasNekoSpecificLink("$link?type=xhttp&neko-ech=automatic"))
+        assertTrue(SubscriptionEditorFormat.hasNekoSpecificLink("$link?type=xhttp&neko-ech=auto#Fixture"))
+        assertFalse(SubscriptionEditorFormat.hasNekoSpecificLink("$link#sn://not-a-node"))
+        assertTrue(SubscriptionEditorFormat.hasNekoSpecificLink("$link\nsn://anytls?fixture"))
     }
 
     @Test fun automaticEchCanCoexistWithNativePinnedNodes() = runBlocking {

@@ -116,7 +116,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private var editorOverflow: PopupWindow? = null
     private data class EditorDocument(val content: Content, val format: Format, val yamlContext: String?)
     private data class ConvertedDocument(
-        val content: Content, val draft: SubscriptionEditorFormat.Draft, val usesAutomaticEchLink: Boolean,
+        val content: Content, val draft: SubscriptionEditorFormat.Draft, val usesNekoSpecificLink: Boolean,
     )
     private var editorFormat = Format.LINKS
     private var editorYamlContext: String? = null
@@ -1048,10 +1048,10 @@ class SubscriptionConfigActivity : ThemedActivity() {
                         BuiltInTemplates.read(applicationContext, BuiltInTemplates.Kind.CONFIG)
                     }
                     ConvertedDocument(Content(draft.text, true), draft,
-                        draft.format == Format.LINKS && SubscriptionEditorFormat.hasAutomaticEchLink(draft.text))
+                        draft.format == Format.LINKS && SubscriptionEditorFormat.hasNekoSpecificLink(draft.text))
                 }
                 replaceDocument(converted.content, converted.draft)
-                if (converted.usesAutomaticEchLink && !isFinishing && !isDestroyed) {
+                if (converted.usesNekoSpecificLink && !isFinishing && !isDestroyed) {
                     snackbar(R.string.subscription_config_neko_links_notice).show()
                 }
             } catch (e: CancellationException) {
