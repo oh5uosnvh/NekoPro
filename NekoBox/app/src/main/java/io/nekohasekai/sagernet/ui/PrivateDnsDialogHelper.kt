@@ -631,7 +631,8 @@ object PrivateDnsDialogHelper {
                 dialog.endEditing()
                 showTab(isHosts)
                 if (isHosts && hostsCandidates == null && hostsLoad == null) {
-                    hostsLoad = activity.lifecycleScope.launch {
+                    // Publish the busy marker before the coroutine can finish on Main.immediate.
+                    val load = activity.lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                         try {
                             val hosts = withContext(Dispatchers.IO) { editorTarget.readHosts() }
                             hostsCandidates = hosts.candidates
@@ -646,7 +647,9 @@ object PrivateDnsDialogHelper {
                             if (dialog.isShowing && hostsTab) showTab(true)
                         }
                     }
+                    hostsLoad = load
                     renderActions()
+                    load.start()
                 }
             }
         }
