@@ -37,7 +37,7 @@ import kotlin.concurrent.thread
  * destination has no HTTP server; a successful marker can only come from the selected node. */
 @RunWith(AndroidJUnit4::class)
 class AppRouteTrafficInstrumentedTest {
-    private class ReplyGate : Closeable {
+    private class ReplyGate(private val replyAfterRelease: Boolean = true) : Closeable {
         private val requests = AtomicInteger()
         val arrived = CountDownLatch(1)
         private val release = CountDownLatch(1)
@@ -45,7 +45,7 @@ class AppRouteTrafficInstrumentedTest {
             // Let the warm-up finish. Hold the actual timed GET, even on older devices.
             if (requests.incrementAndGet() == 1) return true
             arrived.countDown()
-            return release.await(55, TimeUnit.SECONDS)
+            return release.await(55, TimeUnit.SECONDS) && replyAfterRelease
         }
         override fun close() = release.countDown()
     }
@@ -239,25 +239,6 @@ class AppRouteTrafficInstrumentedTest {
                 awaitControl(scenario, true) { a.replies.get() > 0 }
                 checkSameNode(id, scenario)
 
-                lateinit var service: io.nekohasekai.sagernet.aidl.ISagerNetService
-                scenario.onActivity { service = checkNotNull(it.connection.service) }
-                val beforeCancel = a.replies.get()
-                ReplyGate().use { held ->
-                    a.gate = held
-                    val probe = service.createLatencyProbe()
-                    val executor = Executors.newSingleThreadExecutor()
-                    try {
-                        val failed = executor.submit<Boolean> { runCatching { probe.measure() }.isFailure }
-                        assertTrue("Control did not reach the measured GET", held.arrived.await(8, TimeUnit.SECONDS))
-                        assertEquals(beforeCancel + 1, a.replies.get())
-                        probe.cancel()
-                        assertTrue("Cancellation must finish with the second reply still held", failed.get(2, TimeUnit.SECONDS))
-                    } finally {
-                        a.gate = null
-                        executor.shutdownNow()
-                    }
-                }
-
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress("203.0.113.7", 18080), 2000)
                     socket.soTimeout = 3000
@@ -359,6 +340,24 @@ class AppRouteTrafficInstrumentedTest {
                     DataStore.connectionTestConcurrent = 2
                     withRunningVpn { scenario ->
                         awaitControl(scenario, true) { a.replies.get() == 2 }
+                        lateinit var service: io.nekohasekai.sagernet.aidl.ISagerNetService
+                        scenario.onActivity { service = checkNotNull(it.connection.service) }
+                        val beforeCancel = a.replies.get()
+                        ReplyGate(replyAfterRelease = false).use { held ->
+                            a.gate = held
+                            val probe = service.createLatencyProbe()
+                            val executor = Executors.newSingleThreadExecutor()
+                            try {
+                                val failed = executor.submit<Boolean> { runCatching { probe.measure() }.isFailure }
+                                assertTrue("Control did not reach the measured GET", held.arrived.await(8, TimeUnit.SECONDS))
+                                assertEquals(beforeCancel + 1, a.replies.get())
+                                probe.cancel()
+                                assertTrue("Cancellation must finish with the second reply still held", failed.get(2, TimeUnit.SECONDS))
+                            } finally {
+                                a.gate = null
+                                executor.shutdownNow()
+                            }
+                        }
                         appSocket().use { stream ->
                             val out = stream.getOutputStream()
                             val reader = stream.getInputStream().bufferedReader()
