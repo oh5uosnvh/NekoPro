@@ -2,7 +2,6 @@ package speedtest
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -57,46 +56,42 @@ func UrlTestContext(ctx context.Context, client *http.Client, link string, stand
 	var elapsed time.Duration
 	for i := 0; i < times; i++ {
 		start := time.Now()
-		// httptrace hooks may run concurrently or after Client.Do returns. Give
-		// each sample its own trace so late hooks cannot change another sample.
+		sample := req
 		var mu sync.Mutex
-		var headers, firstByte time.Time
-		trace := &httptrace.ClientTrace{
-			TLSHandshakeDone: func(tls.ConnectionState, error) {
-				mu.Lock()
-				if headers.IsZero() {
-					headers = time.Now()
-				}
-				mu.Unlock()
-			},
-			WroteHeaders: func() {
-				mu.Lock()
-				headers = time.Now()
-				mu.Unlock()
-			},
-			GotFirstResponseByte: func() {
+		var firstByte time.Time
+		if standard != UrlTestStandard_RTT {
+			// Handshake modes retain their original first-byte endpoint.
+			trace := &httptrace.ClientTrace{GotFirstResponseByte: func() {
 				mu.Lock()
 				firstByte = time.Now()
 				mu.Unlock()
-			},
+			}}
+			sample = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 		}
-		sample := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 		resp, err := client.Do(sample)
 		if err != nil {
 			return 0, err
 		}
-		mu.Lock()
-		from, to := start, firstByte
-		if standard == UrlTestStandard_RTT && !headers.IsZero() &&
-			(firstByte.IsZero() || !headers.After(firstByte)) {
-			from = headers
-		}
-		if to.IsZero() {
-			to = time.Now()
-		}
-		mu.Unlock()
+		end := time.Now() // Do has parsed a complete final response header.
 		resp.Body.Close()
-		elapsed = to.Sub(from)
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if standard == UrlTestStandard_RTT {
+			if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+				return 0, fmt.Errorf("URL test sample %d: HTTP %d", i+1, resp.StatusCode)
+			}
+			// The first request warms this private transport. Measure the
+			// second request through its final headers, including any redial
+			// if the endpoint could not keep the first connection alive.
+		} else {
+			mu.Lock()
+			if !firstByte.IsZero() {
+				end = firstByte
+			}
+			mu.Unlock()
+		}
+		elapsed = end.Sub(start)
 	}
 	return int32(elapsed.Milliseconds()), nil
 }

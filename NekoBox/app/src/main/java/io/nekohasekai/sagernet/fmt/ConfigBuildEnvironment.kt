@@ -95,5 +95,5 @@ internal object AndroidConfigBuildEnvironment : ConfigBuildEnvironment {
         io.nekohasekai.sagernet.group.SubscriptionConfigStore.read(group.id)?.configurationText
 
     override fun rules(): List<RuleEntity> =
-        io.nekohasekai.sagernet.database.DefaultRouteStore.enabledRules(SagerDatabase.instance)
+        SagerDatabase.rulesDao.enabledRules()
 }

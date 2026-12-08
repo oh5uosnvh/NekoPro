@@ -18,7 +18,11 @@ class DurableUndoSnackbar(private val host: ThemedActivity, private val owner: L
     fun show(batch: DeleteUndoBatch, message: String? = null) {
         snackbar?.dismiss()
         val label = message ?: host.resources.getQuantityString(R.plurals.removed, batch.count, batch.count)
-        snackbar = host.snackbar(label).setDuration(Snackbar.LENGTH_LONG).setAction(R.string.undo) {
+        val next = host.snackbar(label).setDuration(Snackbar.LENGTH_LONG)
+        snackbar = next
+        next.setAction(R.string.undo) {
+            if (snackbar !== next) return@setAction
+            snackbar = null
             owner.lifecycleScope.launch {
                 try {
                     if (!DurableDeleteManager.undo(batch.id)) {
@@ -31,7 +35,11 @@ class DurableUndoSnackbar(private val host: ThemedActivity, private val owner: L
                     host.snackbar(R.string.undo_delete_unavailable).show()
                 }
             }
-        }.also { it.show() }
+        }.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(bar: Snackbar, event: Int) {
+                if (snackbar === bar) snackbar = null
+            }
+        }).show()
     }
 
 

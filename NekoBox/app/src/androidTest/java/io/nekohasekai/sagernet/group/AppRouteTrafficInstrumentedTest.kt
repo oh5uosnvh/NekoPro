@@ -38,9 +38,12 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class AppRouteTrafficInstrumentedTest {
     private class ReplyGate : Closeable {
+        private val requests = AtomicInteger()
         val arrived = CountDownLatch(1)
         private val release = CountDownLatch(1)
         fun waitForRelease(): Boolean {
+            // Let the warm-up finish. Hold the actual timed GET, even on older devices.
+            if (requests.incrementAndGet() == 1) return true
             arrived.countDown()
             return release.await(55, TimeUnit.SECONDS)
         }
@@ -236,6 +239,25 @@ class AppRouteTrafficInstrumentedTest {
                 awaitControl(scenario, true) { a.replies.get() > 0 }
                 checkSameNode(id, scenario)
 
+                lateinit var service: io.nekohasekai.sagernet.aidl.ISagerNetService
+                scenario.onActivity { service = checkNotNull(it.connection.service) }
+                val beforeCancel = a.replies.get()
+                ReplyGate().use { held ->
+                    a.gate = held
+                    val probe = service.createLatencyProbe()
+                    val executor = Executors.newSingleThreadExecutor()
+                    try {
+                        val failed = executor.submit<Boolean> { runCatching { probe.measure() }.isFailure }
+                        assertTrue("Control did not reach the measured GET", held.arrived.await(8, TimeUnit.SECONDS))
+                        assertEquals(beforeCancel + 1, a.replies.get())
+                        probe.cancel()
+                        assertTrue("Cancellation must finish with the second reply still held", failed.get(2, TimeUnit.SECONDS))
+                    } finally {
+                        a.gate = null
+                        executor.shutdownNow()
+                    }
+                }
+
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress("203.0.113.7", 18080), 2000)
                     socket.soTimeout = 3000
@@ -391,13 +413,13 @@ class AppRouteTrafficInstrumentedTest {
         ReplyGate().use { batch ->
             b.gate = batch
             startGroupBatch(scenario, group)
-            assertTrue("Round $round: B never received a batch GET", batch.arrived.await(20, TimeUnit.SECONDS))
+            assertTrue("Round $round: B never received its measured batch GET", batch.arrived.await(20, TimeUnit.SECONDS))
             // Drain A's two batch samples before arming its gate: only a fresh control query can trip it.
             await("Round $round: missing batch RTTs on A") { a.replies.get() == aStart + 2 }
             ReplyGate().use { manual ->
                 a.gate = manual
                 clickControl(scenario)
-                assertTrue("Round $round: control GET did not reach A", manual.arrived.await(10, TimeUnit.SECONDS))
+                assertTrue("Round $round: measured control GET did not reach A", manual.arrived.await(10, TimeUnit.SECONDS))
                 checkSameNode(ids.first(), scenario)
                 val end = SystemClock.elapsedRealtime() + 10_000
                 do {

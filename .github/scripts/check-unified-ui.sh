@@ -14,14 +14,25 @@ nav_to() {
 # Close the hosts editor before exercising new top-level pages.
 tap_view content-desc 'Close editor'
 nav_to 'Route'
-tap_view resource-id "$pkg:id/action_route_unified"
+wait_for_view resource-id "$pkg:id/action_new_route" >/dev/null
+open_overflow
 wait_for_view text 'Reset' >/dev/null
 wait_for_view text 'Manage Route Assets' >/dev/null
-wait_for_view text 'Update built-in rules' >/dev/null
+xml=$(ui_dump)
+[[ "$xml" != *'Update built-in rules'* ]]
 capture_unified route-actions
 "${adb_cmd[@]}" shell input keyevent 4
-wait_for_view resource-id "$pkg:id/action_route_unified" >/dev/null
+wait_for_view resource-id "$pkg:id/action_new_route" >/dev/null
 capture_unified route-cards
+tap_view resource-id "$pkg:id/action_new_route"
+wait_for_view text 'Route Name' >/dev/null
+wait_for_view text 'Custom Config' >/dev/null
+wait_for_view text 'Applications' >/dev/null
+xml=$(ui_dump)
+[[ "$xml" != *'Rule URL'* ]]
+capture_unified route-editor
+"${adb_cmd[@]}" shell input keyevent 4
+wait_for_view resource-id "$pkg:id/action_new_route" >/dev/null
 nav_to 'Settings'
 tap_text 'Card drag speed'
 wait_for_view text '5.0' >/dev/null

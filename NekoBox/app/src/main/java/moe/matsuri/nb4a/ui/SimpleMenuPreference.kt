@@ -58,6 +58,8 @@ open class SimpleMenuPreference
         }
     }
 
+    protected open fun allowReselect(value: String): Boolean = false
+
     override fun onClick() {
         val target = anchor ?: return
         if (choicePopup != null || !target.isAttachedToWindow || !isEnabled) return
@@ -70,7 +72,7 @@ open class SimpleMenuPreference
             if (selected != null && anchor === target && target.isAttachedToWindow &&
                 isEnabled && value == previous && entryValues?.map { it.toString() } == values) {
                 values.getOrNull(selected)?.let { next ->
-                    if (next != value && callChangeListener(next)) value = next
+                    if ((next != value || allowReselect(next)) && callChangeListener(next)) value = next
                 }
             }
         }

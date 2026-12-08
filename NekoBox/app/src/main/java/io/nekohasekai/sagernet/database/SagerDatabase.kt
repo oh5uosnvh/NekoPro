@@ -18,9 +18,9 @@ import kotlinx.coroutines.asExecutor
 @Database(
     entities = [
         ProxyGroup::class, ProxyEntity::class, RuleEntity::class, DeleteUndoRecord::class,
-        UndoProxyGroup::class, UndoProxyEntity::class, UndoRule::class, DeletedBuiltinRoute::class,
+        UndoProxyGroup::class, UndoProxyEntity::class, UndoRule::class, DeletedBuiltinRoute::class, UndoGroupReference::class,
     ],
-    version = 19,
+    version = 21,
     autoMigrations = [
         AutoMigration(from = 3, to = 4),
         AutoMigration(from = 4, to = 5),
@@ -144,11 +144,31 @@ abstract class SagerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                // Old editors locked domains/IP on catalog cards. READY/STALE cache contents
+                // can be large: classify and delete in SQLite without loading them into Room.
+                for ((key, folder) in RetiredRouteCatalog.folders) {
+                    database.execSQL("""
+                        DELETE FROM rules WHERE builtinKey = ? AND name = ? AND sourceUrl = ?
+                            AND enabled = 1 AND outbound = 0 AND config = '' AND packages = ''
+                            AND port = '' AND sourcePort = '' AND network = '' AND source = ''
+                            AND protocol = '' AND legacyRuleSets = ''
+                            AND (cachedRuleCount > 0 OR (domains = '' AND ip = ''))
+                    """.trimIndent(), arrayOf(key, folder, RetiredRouteCatalog.originalUrl(folder)))
+                }
+            }
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(database: SupportSQLiteDatabase) = database.execSQL(GroupDeleteReferences.CREATE)
+        }
+
         val instance by lazy {
             SagerNet.application.getDatabasePath(Key.DB_PROFILE).parentFile?.mkdirs()
             val ioExecutor = Dispatchers.IO.asExecutor()
             Room.databaseBuilder(SagerNet.application, SagerDatabase::class.java, Key.DB_PROFILE)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21)
                 .setJournalMode(JournalMode.TRUNCATE)
                 .allowMainThreadQueries()
                 .enableMultiInstanceInvalidation()

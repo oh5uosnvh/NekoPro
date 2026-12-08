@@ -1,6 +1,7 @@
 package io.nekohasekai.sagernet.aidl;
 
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback;
+import io.nekohasekai.sagernet.aidl.ILatencyProbe;
 
 interface ISagerNetService {
   int getState();
@@ -9,7 +10,7 @@ interface ISagerNetService {
   void registerCallback(in ISagerNetServiceCallback cb, int id);
   oneway void unregisterCallback(in ISagerNetServiceCallback cb);
 
-  int urlTest();
+  ILatencyProbe createLatencyProbe();
 
   // Mode of this bound service, not the current settings value.
   String getServiceMode();

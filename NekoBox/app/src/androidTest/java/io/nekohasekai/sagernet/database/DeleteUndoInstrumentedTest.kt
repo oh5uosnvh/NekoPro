@@ -31,7 +31,7 @@ class DeleteUndoInstrumentedTest {
         .addMigrations(
             SagerDatabase.MIGRATION_16_17,
             SagerDatabase.MIGRATION_17_18,
-            SagerDatabase.MIGRATION_18_19,
+            SagerDatabase.MIGRATION_18_19, SagerDatabase.MIGRATION_19_20,
         ).build()
 
     private inline fun <T> SagerDatabase.use(block: (SagerDatabase) -> T): T =
@@ -275,7 +275,7 @@ class DeleteUndoInstrumentedTest {
 
     @Test fun builtinRouteDoesNotRegenerateAndUndoRestoresExactOrderAndCache() {
         val route = RuleEntity(name = "cached local name", enabled = true, userOrder = 17,
-            builtinKey = DefaultRouteCatalog.items.first { it.remoteUrl != null }.key,
+            builtinKey = "remote_google",
             domains = "fixture.example", cachedRuleCount = 1, subscriptionState = "ready")
         val batch = open().use { db ->
             route.id = db.rulesDao().createRule(route)
@@ -288,7 +288,7 @@ class DeleteUndoInstrumentedTest {
             db.undo { removeRule(route) }
             db.undo(now + DeleteUndoStore.WINDOW_MS) { prune() }
             assertFalse(DefaultRouteStore.ensure(db).any { it.builtinKey == route.builtinKey })
-            assertTrue(DefaultRouteStore.ensure(db, reset = true).any { it.builtinKey == route.builtinKey })
+            assertFalse(DefaultRouteStore.ensure(db, reset = true).any { it.builtinKey == route.builtinKey })
         }
     }
 

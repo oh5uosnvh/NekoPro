@@ -5,6 +5,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LatencySettingsTest {
+    @Test fun urlWorkersRespectUserLimitAndActiveTraffic() {
+        assertEquals(2, LatencySettings.urlWorkers(2, true))
+        assertEquals(4, LatencySettings.urlWorkers(64, true))
+        assertEquals(8, LatencySettings.urlWorkers(64, false))
+    }
     @Test fun presetsUse204PathsAndBlankSelectsCloudflare() {
         val fallback = LatencySettings.addressOnSave(null, "   ")!!
         assertEquals(LatencySettings.Preset.CLOUDFLARE, fallback.preset)

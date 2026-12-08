@@ -65,6 +65,7 @@ import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.TrafficData
+import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.proto.LatencyBatch
 import io.nekohasekai.sagernet.bg.proto.TcpLatencyTest
@@ -214,9 +215,12 @@ class ConfigurationFragment @JvmOverloads constructor(
     private var searchResultsAdapter: GroupFragment.ConfigurationAdapter? = null
     private val pendingNodeDeletion = PendingNodeDeletion<NodeDeletionTarget>()
     private var nodeUndo: Snackbar? = null
-    private var nodeUndoSession: Any? = null
     private val searchBackCallback = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = topBar.collapseSearch()
+        override fun handleOnBackPressed() {
+            settleNodeUndo()
+            groupActions.close()
+            topBar.collapseSearch()
+        }
     }
     fun onSearchStateChanged(expanded: Boolean) {
         if (expanded) resultAnchor = null
@@ -832,11 +836,7 @@ class ConfigurationFragment @JvmOverloads constructor(
         if (::tabLayout.isInitialized) tabLayout.onGroupTap = null
         tabLongPressBindings.values.forEach { it.unbind() }
         tabLongPressBindings.clear()
-        val undo = nodeUndo
-        nodeUndo = null
-        nodeUndoSession = null
-        undo?.dismiss()
-        commitNodeDeletion(refreshView = false)
+        settleNodeUndo(refreshView = false)
         groupActions.close()
         DataStore.profileCacheStore.unregisterChangeListener(this)
         DataStore.configurationStore.unregisterChangeListener(this)
@@ -1026,41 +1026,44 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
             return
         }
-        if (pendingNodeDeletion.stage(targets).isEmpty()) return
+        val fresh = targets.filterKeys { it !in pendingNodeDeletion.hiddenIds }
+        if (fresh.isEmpty()) return
+        settleNodeUndo()
+        pendingNodeDeletion.stage(fresh)
         refreshStagedNodeDeletion()
-        val previous = nodeUndo
-        val session = nodeUndoSession ?: Any().also { nodeUndoSession = it }
         val count = pendingNodeDeletion.count
         val bar = snackbar(resources.getQuantityString(R.plurals.removed, count, count))
             .setDuration(Snackbar.LENGTH_LONG)
         bar.setAction(R.string.undo) {
-            if (nodeUndoSession === session) {
-                val current = nodeUndo
+            if (nodeUndo === bar) {
                 nodeUndo = null
-                nodeUndoSession = null
                 pendingNodeDeletion.undo()
                 refreshStagedNodeDeletion()
-                // The retiring Snackbar can still be clicked during its exit animation.
-                if (current !== bar) current?.dismiss()
             }
         }.addCallback(object : Snackbar.Callback() {
             override fun onDismissed(transientBottomBar: Snackbar, event: Int) {
                 if (nodeUndo !== transientBottomBar) return
                 nodeUndo = null
-                nodeUndoSession = null
-                if (event != DISMISS_EVENT_ACTION) commitNodeDeletion()
+                commitNodeDeletion()
             }
         })
         // Material can deliver an old dismissal after the new Snackbar has started.
         nodeUndo = bar
-        previous?.dismiss()
         bar.show()
+        if (isHidden || !isResumed) settleNodeUndo()
     }
 
     private fun refreshStagedNodeDeletion() {
         childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { page ->
             page.refreshStagedNodeDeletion()
         }
+    }
+
+    private fun settleNodeUndo(refreshView: Boolean = true) {
+        val previous = nodeUndo
+        nodeUndo = null
+        previous?.dismiss()
+        commitNodeDeletion(refreshView)
     }
 
     private fun commitNodeDeletion(refreshView: Boolean = true) {
@@ -1155,6 +1158,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            settleNodeUndo()
+            groupActions.close()
             tabGroupPopup?.cancelImmediately()
             groupPillMotion?.finish()
             if (view != null && pageTransition != null) {
@@ -1186,6 +1191,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onStop() {
+        settleNodeUndo()
+        groupActions.close()
         tabGroupPopup?.cancelImmediately()
         duplicatePickerLoad?.cancel()
         duplicatePickerLoad = null
@@ -2137,7 +2144,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                     latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
                     return@launch
                 }
-                val concurrency = withContext(Dispatchers.IO) { DataStore.connectionTestConcurrent }
+                val concurrency = withContext(Dispatchers.IO) {
+                    val configured = DataStore.connectionTestConcurrent
+                    if (isTcp) configured else LatencySettings.urlWorkers(configured, DataStore.serviceState.started)
+                }
                 val tcp = if (isTcp) withContext(Dispatchers.IO) {
                     SagerDatabase.groupDao.getById(request.groupId)?.let {
                         TcpLatencyTest(it, DataStore.connectionTestTimeoutMs)
@@ -2256,9 +2266,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         groups = ArrayList(SagerDatabase.groupDao.allGroups())
                     }
                     if (groups.size > 1) {
-                        groups.firstOrNull { it.ungrouped }?.let {
-                            if (SagerDatabase.proxyDao.countByGroup(it.id) == 0L) groups.remove(it)
-                        }
+                        val visible = groups.filterNot { it.ungrouped && SagerDatabase.proxyDao.countByGroup(it.id) == 0L }
+                        groups = ArrayList(visible.ifEmpty { groups.take(1) })
                     }
                     groups
                 }
@@ -2269,7 +2278,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val oldIds = groupList.map { it.id }
                 // A generic reload can observe a committed deletion before its callback.
                 val visibleIds = ids.toHashSet()
-                val removed = groupList.filter { !it.ungrouped && it.id !in visibleIds }.map { it.id }
+                val removed = groupList.filter { it.id !in visibleIds }.map { it.id }
                 // An unrelated reload can also be the first to observe a restored ID.
                 val restored = ids.any { it !in oldIds && (it in restoredGroups || it in recentlyRemovedGroups) }
                 restoredGroups.clear()

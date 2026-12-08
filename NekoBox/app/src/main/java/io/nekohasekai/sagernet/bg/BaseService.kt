@@ -11,6 +11,7 @@ import io.nekohasekai.sagernet.BootReceiver
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.aidl.ILatencyProbe
 import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
@@ -193,7 +194,7 @@ class BaseService {
             callbacks.unregister(cb)
         }
 
-        override fun urlTest(): Int {
+        override fun createLatencyProbe(): ILatencyProbe {
             val data = data ?: error("core not started")
             val proxy = data.proxy
             if (data.state != State.Connected || (data.serviceMode == Key.MODE_VPN && !data.vpnEstablished) ||
@@ -201,12 +202,17 @@ class BaseService {
             ) {
                 error("core not started")
             }
-            try {
-                return Libcore.urlTest(
-                    proxy.box, DataStore.connectionTestUrlForGroup(proxy.profile.groupId), DataStore.connectionTestTimeoutMs
-                )
-            } catch (e: Exception) {
-                error(Protocols.genFriendlyMsg(e.readableMessage))
+            val box = proxy.box
+            val url = DataStore.connectionTestUrlForGroup(proxy.profile.groupId)
+            val timeout = DataStore.connectionTestTimeoutMs
+            val cancellation = Libcore.newLatencyCancellation()
+            return object : ILatencyProbe.Stub() {
+                override fun cancel() = cancellation.cancel()
+                override fun measure(): Int = try {
+                    Libcore.urlTestCancellable(box, url, timeout, cancellation)
+                } catch (e: Exception) {
+                    error(Protocols.genFriendlyMsg(e.readableMessage))
+                }
             }
         }
 
@@ -461,6 +467,8 @@ class BaseService {
                 data.closeReceiverRegistered = true
             }
 
+            // Publish the captured startup target before Connecting becomes visible to the UI.
+            DataStore.currentProfile = profile.id
             data.changeState(State.Connecting)
             val startGeneration = ++data.generation
             data.notification = createNotification(ServiceNotification.genTitle(profile)).apply {
@@ -479,7 +487,6 @@ class BaseService {
                     Executable.killAll()    // clean up old processes
                     preInit()
                     proxy.init()
-                    DataStore.currentProfile = profile.id
 
                     proxy.processes = GuardedProcessPool {
                         Logs.w(it)

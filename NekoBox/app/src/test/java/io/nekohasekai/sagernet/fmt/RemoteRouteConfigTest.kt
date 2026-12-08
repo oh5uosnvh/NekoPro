@@ -61,7 +61,7 @@ class RemoteRouteConfigTest {
         return JsonParser.parseString(result.config).asJsonObject
     }
 
-    @Test fun viaAndDownloadedRulesPinConcreteNodesWhileFinalFollowsSelection() {
+    @Test fun viaAndManualRulesPinConcreteNodesWhileFinalFollowsSelection() {
         for (selector in listOf(false, true)) {
             val group = ProxyGroup(id = 31, isSelector = selector)
             fun node(id: Long, ip: String) = ProxyEntity(id = id, groupId = group.id).putBean(TrojanBean().apply {
@@ -72,8 +72,8 @@ class RemoteRouteConfigTest {
             val b = node(78, "192.0.2.2")
             val env = Environment(group, listOf(
                 RuleEntity(packages = setOf("mark.via", "uninstalled"), outbound = b.id),
-                RuleEntity(builtinKey = "remote_fixture", cachedRuleCount = 2,
-                    domains = "full:pinned.example", ip = "203.0.113.7/32", outbound = a.id),
+                RuleEntity(domains = "full:pinned.example", outbound = a.id),
+                RuleEntity(ip = "203.0.113.7/32", outbound = a.id),
                 RuleEntity(domains = "full:follow.example", outbound = 0),
                 RuleEntity(packages = setOf("uninstalled"), domains = "full:never.example", outbound = b.id),
             )).apply { nodes = listOf(a, b) }
@@ -105,11 +105,10 @@ class RemoteRouteConfigTest {
             build(listOf(RuleEntity(builtinKey = "remote_google", enabled = true, outbound = -2)), "empty-cache"))
     }
 
-    @Test fun parsedDomainAndIpAreOrAlternativesWithModernRejectAndDnsActions() {
-        val parsed = RemoteRuleParser.parse("payload: ['DOMAIN-SUFFIX,fixture.example', 'IP-CIDR,192.0.2.0/24']")
+    @Test fun historicalCacheRetainsOrSemanticsAndDnsActions() {
         for (outbound in listOf(0L, -1L, -2L, 77L)) {
-            val root = build(listOf(RuleEntity(builtinKey = "remote_google", cachedRuleCount = parsed.count,
-                domains = parsed.domains.joinToString("\n"), ip = parsed.ips.joinToString("\n"),
+            val root = build(listOf(RuleEntity(builtinKey = "remote_google", cachedRuleCount = 2,
+                domains = "domain:fixture.example", ip = "192.0.2.0/24",
                 enabled = true, outbound = outbound)), "action-$outbound")
             val rules = root.getAsJsonObject("route").getAsJsonArray("rules").map { it.asJsonObject }
                 .filter { it.toString().contains("fixture.example") || it.toString().contains("192.0.2.0/24") }

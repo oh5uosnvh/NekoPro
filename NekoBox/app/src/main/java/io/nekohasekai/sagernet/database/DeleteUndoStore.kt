@@ -105,6 +105,7 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
     fun removeGroup(groupId: Long): DeleteUndoBatch = create(DeleteKind.GROUP, groupId, 1).also { batch ->
         archive("proxy_entities", batch.id, "groupId = ?", listOf(groupId))
         archive("proxy_groups", batch.id, "id = ?", listOf(groupId))
+        GroupDeleteReferences(db).detach(batch.id)
     }
 
     fun removeDuplicateGroups(groupIds: Set<Long>): DeleteUndoBatch? {
@@ -125,8 +126,17 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
                 archive("proxy_entities", batch.id, "groupId IN ($bindings)", chunk)
                 archive("proxy_groups", batch.id, "id IN ($bindings)", chunk)
             }
+            GroupDeleteReferences(db).detach(batch.id)
         }
     }
+
+    fun markReplacement(batch: Long, id: Long) {
+        db.execSQL("INSERT INTO undo_group_refs(batchId, field, rowId) VALUES (?, 'replacement', ?)", arrayOf(batch, id))
+    }
+
+    fun replacement(batch: Long): Long? = ids(
+        "SELECT rowId FROM undo_group_refs WHERE batchId = ? AND field = 'replacement'", batch,
+    ).singleOrNull()
 
     fun archivedGroupIds(batchId: Long): List<Long> = ids(
         "SELECT id FROM undo_proxy_groups WHERE batchId = ? ORDER BY id", batchId,
@@ -260,6 +270,7 @@ internal class DeleteUndoStore(private val db: SupportSQLiteDatabase, private va
             val fields = columns(table)
             db.execSQL("INSERT INTO $table ($fields) SELECT $fields FROM undo_$table WHERE batchId = ?", arrayOf(batch.id))
         }
+        if (kind.scope == DeleteUndoScope.GROUPS) GroupDeleteReferences(db).restore(batch.id)
         db.execSQL("DELETE FROM deleted_builtin_routes WHERE batchId = ?", arrayOf(batch.id))
         discard(batch.id)
         return true

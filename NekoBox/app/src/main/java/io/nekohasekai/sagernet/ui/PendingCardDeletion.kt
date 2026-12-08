@@ -4,7 +4,7 @@ import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 
-/** One undo window for consecutive swipes. Replacing its prompt never commits the queue. */
+/** Only the current prompt owns staged IDs. A replacement settles its predecessor first. */
 internal class PendingCardDeletion(
     private val makeSnackbar: (Int) -> Snackbar,
     private val refresh: () -> Unit,
@@ -14,35 +14,26 @@ internal class PendingCardDeletion(
 ) {
     private val pending = PendingNodeDeletion<Unit>()
     private var bar: Snackbar? = null
-    private var session: Any? = null
     val hiddenIds get() = pending.hiddenIds
     val count get() = pending.count
 
     fun stage(id: Long): Boolean {
+        if (id in pending.hiddenIds) return false
+        detach()
         if (pending.stage(mapOf(id to Unit)).isEmpty()) return false
         refresh()
-        val expected = session ?: Any().also { session = it }
         val next = makeSnackbar(count).setDuration(duration)
         next.setAction(R.string.undo) {
-            if (session === expected) {
-                val current = bar
+            if (bar === next) {
                 bar = null
-                session = null
                 pending.undo()
                 refresh()
-                if (current !== next) current?.dismiss()
             }
         }.addCallback(object : Snackbar.Callback() {
             override fun onDismissed(transientBottomBar: Snackbar, event: Int) {
                 if (bar !== transientBottomBar) return
                 bar = null
-                session = null
-                if (event == DISMISS_EVENT_TIMEOUT) {
-                    commitPending()
-                } else if (pending.undo().isNotEmpty()) {
-                    // Unrelated messages must not silently shorten the undo window.
-                    refresh()
-                }
+                commitPending()
             }
         })
         bar = next
@@ -54,9 +45,8 @@ internal class PendingCardDeletion(
     fun detach() {
         val previous = bar
         bar = null
-        session = null
         previous?.dismiss()
-        pending.undo()
+        commitPending()
     }
 
     private fun commitPending() {

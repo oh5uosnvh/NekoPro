@@ -8,8 +8,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.PopupWindow
-import androidx.appcompat.widget.PopupMenu
-import io.nekohasekai.sagernet.widget.FlMenu
 import androidx.appcompat.widget.Toolbar
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +20,6 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DurableDeleteManager
 import io.nekohasekai.sagernet.database.ProfileManager
-import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutEmptyRouteBinding
@@ -63,10 +60,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
     }
 
     private var outboundPopup: PopupWindow? = null
-    private var toolbarPopup: PopupWindow? = null
     private var pendingProfileRuleId = 0L
     private val savingOutbounds = hashSetOf<Long>()
-    private var updatingBuiltinRules = false
 
     override fun onResume() {
         super.onResume()
@@ -132,11 +127,19 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         }
     }
 
+    override fun onHiddenChanged(hidden: Boolean) {
+        super.onHiddenChanged(hidden)
+        if (hidden) pendingRuleDeletion.detach()
+    }
+
+    override fun onStop() {
+        pendingRuleDeletion.detach()
+        super.onStop()
+    }
+
     override fun onDestroyView() {
         outboundPopup?.dismiss()
         outboundPopup = null
-        toolbarPopup?.dismiss()
-        toolbarPopup = null
         if (::ruleAdapter.isInitialized) ProfileManager.removeListener(ruleAdapter)
         ruleTouchHelper?.attachToRecyclerView(null)
         ruleTouchHelper = null
@@ -153,7 +156,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         view.applyManagementListInsets(requireActivity().findViewById(R.id.vpn_control_bar))
         toolbar.setTitle(R.string.menu_route)
         toolbar.menu.clear()
-        toolbar.inflateMenu(R.menu.route_unified)
+        toolbar.inflateMenu(R.menu.add_route_menu)
         toolbar.setOnMenuItemClickListener(this)
 
         ruleListView = view.findViewById(R.id.route_list)
@@ -241,14 +244,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_route_unified -> {
-                toolbarPopup?.dismiss()
-                val anchor = toolbar.findViewById<View>(R.id.action_route_unified) ?: toolbar
-                val menu = PopupMenu(requireContext(), anchor).menu
-                requireActivity().menuInflater.inflate(R.menu.route_unified_actions, menu)
-                menu.findItem(R.id.action_update_builtin_routes).isEnabled = !updatingBuiltinRules
-                toolbarPopup = FlMenu.show(anchor, menu, ::onMenuItemClick)
-            }
             R.id.action_new_route -> {
                 startActivity(Intent(context, RouteSettingsActivity::class.java))
             }
@@ -257,7 +252,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     .setMessage(R.string.route_reset_message)
                     .setPositiveButton(R.string.route_reset) { _, _ ->
                         if (!hasRuleView()) return@setPositiveButton
-                        // Reset restores the catalog; do not later delete those same staged rows.
+                        // Restore the staged projection before adding any missing standard rules.
                         pendingRuleDeletion.detach()
                         ruleAdapter.refreshPendingRules()
                         val adapter = ruleAdapter
@@ -271,32 +266,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                     }
                     .setNegativeButton(android.R.string.cancel, null)
                     .show()
-            }
-            R.id.action_update_builtin_routes -> {
-                if (updatingBuiltinRules) return true
-                updatingBuiltinRules = true
-                item.isEnabled = false
-                snackbar(R.string.route_updating).show()
-                viewLifecycleOwner.lifecycleScope.launch {
-                    try {
-                    withContext(Dispatchers.IO) { ProfileManager.ensureDefaultRoutes() }
-                    val result = RemoteRouteUpdater.updateAllDetailed()
-                    ruleAdapter.reload()
-                    notifyRouteChange()
-                    if (isAdded) {
-                        val count = result.succeeded.sumOf { it.second }
-                        val message = if (result.failed.isEmpty()) {
-                            getString(R.string.route_update_success, result.succeeded.size, count)
-                        } else getString(R.string.route_update_partial, result.succeeded.size, count,
-                            result.failed.size, result.failed.joinToString(", ") { it.first })
-                        MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.route_update_result)
-                            .setMessage(message).setPositiveButton(android.R.string.ok, null).show()
-                    }
-                    } finally {
-                        updatingBuiltinRules = false
-                        item.isEnabled = true
-                    }
-                }
             }
             R.id.action_manage_assets -> {
                 startActivity(Intent(requireContext(), AssetsActivity::class.java))
@@ -325,7 +294,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 allRules.clear()
                 allRules.addAll(rules)
                 val visible = visibleRules()
-                // A resume refresh must keep bound holders so outbound labels can animate.
+                // Keep holders for field-only changes.
                 val sameRows = visible.size == ruleList.size && visible.indices.all { visible[it].id == ruleList[it].id }
                 ruleList.clear()
                 ruleList.addAll(visible)
@@ -403,11 +372,6 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             } else if (holder is RuleHolder) {
                 holder.bind(ruleList[position - 1])
             }
-        }
-
-        override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
-            if (holder is RuleHolder) holder.routeOutbound.recycle()
-            super.onViewRecycled(holder)
         }
 
         override fun getItemCount(): Int {
@@ -539,11 +503,8 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
                 if (profileName.text.toString() != name) profileName.text = name
                 val summary = rule.mkSummary()
                 if (profileType.text.toString() != summary) profileType.text = summary
-                routeOutbound.bind(rule.id, RouteOutboundLabel(
-                    rule.outbound,
-                    rule.displayOutbound(),
-                    ContextCompat.getColor(itemView.context, RouteOutboundMenu.color(rule.outbound)),
-                ))
+                routeOutbound.text = rule.displayOutbound()
+                routeOutbound.setTextColor(ContextCompat.getColor(itemView.context, RouteOutboundMenu.color(rule.outbound)))
                 routeOutbound.isClickable = true
                 routeOutbound.isFocusable = true
                 routeOutbound.setOnClickListener { anchor ->

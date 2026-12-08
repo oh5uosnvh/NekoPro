@@ -178,6 +178,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            pendingGroupDeletion.detach()
+            if (::undoManager.isInitialized) undoManager.dismiss()
             dismissDuplicateConfirmation()
             duplicateReview?.finishMotion()
             detailAdapter()?.forEachAttachedCard { it.detach() }
@@ -188,6 +190,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     override fun onStop() {
+        pendingGroupDeletion.detach()
+        if (::undoManager.isInitialized) undoManager.dismiss()
         dismissDuplicateConfirmation()
         duplicateReview?.finishMotion()
         detailAdapter()?.forEachAttachedCard { it.detach() }
@@ -319,7 +323,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 val holder = viewHolder as? GroupHolder ?: return 0
                 val proxyGroup = holder.proxyGroup
                 if (activity.duplicateGroupSession.state.value.showResults || holder in awaitingSwipe || holder.isReturningFromSwipe ||
-                    groupAdapter.savingOrder || proxyGroup.ungrouped || proxyGroup.id in GroupUpdater.updating ||
+                    groupAdapter.savingOrder ||
                     proxyGroup.id in pendingGroupDeletion.hiddenIds) {
                     return 0
                 }
@@ -387,6 +391,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                     }
                     if (allowed) {
                         if (!pendingGroupDeletion.stage(id)) restore(animate = false)
+                        if (isHidden || !isResumed) pendingGroupDeletion.detach()
                     } else {
                         restore(animate = true)
                         if (pendingGroupDeletion.count == 0) snackbar(R.string.durable_delete_unavailable).show()
@@ -457,6 +462,8 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     override fun onBackPressed(): Boolean {
+        pendingGroupDeletion.detach()
+        if (::undoManager.isInitialized) undoManager.dismiss()
         val session = activity.duplicateGroupSession
         val state = session.state.value
         if (state.showResults || session.pendingResultReturn) {

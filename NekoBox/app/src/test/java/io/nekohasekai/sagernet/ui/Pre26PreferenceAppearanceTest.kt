@@ -184,28 +184,23 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("22dp", radius.textContent.trim())
     }
 
-    @Test fun routeCardUsesPre26ElevationAndOutboundAlignment() {
+    @Test fun routeCardUsesReleaseSpacingAndClickablePlainTextOutbound() {
         val card = xml("layout/layout_route_item.xml")
         val views = card.elements("*").associateBy { it.getAttributeNS(android, "id") }
         val outbound = views.getValue("@+id/route_outbound")
         val toggle = views.getValue("@+id/enable")
-        assertEquals("@color/pre26_card_surface", card.getAttributeNS(app, "cardBackgroundColor"))
-        assertEquals("@dimen/route_card_elevation", card.getAttributeNS(app, "cardElevation"))
-        assertEquals("0dp", card.getAttributeNS(app, "strokeWidth"))
+        assertEquals("@style/RouteCardElevated", card.getAttribute("style"))
+        assertEquals("4dp", card.getAttributeNS(android, "layout_margin"))
         assertEquals("bottom", (toggle.parentNode as Element).getAttributeNS(android, "gravity"))
         assertEquals("2dp", toggle.getAttributeNS(android, "layout_marginBottom"))
-        assertEquals("40dp", outbound.getAttributeNS(android, "minHeight"))
-        assertEquals("center_vertical", outbound.getAttributeNS(android, "gravity"))
         assertEquals("12dp", outbound.getAttributeNS(android, "layout_marginBottom"))
-        assertEquals("?attr/selectableItemBackgroundBorderless", outbound.getAttributeNS(android, "background"))
+        assertEquals("TextView", outbound.tagName)
+        assertFalse(outbound.hasAttributeNS(android, "background"))
+        assertTrue(source("ui/RouteFragment").contains("routeOutbound.setOnClickListener"))
     }
 
-    @Test fun singleAndDualColumnNodeSpacingAndDayShadowsMatchRouteCards() {
-        val route = xml("layout/layout_route_item.xml")
+    @Test fun singleAndDualColumnNodeSpacingAndDayShadows() {
         val profile = xml("layout/layout_profile.xml")
-        val margin = "@dimen/rule_card_vertical_margin"
-        assertEquals(margin, route.getAttributeNS(android, "layout_marginTop"))
-        assertEquals(margin, route.getAttributeNS(android, "layout_marginBottom"))
         val bind = source("ui/ConfigurationFragment").substringAfter("override fun onBindViewHolder(holder: ConfigurationHolder, position: Int)")
             .substringBefore("override fun onViewAttachedToWindow")
         assertTrue(Regex("getDimensionPixelSize\\(\\s*(?://[^\\n]*\\n\\s*)*R\\.dimen\\.rule_card_vertical_margin,?\\s*\\)").containsMatchIn(bind))

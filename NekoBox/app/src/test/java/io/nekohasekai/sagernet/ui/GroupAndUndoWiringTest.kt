@@ -35,7 +35,7 @@ class GroupAndUndoWiringTest {
     }
 
     @Test fun deletionHistoryIsGoneAndLiveUndoStillUsesTheBatchId() {
-        for (menu in listOf("add_profile_menu", "route_unified_actions", "add_group_menu")) {
+        for (menu in listOf("add_profile_menu", "add_route_menu", "add_group_menu")) {
             assertFalse(File(app, "src/main/res/menu/$menu.xml").readText().contains("recover_deleted"))
         }
         val snackbar = source("widget/DurableUndoSnackbar")
@@ -73,15 +73,12 @@ class GroupAndUndoWiringTest {
         assertTrue(fragment.contains("membership.insertions.forEach { notifyItemRangeInserted("))
     }
 
-    @Test fun routeToolbarReusesGroupIconAndOffersFourActionsInOrder() {
+    @Test fun routeToolbarOpensEditorDirectlyAndKeepsOnlyStandardActions() {
         fun resource(path: String) = File(app, "src/main/res/$path.xml").readText()
-        val icon = "@drawable/ic_av_playlist_add"
-        assertTrue(resource("menu/add_group_menu").contains(icon))
-        assertTrue(resource("menu/route_unified").contains(icon))
         val ids = Regex("android:id=\"@\\+id/(\\w+)\"")
-            .findAll(resource("menu/route_unified_actions")).map { it.groupValues[1] }.toList()
-        assertEquals(listOf("action_manage_assets", "action_update_builtin_routes", "action_new_route", "action_reset_route"), ids)
-        assertFalse(resource("xml/route_preferences").contains("route_rule_url_help"))
+            .findAll(resource("menu/add_route_menu")).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("action_new_route", "action_reset_route", "action_manage_assets"), ids)
+        assertFalse(resource("xml/route_preferences").contains("routeRuleUrl"))
         assertFalse(resource("xml/global_preferences").contains("showBottomBar"))
         assertTrue(source("ui/MainActivity").contains("vpnControlBar.isVisible = fragment is ConfigurationFragment"))
     }

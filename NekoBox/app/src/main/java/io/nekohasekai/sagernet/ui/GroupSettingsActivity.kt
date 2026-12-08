@@ -424,10 +424,15 @@ class GroupSettingsActivity(
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
             setTitle(R.string.delete_group_prompt)
             setPositiveButton(R.string.yes) { _, _ ->
+                val host = requireActivity()
+                val id = arg.groupId
                 runOnDefaultDispatcher {
-                    GroupManager.deleteGroup(arg.groupId)
+                    val removed = GroupManager.deleteGroupUndoable(id) != null
+                    onMainDispatcher {
+                        if (removed) host.finish()
+                        else Toast.makeText(host, R.string.durable_delete_unavailable, Toast.LENGTH_LONG).show()
+                    }
                 }
-                requireActivity().finish()
             }
             setNegativeButton(R.string.no, null)
         }

@@ -37,6 +37,7 @@ import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ISagerNetService
+import io.nekohasekai.sagernet.bg.proto.latencyBlocking
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
@@ -812,7 +813,8 @@ class MainActivity : ThemedActivity(),
         binding.vpnControlBar.renderLatency(null, checking = true)
         controlLatencyTest = lifecycleScope.launch {
             try {
-                val elapsed = withContext(Dispatchers.IO) { service.urlTest() }
+                val probe = withContext(Dispatchers.IO) { service.createLatencyProbe() }
+                val elapsed = latencyBlocking({ runCatching { probe.cancel() }; Unit }) { probe.measure() }
                 if (connection.service === service && DataStore.serviceState.connected) binding.vpnControlBar.renderLatency(elapsed)
             } catch (e: CancellationException) {
                 throw e

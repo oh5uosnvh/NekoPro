@@ -13,10 +13,10 @@ import io.nekohasekai.sagernet.widget.FlMenu
 /** Route-only color policy; animation/theme/geometry remain owned by shared FlMenu. */
 internal object RouteOutboundMenu {
     fun color(outbound: Long): Int = when (outbound) {
-        -1L -> R.color.route_unified_direct
-        -2L -> R.color.route_unified_block
-        0L -> R.color.route_unified_proxy
-        else -> R.color.pre26_route_profile_text
+        -1L -> R.color.color_route_direct
+        -2L -> R.color.color_route_block
+        0L -> R.color.color_route_proxy
+        else -> R.color.color_route_config
     }
 
     fun show(anchor: View, outbound: Long, onChoice: (Int) -> Unit): PopupWindow {

@@ -5,7 +5,6 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
 import android.os.Parcelable
-import android.text.InputType
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -33,8 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import io.nekohasekai.sagernet.database.DefaultRouteCatalog
-import io.nekohasekai.sagernet.database.RemoteRouteUpdater
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProfileManager
 import io.nekohasekai.sagernet.database.RuleEntity
@@ -68,7 +65,6 @@ class RouteSettingsActivity(
 
     fun RuleEntity.init() {
         DataStore.routeName = name
-        ruleUrl = sourceUrl.ifBlank { DefaultRouteCatalog.defaultSourceUrl(builtinKey) }
         DataStore.serverConfig = config
         DataStore.routeDomain = domains
         DataStore.routeIP = ip
@@ -89,13 +85,19 @@ class RouteSettingsActivity(
 
     fun RuleEntity.serialize() {
         name = DataStore.routeName
-        if (!hasCatalogSource) {
-            config = DataStore.serverConfig
+        config = DataStore.serverConfig
+        // Cached domain/IP alternatives retain their old meaning on rename or outbound edits.
+        // A matcher edit explicitly converts them into an ordinary manual rule.
+        if (domains != DataStore.routeDomain || ip != DataStore.routeIP || cachedRuleCount == 0) {
+            builtinKey = ""
+            sourceUrl = ""
+            cachedRuleCount = 0
+            skippedRuleCount = 0
+            subscriptionState = ""
+            lastUpdateError = ""
         }
-        if (!hasCatalogSource && (!hasDownloadedCriteria || ruleUrl.isBlank())) {
-            domains = DataStore.routeDomain
-            ip = DataStore.routeIP
-        }
+        domains = DataStore.routeDomain
+        ip = DataStore.routeIP
         port = DataStore.routePort
         sourcePort = DataStore.routeSourcePort
         network = DataStore.routeNetwork
@@ -115,13 +117,7 @@ class RouteSettingsActivity(
     }
 
     private lateinit var editConfigPreference: EditConfigPreference
-    private lateinit var ruleUrlPreference: EditTextPreference
-    private var refreshRuleUrl = false
     private var saveJob: Job? = null
-    private var ruleUrl: String
-        get() = DataStore.profileCacheStore.getString(RULE_URL_KEY).orEmpty()
-        set(value) = DataStore.profileCacheStore.putString(RULE_URL_KEY, value)
-
     private fun hasRuleContent(): Boolean {
         return DataStore.routeDomain.isNotBlank() ||
             DataStore.routeIP.isNotBlank() ||
@@ -135,41 +131,13 @@ class RouteSettingsActivity(
     }
 
     fun needSave(): Boolean {
-        return refreshRuleUrl || DataStore.dirty || (DataStore.editingId == 0L && hasRuleContent())
+        return DataStore.dirty || (DataStore.editingId == 0L && hasRuleContent())
     }
 
     fun PreferenceFragmentCompat.createPreferences(rootKey: String?) {
         setPreferencesFromResource(R.xml.route_preferences, rootKey)
 
         editConfigPreference = findPreference(Key.SERVER_CONFIG)!!
-        val edited = SagerDatabase.rulesDao.getById(DataStore.editingId)
-        fun updateCriteriaAvailability(url: String) {
-            val ownsCriteria = edited?.hasCatalogSource == true ||
-                (edited?.hasDownloadedCriteria == true && url.isNotBlank())
-            findPreference<Preference>(Key.ROUTE_DOMAIN)?.isEnabled = !ownsCriteria
-            findPreference<Preference>(Key.ROUTE_IP)?.isEnabled = !ownsCriteria
-            editConfigPreference.isEnabled = edited?.hasCatalogSource != true
-        }
-
-        updateCriteriaAvailability(ruleUrl)
-        ruleUrlPreference = findPreference(RULE_URL_KEY)!!
-        ruleUrlPreference.apply {
-            setOnBindEditTextListener {
-                it.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                it.setSingleLine(true)
-            }
-            setOnPreferenceChangeListener { _, value ->
-                val url = value.toString().trim()
-                if (url.isNotEmpty() && !RemoteRouteUpdater.isValidSourceUrl(url)) {
-                    Toast.makeText(requireContext(), R.string.route_rule_url_invalid, Toast.LENGTH_LONG).show()
-                    return@setOnPreferenceChangeListener false
-                }
-                // Confirming an unchanged URL explicitly requests a refresh on Apply.
-                refreshRuleUrl = true
-                updateCriteriaAvailability(url)
-                true
-            }
-        }
     }
 
     override fun onResume() {
@@ -192,6 +160,7 @@ class RouteSettingsActivity(
             DataStore.routeOutboundRule = profile.id
             onMainDispatcher {
                 outbound.value = "3"
+                outbound.refreshProfileSummary()
             }
         }
     }
@@ -214,7 +183,9 @@ class RouteSettingsActivity(
                 selectProfileForAdd.launch(
                     Intent(
                         this@RouteSettingsActivity, ProfileSelectActivity::class.java
-                    )
+                    ).apply {
+                        ProfileManager.getProfile(DataStore.routeOutboundRule)?.let { putExtra(ProfileSelectActivity.EXTRA_SELECTED, it) }
+                    }
                 )
                 false
             } else {
@@ -267,12 +238,9 @@ class RouteSettingsActivity(
     companion object {
         const val EXTRA_ROUTE_ID = "id"
         const val EXTRA_PACKAGE_NAME = "pkg"
-        private const val RULE_URL_KEY = "routeRuleUrl"
-        private const val REFRESH_RULE_URL = "refreshRuleUrl"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        refreshRuleUrl = savedInstanceState?.getBoolean(REFRESH_RULE_URL) ?: false
         super.onCreate(savedInstanceState)
         if (ConfigurationEditorMotion.isEntry(this)) onBackPressedDispatcher.addCallback(this) { onSupportNavigateUp() }
         setSupportActionBar(findViewById(R.id.toolbar))
@@ -319,13 +287,8 @@ class RouteSettingsActivity(
 
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean(REFRESH_RULE_URL, refreshRuleUrl)
-        super.onSaveInstanceState(outState)
-    }
-
     private fun requestSave() {
-        if (!::ruleUrlPreference.isInitialized || saveJob?.isActive == true) return
+        if (!::editConfigPreference.isInitialized || saveJob?.isActive == true) return
         saveJob = lifecycleScope.launch {
             try {
                 saveAndExit()
@@ -340,8 +303,7 @@ class RouteSettingsActivity(
     private suspend fun saveAndExit() {
         val editingId = DataStore.editingId
         if (editingId != intent.getLongExtra(EXTRA_ROUTE_ID, 0L)) return
-        val enteredUrl = ruleUrl.trim()
-        if (editingId == 0L && enteredUrl.isEmpty() && !hasRuleContent()) {
+        if (editingId == 0L && !hasRuleContent()) {
             MaterialAlertDialogBuilder(this).setTitle(R.string.empty_route)
                 .setMessage(R.string.empty_route_notice)
                 .setPositiveButton(android.R.string.ok, null)
@@ -353,55 +315,14 @@ class RouteSettingsActivity(
             return
         }
 
-        val original = if (editingId == 0L) null else withContext(Dispatchers.IO) {
-            checkNotNull(SagerDatabase.rulesDao.getById(editingId))
-        }
-        val defaultUrl = DefaultRouteCatalog.defaultSourceUrl(original?.builtinKey.orEmpty())
-        val effectiveUrl = enteredUrl.ifBlank { defaultUrl }
-        val oldUrl = original?.sourceUrl.orEmpty().ifBlank { defaultUrl }
-        val needsDownload = effectiveUrl.isNotEmpty() && (refreshRuleUrl || effectiveUrl != oldUrl)
-        val result = if (needsDownload) {
-            val dialog = MaterialAlertDialogBuilder(this).setMessage(R.string.route_updating)
-                .setNegativeButton(android.R.string.cancel) { _, _ -> saveJob?.cancel() }
-                .setOnCancelListener { saveJob?.cancel() }
-                .show()
-            try {
-                RemoteRouteUpdater.download(effectiveUrl)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                MaterialAlertDialogBuilder(this).setMessage(R.string.route_rule_download_failed)
-                    .setPositiveButton(android.R.string.ok, null).show()
-                return
-            } finally {
-                dialog.dismiss()
-            }
-        } else null
-
-        check(DataStore.editingId == editingId && !isFinishing)
-        fun RuleEntity.saveDraft() {
-            serialize()
-            if (result != null) {
-                RemoteRouteUpdater.applyResult(this, effectiveUrl, result)
-            } else if (effectiveUrl.isEmpty() && sourceUrl.isNotEmpty()) {
-                // Detach a non-catalog list, keeping its criteria as ordinary editable fields.
-                sourceUrl = ""
-                cachedRuleCount = 0
-                skippedRuleCount = 0
-                subscriptionState = ""
-                lastUpdateError = ""
-            }
-        }
-
         withContext(Dispatchers.IO) {
-            if (original == null) {
-                ProfileManager.createRule(RuleEntity().apply { saveDraft() })
+            if (editingId == 0L) {
+                ProfileManager.createRule(RuleEntity().apply { serialize() })
             } else {
                 lateinit var saved: RuleEntity
                 SagerDatabase.instance.runInTransaction {
                     saved = checkNotNull(SagerDatabase.rulesDao.getById(editingId))
-                    check(saved.builtinKey == original.builtinKey && saved.sourceUrl == original.sourceUrl)
-                    saved.saveDraft()
+                    saved.serialize()
                     SagerDatabase.rulesDao.updateRule(saved)
                 }
                 ProfileManager.ruleIterator { onUpdated(saved) }
@@ -455,7 +376,7 @@ class RouteSettingsActivity(
         }
     }
 
-    class MyPreferenceFragmentCompat : Pre26PreferenceFragment() {
+    class MyPreferenceFragmentCompat : PreferenceFragmentCompat() {
 
         var activity: RouteSettingsActivity? = null
 
@@ -478,6 +399,7 @@ class RouteSettingsActivity(
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
 
+            ConfigurationEditorMotion.contentReady(requireActivity() as RouteSettingsActivity)
             ViewCompat.setOnApplyWindowInsetsListener(listView, ListListener)
 
             activity?.apply {

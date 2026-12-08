@@ -245,7 +245,7 @@ object BackupRepository {
         require(plan.settings == null) { "Append does not import global settings" }
         val groups = plan.groups.orEmpty()
         val profiles = plan.profiles.orEmpty()
-        val rules = plan.rules.orEmpty()
+        val rules = plan.rules.orEmpty().filterNot(RetiredRouteCatalog::owns)
         require(plan.groups != null || plan.rules != null) { "Select groups and profiles or routing rules" }
         if (plan.recovery != null) require(groups.isNotEmpty() || rules.isNotEmpty()) { "No recoverable backup records" }
         val profileIds = profiles.map(ProxyEntity::id).toSet()
@@ -367,7 +367,7 @@ object BackupRepository {
                 }
                 if (plan.rules != null) {
                     SagerDatabase.rulesDao.reset()
-                    SagerDatabase.rulesDao.insert(plan.rules)
+                    SagerDatabase.rulesDao.insert(plan.rules.filterNot(RetiredRouteCatalog::owns))
                 }
                 if (plan.settings != null) {
                     database.execSQL("DELETE FROM backup_settings.KeyValuePair")

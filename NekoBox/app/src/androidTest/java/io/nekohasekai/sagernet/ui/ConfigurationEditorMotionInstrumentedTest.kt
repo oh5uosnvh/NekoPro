@@ -156,13 +156,13 @@ class ConfigurationEditorMotionInstrumentedTest {
                         } else {
                             tapPageControl<ConfigurationFragment>(main, R.id.compact_navigation_anchor)
                             tapPopupRow(main, R.id.nav_route)
-                            tapPageControl<RouteFragment>(main, R.id.action_route_unified)
                         }
                         instrumentation.runOnMainSync {
                             monitor.addLifecycleCallback(callback)
                             back.watch(main)
                         }
-                        tapPopupRow(main, action)
+                        if (action == R.id.action_new_route) tapPageControl<RouteFragment>(main, action)
+                        else tapPopupRow(main, action)
                         await("$destination fully revealed") {
                             editor?.takeIf { it.hasWindowFocus() && open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) }
                         }

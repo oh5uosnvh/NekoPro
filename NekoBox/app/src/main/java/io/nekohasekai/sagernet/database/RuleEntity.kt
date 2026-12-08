@@ -50,9 +50,9 @@ data class RuleEntity(
     fun shouldCompile(): Boolean = !hasCatalogSource ||
         (cachedRuleCount > 0 && (domains.isNotBlank() || ip.isNotBlank()))
 
-    /** Clash payload entries are alternatives; normal user rules retain AND semantics. */
+    /** Read-only compatibility for downloaded rows. A manual domain + IP rule uses AND. */
     fun compiledAlternatives(): List<RuleEntity> {
-        if (!shouldCompile()) return emptyList()
+        if (!hasEffectiveCriteria() || !shouldCompile()) return emptyList()
         if (hasDownloadedCriteria && domains.isNotBlank() && ip.isNotBlank()) {
             return listOf(copy(ip = ""), copy(domains = ""))
         }
@@ -61,7 +61,6 @@ data class RuleEntity(
 
     fun mkSummary(): String {
         if (hasDownloadedCriteria) return app.getString(R.string.route_configured_rules, cachedRuleCount)
-        if (hasCatalogSource) return app.getString(R.string.route_waiting_update)
         var summary = ""
         if (config.isNotBlank()) summary += "[config]\n"
         if (domains.isNotBlank()) summary += "$domains\n"
@@ -104,9 +103,6 @@ data class RuleEntity(
         @Query("SELECT * from rules WHERE (packages != '') AND enabled = 1")
         fun checkVpnNeeded(): List<RuleEntity>
 
-        @Query("SELECT * FROM rules WHERE builtinKey = :key LIMIT 1")
-        fun builtin(key: String): RuleEntity?
-
         @Query("UPDATE rules SET outbound = :outbound, config = :config WHERE id = :ruleId")
         fun updateOutbound(ruleId: Long, outbound: Long, config: String): Int
 
@@ -116,16 +112,10 @@ data class RuleEntity(
         @Query("UPDATE rules SET userOrder = :order WHERE id = :ruleId")
         fun updateOrder(ruleId: Long, order: Long): Int
 
-        @Query("UPDATE rules SET domains = :domains, ip = :ips, cachedRuleCount = :count, skippedRuleCount = :skipped, subscriptionState = 'ready', lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key AND sourceUrl = :sourceUrl")
-        fun updateRemoteCache(id: Long, key: String, sourceUrl: String, domains: String, ips: String, count: Int, skipped: Int, diagnostic: String): Int
-
-        @Query("UPDATE rules SET subscriptionState = CASE WHEN cachedRuleCount > 0 THEN 'stale' ELSE 'waiting' END, lastUpdateError = :diagnostic WHERE id = :id AND builtinKey = :key AND sourceUrl = :sourceUrl")
-        fun updateRemoteError(id: Long, key: String, sourceUrl: String, diagnostic: String): Int
-
         @Query("SELECT * FROM rules ORDER BY userOrder, id")
         fun allRules(): List<RuleEntity>
 
-        @Query("SELECT * FROM rules WHERE enabled = :enabled ORDER BY userOrder")
+        @Query("SELECT * FROM rules WHERE enabled = :enabled ORDER BY userOrder, id")
         fun enabledRules(enabled: Boolean = true): List<RuleEntity>
 
         @Query("SELECT MAX(userOrder) + 1 FROM rules")

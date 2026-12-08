@@ -266,6 +266,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
                     return@launch
                 }
                 val message = host.getString(R.string.native_group_deleted, group.displayName())
+                if (host.isHidden || !host.isResumed) return@launch
                 if (undo == null) bindUndo()
                 // DurableDeleteManager dispatches groupRestored or postReload after committing undo.
                 undo?.show(batch, message)
