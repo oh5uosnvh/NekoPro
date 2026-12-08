@@ -17,10 +17,12 @@ class RemoteRouteConfigTest {
         override val remoteDns: String = "https://resolver.example/dns-query",
         override val enableFakeDns: Boolean = true,
     ) : ConfigBuildEnvironment {
+        var nodes: List<ProxyEntity> = emptyList()
+        override fun packageUid(name: String): Int? = if (name == "mark.via") 10142 else null
         override fun group(id: Long): ProxyGroup? = group.takeIf { it.id == id }
-        override fun profiles(ids: List<Long>): List<ProxyEntity> = emptyList()
+        override fun profiles(ids: List<Long>): List<ProxyEntity> = nodes.filter { it.id in ids }
         override fun profile(id: Long): ProxyEntity? = null
-        override fun groupProfiles(id: Long): List<ProxyEntity> = emptyList()
+        override fun groupProfiles(id: Long): List<ProxyEntity> = nodes.filter { it.groupId == id }
         override fun rules(): List<RuleEntity> = routeRules
         override fun domainStrategy(tag: String) = ""
         override val serviceMode = Key.MODE_VPN
@@ -57,6 +59,45 @@ class RemoteRouteConfigTest {
         val dir = System.getProperty("NEKOPRO_FIXTURE_DIR") ?: System.getenv("NEKOPRO_FIXTURE_DIR")
         if (!dir.isNullOrBlank()) java.io.File(dir).apply { mkdirs() }.resolve("remote-route-$label.json").writeText(result.config)
         return JsonParser.parseString(result.config).asJsonObject
+    }
+
+    @Test fun viaAndDownloadedRulesPinConcreteNodesWhileFinalFollowsSelection() {
+        for (selector in listOf(false, true)) {
+            val group = ProxyGroup(id = 31, isSelector = selector)
+            fun node(id: Long, ip: String) = ProxyEntity(id = id, groupId = group.id).putBean(TrojanBean().apply {
+                name = "proxy" // a node may share the selector name (or another display name)
+                serverAddress = ip; serverPort = 443; password = "fixture"; initializeDefaultValues()
+            })
+            val a = node(77, "192.0.2.1")
+            val b = node(78, "192.0.2.2")
+            val env = Environment(group, listOf(
+                RuleEntity(packages = setOf("mark.via", "uninstalled"), outbound = b.id),
+                RuleEntity(builtinKey = "remote_fixture", cachedRuleCount = 2,
+                    domains = "full:pinned.example", ip = "203.0.113.7/32", outbound = a.id),
+                RuleEntity(domains = "full:follow.example", outbound = 0),
+                RuleEntity(packages = setOf("uninstalled"), domains = "full:never.example", outbound = b.id),
+            )).apply { nodes = listOf(a, b) }
+            val root = JsonParser.parseString(buildConfig(a, environment = env).config).asJsonObject
+            val outs = root.getAsJsonArray("outbounds").map { it.asJsonObject }
+            val byTag = outs.associateBy { it["tag"].asString }
+            assertEquals(outs.size, byTag.size)
+            val route = root.getAsJsonObject("route")
+            val rules = route.getAsJsonArray("rules").map { it.asJsonObject }
+            val via = rules.single { it.has("user_id") }
+            assertEquals(listOf(10142), via.getAsJsonArray("user_id").map { it.asInt })
+            assertEquals("192.0.2.2", byTag.getValue(via["outbound"].asString)["server"].asString)
+            val pinned = rules.filter { it.toString().contains("pinned.example") || it.toString().contains("203.0.113.7") }
+            assertEquals(2, pinned.size)
+            for (rule in pinned) assertEquals("192.0.2.1", byTag.getValue(rule["outbound"].asString)["server"].asString)
+            assertEquals("proxy", rules.single { it.toString().contains("follow.example") }["outbound"].asString)
+            assertEquals("proxy", route["final"].asString)
+            assertFalse(root.toString().contains("never.example"))
+            if (selector) {
+                val main = byTag.getValue("proxy")
+                assertEquals(pinned.first()["outbound"], main["default"])
+                assertEquals(2, main.getAsJsonArray("outbounds").size())
+            }
+        }
     }
 
     @Test fun emptySubscriptionDoesNotEmitCatchAllRouteOrDnsRule() {

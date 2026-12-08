@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/matsuridayo/libneko/neko_log"
@@ -24,7 +25,23 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type boxPlatformInterfaceWrapper struct{}
+type boxPlatformInterfaceWrapper struct {
+	// The Android VPN address is the source address sing-tun presents to the
+	// router for packets read from the TUN. Keep it available to the platform
+	// process searcher so UID/package rules are evaluated for TUN traffic.
+	myInterfaceAddresses atomic.Pointer[[]netip.Addr]
+}
+
+func platformTunAddresses(options *tun.Options) []netip.Addr {
+	addresses := make([]netip.Addr, 0, len(options.Inet4Address)+len(options.Inet6Address))
+	for _, prefix := range options.Inet4Address {
+		addresses = append(addresses, prefix.Addr())
+	}
+	for _, prefix := range options.Inet6Address {
+		addresses = append(addresses, prefix.Addr())
+	}
+	return addresses
+}
 
 func (w *boxPlatformInterfaceWrapper) Initialize(adapter.NetworkManager) error {
 	return nil
@@ -82,6 +99,8 @@ func (w *boxPlatformInterfaceWrapper) OpenInterface(options *tun.Options, platfo
 		syscall.Close(dupFd)
 		return nil, err
 	}
+	addresses := platformTunAddresses(options)
+	w.myInterfaceAddresses.Store(&addresses)
 	return tunDev, nil
 }
 
@@ -157,11 +176,14 @@ func (w *boxPlatformInterfaceWrapper) FindConnectionOwner(request *adapter.FindC
 			return nil, err
 		}
 	}
-	packageName, _ := intfBox.PackageNameByUid(uid)
-	return &adapter.ConnectionOwner{
-		UserId:              uid,
-		AndroidPackageNames: []string{packageName},
-	}, nil
+	if uid < 0 {
+		return nil, E.New("Android connection owner not found")
+	}
+	owner := &adapter.ConnectionOwner{UserId: uid}
+	if name, err := intfBox.PackageNameByUid(uid); err == nil && name != "" {
+		owner.AndroidPackageNames = []string{name}
+	}
+	return owner, nil
 }
 
 func networkFromProtocol(protocol int32) string {
@@ -192,6 +214,9 @@ func (w *boxPlatformInterfaceWrapper) CancelNotification(identifier string, type
 }
 
 func (w *boxPlatformInterfaceWrapper) MyInterfaceAddress() []netip.Addr {
+	if addresses := w.myInterfaceAddresses.Load(); addresses != nil {
+		return *addresses
+	}
 	return nil
 }
 

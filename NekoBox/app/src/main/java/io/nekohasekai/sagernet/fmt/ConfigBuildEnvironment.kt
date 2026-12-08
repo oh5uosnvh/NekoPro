@@ -29,6 +29,10 @@ interface ConfigBuildEnvironment {
     fun profile(id: Long): ProxyEntity? = SagerDatabase.proxyDao.getById(id)
     fun groupProfiles(id: Long): List<ProxyEntity> = SagerDatabase.proxyDao.getByGroup(id)
     fun rules(): List<RuleEntity> = SagerDatabase.rulesDao.enabledRules()
+    fun packageUid(name: String): Int? {
+        io.nekohasekai.sagernet.utils.PackageCache.awaitLoadSync()
+        return io.nekohasekai.sagernet.utils.PackageCache[name]
+    }
     fun domainStrategy(tag: String): String = SingBoxOptionsUtil.domainStrategy(tag)
     val routeMode get() = DataStore.routeMode
     val serviceMode get() = DataStore.serviceMode

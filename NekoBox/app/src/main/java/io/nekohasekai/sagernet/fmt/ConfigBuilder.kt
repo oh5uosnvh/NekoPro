@@ -38,7 +38,6 @@ import io.nekohasekai.sagernet.ktx.isIpAddress
 import io.nekohasekai.sagernet.ktx.mkPort
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 import io.nekohasekai.sagernet.security.ClashApiSecret
-import io.nekohasekai.sagernet.utils.PackageCache
 import moe.matsuri.nb4a.*
 import moe.matsuri.nb4a.SingBoxOptions.*
 import moe.matsuri.nb4a.plugin.Plugins
@@ -110,7 +109,7 @@ fun buildConfig(
     val groupDohCache = HashMap<Long, GroupDnsPolicy>()
     fun effectiveGroupDoh(group: ProxyGroup): GroupDnsPolicy = if (forExport) GroupDnsPolicy.Empty else
         groupDohCache.getOrPut(group.id) { environment.scopedDoh(group) }
-    val selectorNames = ArrayList<String>()
+    val selectorNames = hashSetOf(TAG_PROXY, TAG_DIRECT, TAG_BYPASS, TAG_BLOCK)
     val group = environment.group(proxy.groupId)
 
     fun ProxyEntity.resolveChainInternal(visited: MutableSet<Long> = hashSetOf()): MutableList<ProxyEntity> {
@@ -676,17 +675,16 @@ fun buildConfig(
                 outbounds = list.mapNotNull { tagMap[it.id] }
             })
         } else {
-            buildChain(0, proxy)
+            tagMap[proxy.id] = buildChain(0, proxy)
         }
         // build outbounds from route item
         extraProxies.forEach { (key, p) ->
-            tagMap[key] = buildChain(key, p)
+            tagMap.getOrPut(key) { buildChain(key, p) }
         }
 
         // apply user rules
         for (rule in extraRules) {
             if (rule.packages.isNotEmpty()) {
-                PackageCache.awaitLoadSync()
                 if (!isVPN) {
                     runOnMainDispatcher {
                         Toast.makeText(
@@ -697,14 +695,12 @@ fun buildConfig(
                     }
                 }
             }
-            val uidList = rule.packages.map {
-                PackageCache[it]?.takeIf { uid -> uid >= 1000 }
-            }.toHashSet().filterNotNull()
+            val uidList = rule.packages.mapNotNull { environment.packageUid(it)?.takeIf { uid -> uid >= 1000 } }.distinct()
+            if (rule.packages.isNotEmpty() && uidList.isEmpty()) continue
             val ruleSets = mutableListOf<RuleSet>()
 
             val ruleObj = Rule_DefaultOptions().apply {
                 if (uidList.isNotEmpty()) {
-                    PackageCache.awaitLoadSync()
                     user_id = uidList
                 }
                 var domainList: List<String>? = null
@@ -834,7 +830,7 @@ fun buildConfig(
                     0L -> TAG_PROXY
                     -1L -> TAG_BYPASS
                     -2L -> TAG_BLOCK
-                    else -> if (outId == proxy.id) TAG_PROXY else tagMap[outId] ?: ""
+                    else -> tagMap[outId].orEmpty()
                 }
 
                 _hack_custom_config = rule.config

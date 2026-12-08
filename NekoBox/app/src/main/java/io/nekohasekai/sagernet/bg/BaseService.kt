@@ -239,9 +239,12 @@ class BaseService {
                     if (data.state == State.Connected && proxy != null && proxy.isInitialized()) {
                         val runningGroupId = proxy.config.selectorGroupId
                         if (runningGroupId >= 0L) {
+                            val generation = data.generation
                             val ent = withContext(Dispatchers.IO) {
                                 SagerDatabase.proxyDao.getById(reason.profileId)
                             }
+                            // Stop or a full rebuild won while the DAO lookup was suspended.
+                            if (generation != data.generation || reason.profileId != DataStore.selectedProxy) return@launch
                             if (data.state == State.Connected && data.proxy === proxy && proxy.isInitialized() &&
                                 ent != null && ReloadDecision.shouldSelectOnly(
                                     reason,
@@ -250,10 +253,7 @@ class BaseService {
                                 )
                             ) {
                                 val tag = proxy.config.profileTagMap[reason.profileId].orEmpty()
-                                if (tag.isNotBlank()) {
-                                    proxy.box.selectOutbound(tag)
-                                    return@launch
-                                }
+                                if (ReloadDecision.selectMember(tag) { proxy.box.selectOutbound(it) }) return@launch
                             }
                         }
                     }
