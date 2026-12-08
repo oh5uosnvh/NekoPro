@@ -8,162 +8,246 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.database.DurableDeleteManager
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
 import io.nekohasekai.sagernet.database.RuleEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CardSwipeDeletionInstrumentedTest {
-    @Test fun replacingAnUndoBarDoesNotCommitUntilTheLatestBarTimesOut() {
+    @Test fun replacingAnUndoBarCommitsOnlyItsPredecessorAndTimeoutCommitsTheLatest() {
         val commits = java.util.concurrent.CopyOnWriteArrayList<Set<Long>>()
-        val firstShown = java.util.concurrent.atomic.AtomicBoolean(false)
         launchPage(R.id.nav_group) { scenario ->
             lateinit var queue: PendingCardDeletion
             scenario.onActivity { host ->
                 queue = PendingCardDeletion(
-                    makeSnackbar = { count -> host.snackbar("Queued $count").addCallback(
-                        object : com.google.android.material.snackbar.Snackbar.Callback() {
-                            override fun onShown(bar: com.google.android.material.snackbar.Snackbar) {
-                                if (count == 1) firstShown.set(true)
-                            }
-                        },
-                    ) },
-                    refresh = {}, commit = { ids -> commits.add(ids); ids }, rejected = {}, duration = 2_000,
+                    makeSnackbar = { host.snackbar("Queued") }, refresh = {},
+                    commit = { ids -> commits.add(ids); ids }, rejected = {}, duration = 2_000,
                 )
                 queue.stage(10L)
             }
-            await(scenario, "replace the first visible undo bar") {
-                if (!firstShown.get()) return@await false
-                assertTrue(queue.stage(20L))
+            await(scenario, "replace visible undo") { host ->
+                if (undoAction(host)?.isShown != true) return@await false
                 assertTrue(commits.isEmpty())
+                assertTrue(queue.stage(20L))
                 true
             }
-            await(scenario, "one commit after the new bar times out") { commits.isNotEmpty() }
-            assertEquals(listOf(setOf(10L, 20L)), commits.toList())
+            await(scenario, "first commit while second is staged") {
+                commits == listOf(setOf(10L)) && queue.count == 1
+            }
+            await(scenario, "second commit on timeout") { commits.size == 2 }
+            assertEquals(listOf(setOf(10L), setOf(20L)), commits.toList())
         }
     }
 
-    @Test fun usedAndReferencedGroupsSlideBackFromTheSwipeDirection() = withAnimationsEnabled {
+    @Test fun stoppedVpnPermitsSelectedAndReferencedGroups() = checkGroupProtection(false)
+
+    @Test fun connectedVpnProtectsOnlyTheActualRunningGroup() = withAnimationsEnabled { checkGroupProtection(true) }
+
+    private fun checkGroupProtection(connected: Boolean) {
         val groups = SagerDatabase.groupDao
         val profiles = SagerDatabase.proxyDao
         val rules = SagerDatabase.rulesDao
         val previousGroup = DataStore.selectedGroup
         val previousNode = DataStore.selectedProxy
+        val previousCurrent = DataStore.currentProfile
+        val previousState = DataStore.serviceState
         val created = ArrayList<Long>()
         var reference = 0L
         try {
-            var order = groups.nextOrder() ?: 1L
-            repeat(2) { index ->
-                created += groups.createGroup(ProxyGroup(name = "Protected swipe fixture $index", userOrder = order++))
-            }
-            val nodes = created.map { groupId ->
-                profiles.addProxy(ProxyEntity(groupId = groupId).putBean(SOCKSBean().apply {
-                    initializeDefaultValues()
-                    serverAddress = "192.0.2.10"
-                    serverPort = 1080
-                }))
-            }
+            repeat(3) { created += newGroup("Protection $it") }
+            val nodes = created.map(::newNode)
+            reference = rules.createRule(RuleEntity(name = "Group swipe reference", outbound = nodes[1]))
             DataStore.selectedGroup = created.first()
             DataStore.selectedProxy = nodes.first()
-            reference = rules.createRule(RuleEntity(name = "Group swipe reference", outbound = nodes.last()))
             launchPage(R.id.nav_group) { scenario ->
-                for (id in created) {
+                await(scenario, "group screen ready") { host ->
+                    !host.pageSlideTransition.isRunning && groupList(host)?.let { position(it, created.last()) >= 0 } == true
+                }
+                DataStore.currentProfile = if (connected) nodes.last() else nodes.first()
+                DataStore.serviceState = if (connected) BaseService.State.Connected else BaseService.State.Stopped
+                if (connected) {
+                    val id = created.last()
                     val motion = GroupSwipeMotion()
                     val top = swipe(scenario, id, ::groupList, motion)
                     try {
-                        await(scenario, "protected group slides back $id") { host ->
-                            val recycler = groupList(host) ?: return@await false
-                            val card = holder(recycler, id)?.itemView ?: return@await false
+                        await(scenario, "active card returns from swipe") { host ->
+                            val card = groupList(host)?.let { holder(it, id) }?.itemView ?: return@await false
                             val message = host.findViewById<android.widget.TextView>(com.google.android.material.R.id.snackbar_text)
-                            card === motion.card && card.translationX == 0f && card.top == top && card.isShown &&
-                                motion.sawReturn &&
+                            card === motion.card && card.translationX == 0f && card.top == top && motion.sawReturn &&
                                 message?.text?.toString() == host.getString(R.string.durable_delete_unavailable)
                         }
-                        assertNotNull(groups.getById(id))
-                    } finally {
-                        scenario.onActivity { motion.stop() }
-                    }
+                    } finally { scenario.onActivity { motion.stop() } }
+                }
+                for (id in created.take(2)) {
+                    swipe(scenario, id, ::groupList, verifyNativeTracking = true)
+                    actOnPrompt(scenario, id, ::groupList, { groups.getById(id) != null }, Exit.LEFT, R.id.nav_group)
+                    awaitDatabase("group $id deleted") { groups.getById(id) == null }
+                }
+                assertEquals(0L, rules.getById(reference)?.outbound)
+                assertNotEquals(created.first(), DataStore.selectedGroup)
+                assertNotEquals(nodes.first(), DataStore.selectedProxy)
+                if (connected) {
+                    assertNotNull(groups.getById(created.last()))
+                    assertNotNull(profiles.getById(nodes.last()))
+                    assertEquals(nodes.last(), DataStore.currentProfile)
+                    DataStore.serviceState = BaseService.State.Stopping
+                    assertFalse(runBlocking { DurableDeleteManager.previewGroupDeletion(created.last()) })
                 }
             }
         } finally {
-            if (reference > 0) rules.deleteById(reference)
+            DataStore.serviceState = previousState
+            DataStore.currentProfile = previousCurrent
             DataStore.selectedProxy = previousNode
             DataStore.selectedGroup = previousGroup
+            if (reference > 0) rules.deleteById(reference)
             for (id in created) { profiles.deleteByGroup(id); groups.deleteById(id) }
         }
     }
 
-    @Test fun ordinaryGroupsTrackTheFingerAndConsecutiveSwipesUndoTogether() {
-        val groups = SagerDatabase.groupDao
-        val created = ArrayList<Long>()
-        try {
-            var order = groups.nextOrder() ?: 1L
-            repeat(2) { index ->
-                created += groups.createGroup(ProxyGroup(name = "Ordinary swipe fixture $index", userOrder = order++))
-            }
-            launchPage(R.id.nav_group) { scenario ->
-                assertBatchUndo(scenario, created, ::groupList, verifyNativeTracking = true) { groups.getById(it) != null }
-            }
-        } finally {
-            created.forEach { groups.deleteById(it) }
-        }
+    private enum class Exit { UNDO, LEFT, RIGHT, LEAVE, BACK }
+
+    @Test fun nodeCardRestoresOnlyOnUndo() = checkCard(R.id.nav_configuration)
+    @Test fun groupCardRestoresOnlyOnUndo() = checkCard(R.id.nav_group)
+    @Test fun routeCardRestoresOnlyOnUndo() = checkCard(R.id.nav_route)
+
+    private fun newGroup(name: String) = SagerDatabase.groupDao.let {
+        it.createGroup(ProxyGroup(name = name, userOrder = it.nextOrder() ?: 1L))
     }
+
+    private fun newNode(groupId: Long) = SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = groupId).putBean(
+        SOCKSBean().apply { initializeDefaultValues(); serverAddress = "192.0.2.10"; serverPort = 1080 }
+    ))
 
     private fun groupList(host: MainActivity): RecyclerView? = host.supportFragmentManager.fragments
         .filterIsInstance<GroupFragment>().firstOrNull { it.view != null && !it.isHidden }
         ?.view?.findViewById(R.id.group_list)
 
-    @Test fun consecutiveRouteSwipesLeaveDatabaseIntactAndUndoTogether() {
-        val rules = SagerDatabase.rulesDao
+    private fun checkCard(page: Int) {
+        val previousGroup = DataStore.selectedGroup
+        val previousLayout = DataStore.profileLayoutMode
+        val nodes = page == R.id.nav_configuration
+        val owner = if (nodes) newGroup("Node deletion") else 0L
         val created = ArrayList<Long>()
         try {
-            var order = rules.nextOrder() ?: 1L
-            repeat(2) { index ->
-                created += rules.createRule(RuleEntity(name = "Swipe route $index", userOrder = order++))
-            }
-            launchPage(R.id.nav_route) { scenario ->
-                assertBatchUndo(scenario, created, { host ->
-                    host.supportFragmentManager.fragments.filterIsInstance<RouteFragment>()
-                        .firstOrNull { it.view != null && !it.isHidden }?.view?.findViewById<RecyclerView>(R.id.route_list)
-                }) { rules.getById(it) != null }
+            if (nodes) { DataStore.selectedGroup = owner; DataStore.profileLayoutMode = 0 }
+            for (exit in Exit.values()) {
+                val id = when (page) {
+                    R.id.nav_group -> newGroup("Group $exit")
+                    R.id.nav_route -> SagerDatabase.rulesDao.createRule(RuleEntity(name = "Route $exit"))
+                    else -> newNode(owner)
+                }
+                created += id
+                fun exists() = when (page) {
+                    R.id.nav_group -> SagerDatabase.groupDao.getById(id) != null
+                    R.id.nav_route -> SagerDatabase.rulesDao.getById(id) != null
+                    else -> SagerDatabase.proxyDao.getById(id) != null
+                }
+                fun list(host: MainActivity): RecyclerView? = when (page) {
+                    R.id.nav_group -> groupList(host)
+                    R.id.nav_route -> host.supportFragmentManager.fragments.filterIsInstance<RouteFragment>()
+                        .firstOrNull { !it.isHidden }?.view?.findViewById(R.id.route_list)
+                    else -> host.supportFragmentManager.fragments.filterIsInstance<ConfigurationFragment>()
+                        .firstOrNull { !it.isHidden }?.getCurrentGroupFragment()?.view?.findViewById(R.id.configuration_list)
+                }
+                launchPage(page) { scenario ->
+                    if (nodes) await(scenario, "bound node delete button $id") { host ->
+                        val recycler = list(host) ?: return@await false
+                        val card = holder(recycler, id) as? ConfigurationFragment.GroupFragment.ConfigurationHolder
+                            ?: return@await false
+                        !card.isWaiting && card.removeButton.isShown && card.removeButton.isEnabled && card.removeButton.performClick()
+                    } else swipe(scenario, id, ::list)
+                    actOnPrompt(scenario, id, ::list, ::exists, exit, page)
+                    if (exit == Exit.UNDO) await(scenario, "same card restored") { host ->
+                        list(host)?.let { position(it, id) >= 0 } == true
+                    } else awaitDatabase("$page $exit commits $id before scenario closes") { !exists() }
+                }
+                assertEquals("$page $exit after teardown", exit == Exit.UNDO, exists())
             }
         } finally {
-            created.forEach { rules.deleteById(it) }
+            if (nodes) {
+                DataStore.profileLayoutMode = previousLayout
+                DataStore.selectedGroup = previousGroup
+                SagerDatabase.proxyDao.deleteByGroup(owner)
+                SagerDatabase.groupDao.deleteById(owner)
+            } else if (page == R.id.nav_route) created.forEach { SagerDatabase.rulesDao.deleteById(it) }
+            else created.forEach { SagerDatabase.groupDao.deleteById(it) }
         }
     }
 
-    private fun assertBatchUndo(scenario: ActivityScenario<MainActivity>, ids: List<Long>,
-                                list: (MainActivity) -> RecyclerView?, verifyNativeTracking: Boolean = false,
-                                inDatabase: (Long) -> Boolean) {
-        for (id in ids) {
-            swipe(scenario, id, list, verifyNativeTracking = verifyNativeTracking)
-            await(scenario, "swipe is staged $id") { host -> list(host)?.let { position(it, id) < 0 } == true }
-            assertTrue(ids.all(inDatabase))
-        }
-        await(scenario, "two-card undo is available") { host ->
-            val message = host.findViewById<android.widget.TextView>(com.google.android.material.R.id.snackbar_text)
-            val expected = host.resources.getQuantityString(R.plurals.removed, ids.size, ids.size)
-            val undo = host.findViewById<View>(com.google.android.material.R.id.snackbar_action)
-            message?.text?.toString() == expected && undo?.isShown == true && undo.performClick()
-        }
-        await(scenario, "all cards restored in original order") { host ->
+    private fun undoAction(host: MainActivity): View? = host.findViewById(com.google.android.material.R.id.snackbar_action)
+
+    private fun actOnPrompt(scenario: ActivityScenario<MainActivity>, id: Long, list: (MainActivity) -> RecyclerView?,
+                            exists: () -> Boolean, exit: Exit, page: Int) {
+        await(scenario, "staged card $id with actionable Undo") { host ->
             val recycler = list(host) ?: return@await false
-            val positions = ids.map { position(recycler, it) }
-            positions.all { it >= 0 } && positions.zipWithNext().all { (a, b) -> a < b }
+            val action = undoAction(host) ?: return@await false
+            if (position(recycler, id) >= 0 || !action.isShown || action.width == 0) return@await false
+            val parent = host.findViewById<ViewGroup>(R.id.coordinator)
+            val bar = generateSequence(action) { it.parent as? View }.first { it.parent === parent }
+            if (bar.translationY != 0f || bar.alpha < 1f || bar.scaleX != 1f) return@await false
+            assertTrue("row still live before $exit", exists())
+            if (exit == Exit.BACK || exit == Exit.LEAVE) {
+                // A finger held on the prompt pauses Material's timeout. Only navigation
+                // can settle this deletion, even if the DB assertion waits a few seconds.
+                val now = SystemClock.uptimeMillis()
+                val bounds = android.graphics.Rect()
+                bar.getDrawingRect(bounds)
+                parent.offsetDescendantRectToMyCoords(bar, bounds)
+                MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0).also {
+                    try { parent.dispatchTouchEvent(it) } finally { it.recycle() }
+                }
+            }
+            when (exit) {
+                Exit.UNDO -> assertTrue(action.performClick())
+                Exit.BACK -> host.onBackPressedDispatcher.onBackPressed()
+                Exit.LEAVE -> host.displayFragmentWithId(if (page == R.id.nav_group) R.id.nav_route else R.id.nav_group)
+                Exit.LEFT, Exit.RIGHT -> swipePrompt(parent, bar, exit == Exit.RIGHT)
+            }
+            true
         }
-        assertTrue(ids.all(inDatabase))
+    }
+
+    private fun swipePrompt(parent: ViewGroup, bar: View, right: Boolean) {
+        val bounds = android.graphics.Rect()
+        bar.getDrawingRect(bounds)
+        parent.offsetDescendantRectToMyCoords(bar, bounds)
+        val sign = if (right) 1 else -1
+        val start = bounds.left + bounds.width() * if (right) .12f else .88f
+        val distance = sign * bounds.width() * .76f
+        val down = SystemClock.uptimeMillis() - 180
+        val originalLeft = bar.left
+        for (step in 0..9) {
+            val event = when (step) { 0 -> MotionEvent.ACTION_DOWN; 9 -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+            MotionEvent.obtain(down, down + step * 20L, event, start + distance * step / 9, bounds.exactCenterY(), 0).also {
+                try { parent.dispatchTouchEvent(it) } finally { it.recycle() }
+            }
+            // A blocked direction must fail here even if the bar would later time out.
+            if (step == 8) assertTrue("bar follows swipe past the dismiss threshold", sign * (bar.left - originalLeft) > bar.width / 2)
+        }
+    }
+
+    private fun awaitDatabase(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 8_000
+        while (!ready()) {
+            if (SystemClock.uptimeMillis() >= deadline) fail(description)
+            SystemClock.sleep(20)
+        }
     }
 
     private class GroupSwipeMotion {
@@ -253,7 +337,7 @@ class CardSwipeDeletionInstrumentedTest {
             instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, POST_NOTIFICATIONS)
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { it.displayFragmentWithId(id) }
+            if (id != R.id.nav_configuration) scenario.onActivity { it.displayFragmentWithId(id) }
             block(scenario)
         }
     }

@@ -31,7 +31,7 @@ class DeleteUndoInstrumentedTest {
         .addMigrations(
             SagerDatabase.MIGRATION_16_17,
             SagerDatabase.MIGRATION_17_18,
-            SagerDatabase.MIGRATION_18_19, SagerDatabase.MIGRATION_19_20,
+            SagerDatabase.MIGRATION_18_19, SagerDatabase.MIGRATION_19_20, SagerDatabase.MIGRATION_20_21,
         ).build()
 
     private inline fun <T> SagerDatabase.use(block: (SagerDatabase) -> T): T =
@@ -50,7 +50,7 @@ class DeleteUndoInstrumentedTest {
         serverPort = 1080
     })
 
-    @Test fun duplicateGroupBatchRejectsReferencesAndRestoresEveryOriginalId() {
+    @Test fun duplicateGroupBatchRejectsRunningNodesAndRestoresDetachedRule() {
         val batch = open().use { db ->
             for (id in 1L..3L) {
                 db.groupDao().createGroup(ProxyGroup(id = id, userOrder = id, name = "group-$id"))
@@ -58,16 +58,15 @@ class DeleteUndoInstrumentedTest {
             }
             val expected = runBlocking { DuplicateGroupScanner.scan(db.groupDao().allGroups(), db.proxyDao()::getByGroup) }
             assertEquals(listOf(2L, 3L), expected.single().duplicates.map { it.id })
-            val rule = db.rulesDao().createRule(RuleEntity(outbound = 3L))
+            db.rulesDao().createRule(RuleEntity(id = 7L, outbound = 3L))
             db.undo {
-                assertNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, emptySet()))
+                assertNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, setOf(3L)))
                 assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
                 assertTrue(ids("SELECT id FROM delete_undo_batches").isEmpty())
             }
-            db.rulesDao().deleteById(rule)
             db.undo {
-                assertNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, setOf(3L)))
-                val token = requireNotNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, 1L, emptySet()))
+                val token = requireNotNull(DurableDeleteManager.removeVerifiedDuplicateGroups(db, this, expected, emptySet()))
+                assertEquals(0L, db.rulesDao().getById(7L)?.outbound)
                 assertEquals(2, token.count)
                 assertEquals(listOf(2L, 3L), archivedGroupIds(token.id).sorted())
                 assertEquals(listOf(token.id), ids("SELECT id FROM delete_undo_batches"))
@@ -81,6 +80,7 @@ class DeleteUndoInstrumentedTest {
                 assertEquals(batch to DeleteKind.DUPLICATE_GROUPS, get(batch.id))
                 assertTrue(restore(batch, DeleteKind.DUPLICATE_GROUPS))
                 assertNull(get(batch.id))
+                assertEquals(3L, db.rulesDao().getById(7L)?.outbound)
                 assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
                 assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_entities ORDER BY id"))
             }
@@ -101,9 +101,10 @@ class DeleteUndoInstrumentedTest {
                 assertEquals(requested, DurableDeleteManager.removableStagedGroups(db, this, requested, emptySet()))
                 assertEquals(listOf(1L, 2L, 3L, 4L), ids("SELECT id FROM proxy_groups ORDER BY id"))
                 val removable = DurableDeleteManager.removableStagedGroups(db, this, requested, setOf(2L))
-                assertEquals(setOf(4L), removable)
+                assertEquals(setOf(3L, 4L), removable)
                 removable.forEach(::removeGroup)
-                assertEquals(listOf(1L, 2L, 3L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+                assertEquals(listOf(1L, 2L), ids("SELECT id FROM proxy_groups ORDER BY id"))
+                assertEquals(-1L, db.groupDao().getById(2L)?.frontProxy)
             }
         }
     }

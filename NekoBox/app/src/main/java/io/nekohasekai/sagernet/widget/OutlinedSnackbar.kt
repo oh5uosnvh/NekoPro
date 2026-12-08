@@ -16,7 +16,7 @@ internal object TransientBarSurface {
 }
 
 internal fun Snackbar.useCardSurface(): Snackbar = apply {
-    behavior = Snackbar.Behavior().apply {
+    behavior = com.google.android.material.snackbar.BaseTransientBottomBar.Behavior().apply {
         setSwipeDirection(com.google.android.material.behavior.SwipeDismissBehavior.SWIPE_DIRECTION_ANY)
     }
     val ink = TransientBarSurface.foreground(view.context)

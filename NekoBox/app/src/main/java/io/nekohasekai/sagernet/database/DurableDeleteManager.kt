@@ -189,8 +189,11 @@ object DurableDeleteManager {
         return store.removeNodes(kind, groupId, removable)
     }
 
-    private fun runningProfiles(): Set<Long> = if (DataStore.serviceState.started)
-        setOf(DataStore.currentProfile) else emptySet()
+    private fun runningProfiles(): Set<Long> {
+        val state = DataStore.serviceState
+        // Stopping is published before the core has finished tearing down the profile.
+        return if (state.started || state == BaseService.State.Stopping) setOf(DataStore.currentProfile) else emptySet()
+    }
 
     internal suspend fun previewGroupDeletion(id: Long): Boolean = withContext(Dispatchers.IO) {
         transaction { db, store -> removableStagedGroups(db, store, setOf(id), runningProfiles()).isNotEmpty() }
@@ -247,7 +250,7 @@ object DurableDeleteManager {
         if (selectedNode > 0 && store.nodeGroups(listOf(selectedNode)).isEmpty()) {
             DataStore.selectedProxy = runningProfiles().firstOrNull() ?: 0L
         }
-        if (!DataStore.serviceState.started && DataStore.currentProfile > 0 &&
+        if (runningProfiles().isEmpty() && DataStore.currentProfile > 0 &&
             store.nodeGroups(listOf(DataStore.currentProfile)).isEmpty()) DataStore.currentProfile = 0L
     }
 
