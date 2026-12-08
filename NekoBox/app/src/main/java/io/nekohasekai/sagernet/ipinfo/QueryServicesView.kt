@@ -35,12 +35,12 @@ private class ServiceRow(ctx: Context, val service: QueryService) : LinearLayout
     }
 }
 
-internal class QueryServiceList(ctx: Context, page: QueryPage) : LinearLayout(ctx) {
+internal class QueryServiceList(ctx: Context, page: QueryPage) : QueryCardColumn(ctx) {
     private val rows = QueryService.values().filter { it.page == page }.associateWith { ServiceRow(ctx, it) }
     val services get() = rows.keys
     private var generation = 0
     private var sortPending = false
-    init { orientation = VERTICAL; rows.values.forEach { addView(it) } }
+    init { rows.values.forEach { addView(it) } }
 
     fun begin() {
         ++generation; sortPending = false

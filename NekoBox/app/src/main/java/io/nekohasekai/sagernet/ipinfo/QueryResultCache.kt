@@ -19,7 +19,6 @@ internal data class ReportSection(val detail: String = "", val notes: List<Strin
  * detached Results. Only terminal data belongs here, never a source, URL, credential or View. */
 internal class QueryResultCache {
     class Results {
-        var carrier = false
         var exit: ReportSection? = null
         var entry: ReportSection? = null
         val services = mutableMapOf<QueryService, ProbeResult>()

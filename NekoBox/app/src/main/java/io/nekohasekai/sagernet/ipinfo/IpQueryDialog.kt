@@ -5,7 +5,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.*
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -21,10 +20,8 @@ internal object IpQueryDialog {
 
     fun show(activity: AppCompatActivity, source: () -> QuerySource = ::QueryNetwork): LargeEditorSheet = with(activity) {
         val primary = getColorAttr(androidx.appcompat.R.attr.colorPrimary)
-        val mode = QueryAction(this, primary).apply { display("本地") }
         val detect = QueryAction(this, primary).apply { display("检测") }
-        val actions = LinearLayout(this).apply { addView(mode); addView(detect) }
-        val sheet = LargeEditorSheet(this, R.string.ip_query_title, null, alwaysExpanded = true, headerActions = actions)
+        val sheet = LargeEditorSheet(this, R.string.ip_query_title, null, alwaysExpanded = true, headerActions = detect)
         val scope = CoroutineScope(lifecycleScope.coroutineContext + SupervisorJob(lifecycleScope.coroutineContext[Job]))
         val root = column(); sheet.setBody(root)
         val edit = EditText(this).apply {
@@ -39,9 +36,8 @@ internal object IpQueryDialog {
             gravity = Gravity.CENTER_VERTICAL; background = editorCapsule(); setPadding(editorDp(12), 0, editorDp(3), 0)
             addView(ImageView(this@with).apply {
                 setImageResource(R.drawable.ic_topbar_search); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                // The original toolbar glyph is pure white: give it an accent field in light themes, too.
-                background = editorShape(primary, editorDp(18).toFloat()); val pad = editorDp(4); setPadding(pad, pad, pad, pad)
-            }, editorDp(28), editorDp(28))
+                setColorFilter(editorColor(R.color.surge_text_secondary))
+            }, editorDp(24), editorDp(24))
             addView(edit, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = editorDp(5) }); addView(go, editorDp(50), editorDp(42))
         }, -1, editorDp(48))
         var page = QueryPage.REPORT
@@ -50,27 +46,20 @@ internal object IpQueryDialog {
         lateinit var select: (QueryPage) -> Unit
         val tabs = QueryTabs(this, primary) { select(it) }
         root.addView(tabs, LinearLayout.LayoutParams(-1, editorDp(44)).apply { setMargins(0, editorDp(10), 0, editorDp(8)) })
-        val body = column()
-        val scroll = ScrollView(this).apply { addView(body) }; root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val report = column()
-        val help = LinearLayout(this).apply {
-            visibility = View.GONE; gravity = Gravity.CENTER_VERTICAL
-            addView(queryText("三网 · 域名提交给第三方测点，可能消耗额度", 13f), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(QueryAction(this@with, primary).apply { display("配置拨测"); setOnClickListener { CarrierDnsSettings.show(activity) } })
-        }
+        val body = QueryPageHost(this)
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        val report = QueryCardColumn(this)
         val returnToNode = QueryAction(this, primary)
         val exit = QuerySection(this); val entry = QuerySection(this); val search = QuerySection(this)
         val lists = QueryPage.values().filter { it != QueryPage.REPORT }.associateWith { QueryServiceList(this, it) }
+        val pages = QueryPage.values().associateWith { tab ->
+            ScrollView(this).apply { addView(lists[tab] ?: report) }
+        }
         var net = source()
         var results = cache.forRoute(net.route)
-        var manualCarrier = false
-        fun carrier() = if (searched == null) results.carrier else manualCarrier
         fun arrangeReport() {
             val manual = searched != null
-            mode.display(if (carrier()) "三网" else "本地")
-            mode.contentDescription = if (carrier()) "三网模式，切换为本地" else "本地模式，切换为三网"
             report.removeAllViews()
-            if (carrier()) { report.addView(help); help.visibility = View.VISIBLE }
             if (manual) {
                 returnToNode.display(if (net.hasEntry) "返回当前节点" else "返回当前网络")
                 report.addView(returnToNode); report.addView(search)
@@ -97,7 +86,6 @@ internal object IpQueryDialog {
         fun lookup(target: QuerySource, manual: Boolean, host: suspend () -> String?, save: (ReportSection) -> Unit) {
             val container = if (manual) search else entry
             val title = if (manual) "搜索结果" else "入口 IP"
-            val useCarrier = carrier()
             val lookup = QueryReportLookup()
             var slots = emptyMap<String, (AddressReport?) -> Unit>()
             container.message(title, "查询中…")
@@ -105,7 +93,7 @@ internal object IpQueryDialog {
                 val final = lookup.snapshot()
                 render(container, title, final, !manual, manual); save(final)
             }) {
-                lookup.run(target, host(), useCarrier, manual, {
+                lookup.run(target, host(), manual, {
                     slots = render(container, title, it, !manual, manual, pending = true)
                 }, { ip, result -> slots[ip]?.invoke(result) })
                 save(lookup.snapshot())
@@ -150,6 +138,7 @@ internal object IpQueryDialog {
         fun syncRoute(): Boolean {
             val next = source()
             if (next.route == net.route && next.hasEntry == net.hasEntry) return false
+            body.finishMotion()
             tasks.cancelAll(); net = next; results = cache.forRoute(next.route); visited.clear()
             searched = null; edit.setText(""); report.removeAllViews()
             listOf(search, exit, entry).forEach { it.removeAllViews() }
@@ -157,37 +146,22 @@ internal object IpQueryDialog {
         }
         select = { next ->
             syncRoute()
-            if (page != next || body.childCount == 0) {
-                page = next; body.removeAllViews(); body.addView(lists[next] ?: report); scroll.scrollTo(0, 0)
-            }
+            page = next
+            body.showPage(pages.getValue(next))
             tabs.setPage(next); updateDetect()
             if (visited.add(next)) refreshPage(false)
         }
         fun submit(value: String?) {
             syncRoute()
-            if (searched == null) manualCarrier = results.carrier
             tasks.cancel("entry"); tasks.cancel("exit"); tasks.cancel("search")
             searched = value; if (value == null) edit.setText("")
             visited.remove(QueryPage.REPORT); select(QueryPage.REPORT)
-            ViewCompat.getWindowInsetsController(edit)?.hide(WindowInsetsCompat.Type.ime()); scroll.scrollTo(0, 0)
+            ViewCompat.getWindowInsetsController(edit)?.hide(WindowInsetsCompat.Type.ime()); pages.getValue(QueryPage.REPORT).scrollTo(0, 0)
         }
         returnToNode.setOnClickListener { submit(null) }
         go.setOnClickListener { submit(edit.text.toString().trim().ifEmpty { null }) }
         edit.setOnEditorActionListener { _, id, _ ->
             if (id == EditorInfo.IME_ACTION_SEARCH) { go.performClick(); true } else false
-        }
-        fun setMode(next: Boolean) {
-            if (syncRoute()) { select(QueryPage.REPORT); return }
-            if (searched != null) manualCarrier = next else { results.carrier = next; results.entry = null }
-            tasks.cancel("entry"); tasks.cancel("search")
-            visited.remove(QueryPage.REPORT); select(QueryPage.REPORT)
-        }
-        mode.setOnClickListener {
-            if (carrier()) setMode(false) else AlertDialog.Builder(activity)
-                .setTitle("切换为三网查询？")
-                .setMessage("本次将把待查域名（含节点域名）提交给第三方测点，可能消耗拨测额度。纯 IP 不进行拨测。")
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton("切换并检测") { _, _ -> setMode(true) }.show()
         }
         detect.setOnClickListener { if (syncRoute()) select(page) else refreshPage(true) }
         sheet.setOnDismissListener { scope.cancel() }

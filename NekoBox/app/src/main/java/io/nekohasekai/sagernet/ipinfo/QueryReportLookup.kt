@@ -15,15 +15,13 @@ internal class QueryReportLookup {
     fun snapshot() = section?.let { it.copy(rows = it.rows.map { row -> row.copy(attribution = reports[row.ip]) }) }
         ?: ReportSection(notes = listOf("本次检测失败（查询失败或超时）"))
 
-    suspend fun run(net: QuerySource, name: String?, carrier: Boolean, manual: Boolean,
+    suspend fun run(net: QuerySource, name: String?, manual: Boolean,
         resolved: (ReportSection) -> Unit, attributed: (String, AddressReport?) -> Unit) {
         val literal = name?.let(ReportAddress::literal)
-        val detail = "$name · ${if (carrier) "三网" else "本机 DNS"}"
         val found = when {
             name == null -> ReportSection(notes = listOf(if (manual) "请输入有效 IP 或域名" else "没有已连接的单一节点地址"))
             literal != null -> addressSection("", listOf(literal))
-            carrier -> net.carrierDns(name).section(detail)
-            else -> addressSection(detail, net.addresses(name))
+            else -> RegionalDns.resolve(name, net)
         }
         coroutineContext.ensureActive()
         section = found

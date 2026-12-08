@@ -25,7 +25,6 @@ internal interface QuerySource : ProbeTransport {
     val hasEntry: Boolean get() = route?.let { it.profileId != null } ?: true
     suspend fun server(): String?
     suspend fun addresses(host: String): List<String>
-    suspend fun carrierDns(host: String): CarrierDnsResult = CarrierDns.resolve(host, CarrierDnsSettings.key, this)
     suspend fun report(ip: String?): AddressReport?
 }
 
