@@ -21,6 +21,7 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -72,7 +73,10 @@ internal class DuplicateGroupReviewViews(
     private val context = normalList.context
     private val canvasColor = ContextCompat.getColor(context, R.color.surge_canvas)
     private val summaries = SummaryAdapter(session::openDetail, delete)
-    private val summaryList = makeList(R.id.duplicate_group_result_list).apply { adapter = summaries }
+    private val summaryList = makeList(R.id.duplicate_group_result_list).apply {
+        adapter = summaries
+        itemAnimator = GroupSearchAnimator({ canAnimateContent() && context.pageMotionEnabled() }, { false }, { true })
+    }
     val detailList = makeList(R.id.duplicate_group_detail_list)
     private val message = context.label(16f).apply {
         gravity = Gravity.CENTER
@@ -150,16 +154,41 @@ internal class DuplicateGroupReviewViews(
     private var statusMotion: ValueAnimator? = null
     private var summaryAnchor: DuplicateGroupSession.Anchor? = null
 
+    // AsyncListDiffer may discard an uncommitted delete when Undo submits a newer list.
+    // Hold only visible removals, through their actual layout/animation, not for a timer.
+    private var exitGeneration = 0L
+    private var awaitingExit = false
+    private var afterExit: (() -> Unit)? = null
+
+    private fun cancelExitWait() {
+        exitGeneration++
+        awaitingExit = false
+        afterExit = null
+    }
+
     fun render(state: DuplicateGroupSession.State, searchOpen: Boolean, animate: Boolean = true) {
         // While Configuration owns the screen, keep detail mounted in the retained fragment.
         val showReview = state.showResults || state.detail != null
         val detail = state.detail
         val result = state.result
         val matches = (result as? DuplicateGroupSession.Result.Ready)?.matches.orEmpty()
+        val reviewList = state.showResults && detail == null && result is DuplicateGroupSession.Result.Ready
+        val canWait = reviewList && content === summaryList && animate &&
+            summaryList.canAnimateContent() && context.pageMotionEnabled()
+        if (!canWait && awaitingExit) cancelExitWait()
+        val alreadyWaiting = awaitingExit
+        if (canWait && !awaitingExit && lastMatches !== matches && summaryList.childCount != 0) {
+            val retained = matches.mapTo(HashSet()) { it.primary.id }
+            awaitingExit = (0 until summaryList.childCount).any {
+                summaryList.getChildItemId(summaryList.getChildAt(it)) !in retained
+            }
+        }
+        if (awaitingExit) afterExit = { render(state, searchOpen, animate) }
+        // The last removed holder still needs a visible parent until its exit completes.
         val next = when {
             !showReview -> normalPane
             detail != null -> detailList
-            matches.isNotEmpty() -> summaryList
+            matches.isNotEmpty() || awaitingExit -> summaryList
             else -> status
         }
         val from = content
@@ -173,17 +202,30 @@ internal class DuplicateGroupReviewViews(
         if (changed) finishMotion()
         if (from === summaryList && next === detailList) saveSummaryAnchor()
         content = next
-        if (showReview && lastMatches !== matches) {
+        if (showReview && !alreadyWaiting && lastMatches !== matches) {
             lastMatches = matches
             if (result == DuplicateGroupSession.Result.Scanning) summaryAnchor = null
-            summaries.submitList(matches) { restoreSummaryAnchor() }
+            val generation = exitGeneration
+            summaries.submitList(matches) {
+                restoreSummaryAnchor()
+                // The commit callback precedes RecyclerView's layout and animation dispatch.
+                if (awaitingExit && generation == exitGeneration) summaryList.doOnPreDraw {
+                    summaryList.itemAnimator?.isRunning {
+                        if (awaitingExit && generation == exitGeneration) {
+                            val renderLatest = afterExit
+                            cancelExitWait()
+                            renderLatest?.invoke()
+                        }
+                    }
+                }
+            }
         }
         if (detail != null && adapterMatch !== detail) {
             adapterMatch = detail
             detailList.adapter = createDetailAdapter(detail)
             detailList.scrollToPosition(0)
         }
-        summaries.setDeleting(state.deleting)
+        summaries.setActionsBlocked(state.deleting || state.refreshing, summaryList)
         if (next === status) {
             val scanning = result == DuplicateGroupSession.Result.Scanning
             if (!scanning) message.setText(if (result == DuplicateGroupSession.Result.Failed)
@@ -205,7 +247,7 @@ internal class DuplicateGroupReviewViews(
             }
             toolbar.menu.findItem(R.id.action_duplicate_group_delete_all)?.apply {
                 isVisible = detail == null && matches.isNotEmpty()
-                isEnabled = !state.deleting
+                isEnabled = !state.deleting && !state.refreshing
             }
         }
         if (!changed) return
@@ -357,6 +399,7 @@ internal class DuplicateGroupReviewViews(
     }
 
     fun close() {
+        cancelExitWait()
         stopStatusMotion()
         finishMotion()
         if (content === summaryList) saveSummaryAnchor()
@@ -456,6 +499,10 @@ private class SummaryHolder(val card: MaterialCardView, edit: (Match) -> Unit, d
         val count = context.resources.getQuantityString(R.plurals.duplicate_group_copies, copies, copies)
         val names = match.duplicates.joinToString(" | ") { it.name.duplicateGroupDisplayName() }
         duplicates.text = context.getString(R.string.duplicate_group_summary, count, names)
+        setActionsBlocked(deleting)
+    }
+
+    fun setActionsBlocked(deleting: Boolean) {
         pencil.isEnabled = !deleting
         trash.isEnabled = !deleting
     }
@@ -489,10 +536,16 @@ private class SummaryAdapter(private val edit: (Match) -> Unit, private val dele
 
     override fun onBindViewHolder(holder: SummaryHolder, position: Int) = holder.bind(getItem(position), deleting)
 
-    fun setDeleting(value: Boolean) {
+    override fun onViewAttachedToWindow(holder: SummaryHolder) = holder.setActionsBlocked(deleting)
+
+    fun setActionsBlocked(value: Boolean, list: RecyclerView) {
         if (deleting == value) return
         deleting = value
-        notifyItemRangeChanged(0, itemCount)
+        // A range-wide change races with remove/insert and can cancel their animations.
+        // Cached holders get the current state on attach, even if RecyclerView skips bind.
+        for (i in 0 until list.childCount) {
+            (list.getChildViewHolder(list.getChildAt(i)) as SummaryHolder).setActionsBlocked(value)
+        }
     }
 }
 

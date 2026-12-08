@@ -164,8 +164,168 @@ class DuplicateGroupNavigationInstrumentedTest {
         }
     }
 
+    @Test fun batchExitAndUndoDrawCardFramesBeforeSettling() = verifyRemovalFrames(rapidUndo = false)
+    @Test fun immediateUndoCannotSupersedeTheLastRemovalDiff() = verifyRemovalFrames(rapidUndo = true)
+
+    private fun verifyRemovalFrames(rapidUndo: Boolean) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
+        )
+        val matches = List(if (rapidUndo) 1 else 2) { i ->
+            DuplicateGroupScanner.Match(DuplicateGroupScanner.Member(i + 10L, "Primary $i", 2),
+                listOf(DuplicateGroupScanner.Member(i + 20L, "Copy $i", 1)))
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var review: DuplicateGroupReviewViews
+            lateinit var list: RecyclerView
+            lateinit var status: View
+            fun render(rows: List<DuplicateGroupScanner.Match>, deleting: Boolean = false) = review.render(
+                DuplicateGroupSession.State(result = DuplicateGroupSession.Result.Ready(rows),
+                    showResults = true, deleting = deleting), false,
+            )
+            scenario.onActivity { host ->
+                val root = android.widget.LinearLayout(host).apply { orientation = android.widget.LinearLayout.VERTICAL }
+                val toolbar = androidx.appcompat.widget.Toolbar(host)
+                root.addView(android.widget.FrameLayout(host).apply { addView(toolbar) }, -1, 56)
+                val normal = RecyclerView(host)
+                root.addView(android.widget.FrameLayout(host).apply { addView(normal) }, -1, -1)
+                host.findViewById<ViewGroup>(android.R.id.content).addView(root)
+                review = DuplicateGroupReviewViews(normal, toolbar, host.duplicateGroupSession, { error("No detail") }) {}
+                list = root.findViewById(R.id.duplicate_group_result_list)
+                status = root.findViewById(R.id.duplicate_group_status)
+                render(matches)
+            }
+            await(scenario, "all starting cards laid out") {
+                list.childCount == matches.size && !list.isAnimating && !list.hasPendingAdapterUpdates()
+            }
+            // Disappearing holders are hidden from adapter-position lookups but remain actual
+            // RecyclerView children. Sample both their axes and opacity before each draw.
+            val exits = mutableSetOf<Long>()
+            val entries = mutableSetOf<Long>()
+            var sawEmpty = false
+            val listener = android.view.ViewTreeObserver.OnPreDrawListener {
+                if (status.isShown) sawEmpty = true
+                if (list.isShown) for (i in 0 until list.childCount) {
+                    val card = list.getChildAt(i)
+                    val holder = list.getChildViewHolder(card)
+                    if (card.alpha > 0f && card.alpha < 1f && card.scaleX < 1f && card.scaleY == card.scaleX) {
+                        if (holder.bindingAdapterPosition == RecyclerView.NO_POSITION) exits += holder.itemId
+                        else entries += holder.itemId
+                    }
+                }
+                true
+            }
+            try {
+                scenario.onActivity {
+                    list.viewTreeObserver.addOnPreDrawListener(listener)
+                    render(matches, deleting = true)
+                    render(emptyList())
+                    if (rapidUndo) render(matches)
+                }
+                if (!rapidUndo) {
+                    await(scenario, "last card exit settles into empty result") { status.isShown && list.childCount == 0 }
+                    scenario.onActivity { render(matches) }
+                }
+                await(scenario, "restored cards fully settled") {
+                    list.isShown && list.childCount == matches.size && !list.isAnimating &&
+                        !list.hasPendingAdapterUpdates() && matches.all { match ->
+                            val card = list.findViewHolderForItemId(match.primary.id)?.itemView
+                            card != null && card.alpha == 1f && card.scaleX == 1f && card.scaleY == 1f &&
+                                card.findViewById<View>(R.id.duplicate_group_delete).isEnabled
+                        } && (!rapidUndo || !it.pageMotionEnabled() || entries.isNotEmpty())
+                }
+                scenario.onActivity { host ->
+                    val ids = matches.mapTo(mutableSetOf()) { it.primary.id }
+                    if (host.pageMotionEnabled()) {
+                        assertEquals("All committed removals must shrink and fade", ids, exits)
+                        assertEquals("Each restored card must grow and fade in", ids, entries)
+                        if (rapidUndo) assertFalse("Stale empty pane flashed over Undo", sawEmpty)
+                    } else {
+                        assertTrue(exits.isEmpty() && entries.isEmpty())
+                    }
+                }
+            } finally {
+                scenario.onActivity { list.viewTreeObserver.removeOnPreDrawListener(listener); review.close() }
+            }
+        }
+    }
+
     private data class Family(val primary: Long, val copies: List<Long>) {
         val all get() = listOf(primary) + copies
+    }
+
+    @Test fun confirmedSingleDeleteAndSnackbarUndoKeepOtherCardsMounted() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
+            instrumentation.targetContext.packageName, POST_NOTIFICATIONS,
+        )
+        val groups = SagerDatabase.groupDao
+        val profiles = SagerDatabase.proxyDao
+        val previous = DataStore.selectedGroup
+        val prefix = "UndoMotion-${SystemClock.elapsedRealtimeNanos()}"
+        val created = mutableListOf<Long>()
+        try {
+            var order = groups.nextOrder() ?: 1L
+            val families = List(2) { family ->
+                fun group(count: Int): Long {
+                    val id = groups.createGroup(ProxyGroup(name = "$prefix/$family/$count", userOrder = order++))
+                    created += id
+                    profiles.insert(List(count) { i -> ProxyEntity(groupId = id, userOrder = i + 1L)
+                        .putBean(SOCKSBean().applyDefaultValues().apply {
+                            serverAddress = "192.0.2.${family + 1}"; serverPort = 11000 + i; username = prefix
+                        }) })
+                    return id
+                }
+                Family(group(2), listOf(group(1)))
+            }
+            DataStore.selectedGroup = families[0].primary
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { assertTrue(it.displayFragmentWithId(R.id.nav_group)) }
+                await(scenario, "ordinary Groups toolbar") { findGroups(it)?.view?.isShown == true && !it.pageSlideTransition.isRunning }
+                scenario.onActivity { findGroups(it)!!.toolbar.menu.performIdentifierAction(R.id.action_duplicate_group_scan, 0) }
+                val id = families[0].primary
+                val retained = families[1].primary
+                clickRowControl(scenario, R.id.duplicate_group_result_list, id, R.id.duplicate_group_delete, "delete one family")
+                lateinit var list: RecyclerView
+                var rescannedViaStatus = false
+                var removedRetained = false
+                val observer = object : RecyclerView.AdapterDataObserver() {
+                    override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) {
+                        val adapter = list.adapter!!
+                        if ((0 until adapter.itemCount).none { adapter.getItemId(it) == retained }) removedRetained = true
+                    }
+                }
+                scenario.onActivity { host ->
+                    val page = findGroups(host)!!
+                    list = page.requireView().findViewById(R.id.duplicate_group_result_list)
+                    list.adapter!!.registerAdapterDataObserver(observer)
+                    page.duplicateDeleteConfirmation!!.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+                }
+                val copy = families[0].copies.single()
+                await(scenario, "durable delete Snackbar") { host ->
+                    host.findViewById<View>(com.google.android.material.R.id.snackbar_action)?.isShown == true &&
+                        (host.duplicateGroupSession.state.value.result as? DuplicateGroupSession.Result.Ready)
+                            ?.matches?.none { it.primary.id == id } == true
+                }
+                assertNull(groups.getById(copy))
+                scenario.onActivity { host -> assertTrue(host.findViewById<View>(com.google.android.material.R.id.snackbar_action).performClick()) }
+                await(scenario, "same family restored to the mounted result list") { host ->
+                    if (!list.isShown || host.duplicateGroupSession.state.value.result == DuplicateGroupSession.Result.Scanning) rescannedViaStatus = true
+                    (host.duplicateGroupSession.state.value.result as? DuplicateGroupSession.Result.Ready)
+                        ?.matches?.any { it.primary.id == id && it.duplicates.singleOrNull()?.id == copy } == true &&
+                        (0 until list.adapter!!.itemCount).any { list.adapter!!.getItemId(it) == id } &&
+                        !list.hasPendingAdapterUpdates() && !list.isAnimating
+                }
+                scenario.onActivity { list.adapter!!.unregisterAdapterDataObserver(observer) }
+                assertFalse("Undo must not hide the list behind Scanning", rescannedViaStatus)
+                assertFalse("Undo must not delete and re-add the unaffected row", removedRetained)
+                assertNotNull(groups.getById(copy))
+            }
+        } finally {
+            DataStore.selectedGroup = previous
+            created.forEach { profiles.deleteByGroup(it); groups.deleteById(it) }
+        }
     }
 
     @Test fun tenFamiliesStayLockedAcrossTwelveRoundTripsAndRecreation() {
