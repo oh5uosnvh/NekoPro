@@ -54,6 +54,8 @@ class AppRouteTrafficInstrumentedTest {
         @Volatile var gate: ReplyGate? = null
         val testUrl get() = "http://203.0.113.7:$latencyPort$path"
         val replies = AtomicInteger()
+        val accepted = AtomicInteger()
+        val appConnects = AtomicInteger()
         val rejectedApp = AtomicInteger()
         val rejectedTest = AtomicInteger()
         @Volatile private var online = true
@@ -67,6 +69,7 @@ class AppRouteTrafficInstrumentedTest {
         private val worker = thread(isDaemon = true) {
             while (!listener.isClosed) {
                 val socket = try { listener.accept() } catch (_: IOException) { break }
+                accepted.incrementAndGet()
                 active.add(socket)
                 handlers.execute {
                     try { socket.use { serve(it) } }
@@ -83,6 +86,7 @@ class AppRouteTrafficInstrumentedTest {
             val request = reader.readLine() ?: return
             if (!request.startsWith("CONNECT 203.0.113.7:")) return
             val target = request.substringAfter("CONNECT ").substringBefore(' ')
+            if (target == "203.0.113.7:18080") appConnects.incrementAndGet()
             while (!reader.readLine().isNullOrEmpty()) Unit
             if (!online) {
                 when (target) {
@@ -292,6 +296,31 @@ class AppRouteTrafficInstrumentedTest {
         } catch (e: IOException) { close(); throw e }
     }
 
+    // Return only stage names for the failed fixture flow, never raw core log lines.
+    private fun coreStagesForFailedConnect(error: IOException): String = runCatching {
+        val source = Regex("from /([0-9.]+) \\(port ([0-9]+)\\)").find(error.message.orEmpty())
+            ?: return@runCatching "source unavailable"
+        val endpoint = "${source.groupValues[1]}:${source.groupValues[2]}"
+        val log = java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "neko.log")
+        log.useLines { lines ->
+            var flow: String? = null
+            val stages = linkedSetOf<String>()
+            for (line in lines) {
+                if (line.endsWith("inbound connection from $endpoint")) {
+                    flow = Regex("\\[([0-9]+) [^]]+]").find(line)?.groupValues?.get(1)
+                    stages.clear()
+                    stages += "tun-in"
+                }
+                if (flow == null || "[$flow " !in line) continue
+                if ("found package name:" in line) stages += "owner"
+                if ("outbound connection to 203.0.113.7:18080" in line) stages += "dial-dispatched"
+                if ("connection upload finished" in line) stages += "upload-finished"
+                if ("connection download finished" in line) stages += "download-finished"
+            }
+            stages.joinToString(",").ifEmpty { "no matching TUN log" }
+        }
+    }.getOrDefault("fixture log unavailable")
+
     @Test fun sustainedControlAndGroupUrlTestsPreserveAppTraffic() {
         Node("A-${UUID.randomUUID()}").use { a -> Node("B-${UUID.randomUUID()}", a.path).use { b ->
             withVpnFixture(a) { group, _ ->
@@ -301,7 +330,9 @@ class AppRouteTrafficInstrumentedTest {
                 val store = DataStore.configurationStore
                 val timeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
                 val concurrency = store.getInt("connectionTestConcurrent")
+                val savedLevel = store.getString(Key.LOG_LEVEL)
                 try {
+                    DataStore.logLevel = 3 // include TUN and outbound events for this disposable fixture
                     DataStore.connectionTestTimeoutMs = 60_000
                     DataStore.connectionTestConcurrent = 2
                     withRunningVpn { scenario ->
@@ -311,11 +342,27 @@ class AppRouteTrafficInstrumentedTest {
                             val reader = stream.getInputStream().bufferedReader()
                             out.write("stream\n".toByteArray())
                             var sequence = 0
+                            val previousFreshPorts = mutableSetOf<Int>()
                             fun checkTraffic() {
                                 val n = ++sequence
                                 out.write("$n\n".toByteArray())
                                 assertEquals("Established TCP #$n", "${a.marker} $n", reader.readLine())
-                                appSocket().use { fresh ->
+                                val accepted = a.accepted.get()
+                                val connects = a.appConnects.get()
+                                val freshSocket = try { appSocket() } catch (e: IOException) {
+                                    // Capture evidence BEFORE releasing either suspended HTTP response.
+                                    // Never retry the failing dial or accept a later success in its place.
+                                    val sourcePort = Regex("from /[0-9.]+ \\(port ([0-9]+)\\)")
+                                        .find(e.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                                    val reused = sourcePort?.let { it in previousFreshPorts }
+                                    throw AssertionError("Fresh dial #$n failed after established stream echoed #$n, reused port=$reused. " +
+                                        "A accepts $accepted->${a.accepted.get()}, " +
+                                        "A app CONNECTs $connects->${a.appConnects.get()}, " +
+                                        "B app CONNECTs=${b.appConnects.get()}, core=${coreStagesForFailedConnect(e)}, " +
+                                        "A probe replies=${a.replies.get()}, B probe replies=${b.replies.get()}", e)
+                                }
+                                freshSocket.use { fresh ->
+                                    previousFreshPorts += fresh.localPort
                                     fresh.getOutputStream().write("probe\n".toByteArray())
                                     assertEquals("Fresh TCP #$n", a.marker, fresh.getInputStream().bufferedReader().readLine())
                                 }
@@ -327,6 +374,7 @@ class AppRouteTrafficInstrumentedTest {
                         }
                     }
                 } finally {
+                    store.putString(Key.LOG_LEVEL, savedLevel)
                     store.putString(Key.CONNECTION_TEST_TIMEOUT, timeout)
                     store.putInt("connectionTestConcurrent", concurrency)
                 }
