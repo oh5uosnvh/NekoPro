@@ -147,13 +147,44 @@ class ConfigurationNodeList @JvmOverloads constructor(
     internal var isReleasingCardDrag = false
         private set
 
+    // ItemTouchHelper's platform timeout may arrive after a quick press has closed
+    // search and replaced every holder. Suppress drag for the original DOWN, not
+    // merely for the current UI mode or the holder now underneath the finger.
+    internal var suppressDragOnDown: (() -> Boolean)? = null
+    internal var dragSuppressedForTouch = false
+        private set
+    private var consumeResultTouch = false
+
+    internal fun consumeGlobalResultTouch() {
+        if (dragSuppressedForTouch) consumeResultTouch = true
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            dragSuppressedForTouch = suppressDragOnDown?.invoke() == true
+            consumeResultTouch = false
+        }
         // ItemTouchHelper also enters IDLE if scrolling detaches the selected view.
-        isReleasingCardDrag = event.actionMasked == MotionEvent.ACTION_UP
+        isReleasingCardDrag = !consumeResultTouch && action == MotionEvent.ACTION_UP
         return try {
-            super.dispatchTouchEvent(event)
+            if (!consumeResultTouch) super.dispatchTouchEvent(event)
+            else {
+                // Navigation/rebinding can remove the holder's listener before UP. Finish
+                // its native pressed state (and ItemTouchHelper's stream) with CANCEL only.
+                if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP) {
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+                }
+                true
+            }
         } finally {
             isReleasingCardDrag = false
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragSuppressedForTouch = false
+                consumeResultTouch = false
+            }
         }
     }
 
@@ -299,7 +330,7 @@ internal class NodeCardDragCallback(
     fun cancelGesture() { cancelled = true }
 
     override fun getDragDirs(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int {
-        if (!canStart(viewHolder)) return 0
+        if (list.dragSuppressedForTouch || !canStart(viewHolder)) return 0
         val horizontal = if ((recyclerView.layoutManager as? GridLayoutManager)
                 ?.spanCount == 2) ItemTouchHelper.START or ItemTouchHelper.END else 0
         return ItemTouchHelper.UP or ItemTouchHelper.DOWN or horizontal

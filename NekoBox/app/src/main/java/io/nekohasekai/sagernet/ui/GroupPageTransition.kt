@@ -32,7 +32,6 @@ internal class GroupPageTransition(
     private val isPageReady: (Long) -> Boolean,
     private val pageStatus: (Long) -> String = { "" },
     private val releaseColdTail: (Long) -> Unit,
-    private val canAnimateLocator: (fromId: Long, toId: Long) -> Boolean = { _, _ -> true },
     private val onThumbVisibilityChanged: () -> Unit = {},
     private val durationMs: () -> Int = { pager.context.pageTransitionDurationMs() },
 ) : ViewPager2.OnPageChangeCallback() {
@@ -40,11 +39,7 @@ internal class GroupPageTransition(
         var blocksTouches = false
     }
 
-    private data class Request(val id: Long, val fromLocator: Boolean)
-
-    private companion object {
-        const val LOCATOR_WAIT_MS = 250L
-    }
+    private class Request(val id: Long, val replaceContent: (() -> Unit)? = null)
 
     private val pages = pager.getChildAt(0) as RecyclerView
     private var desired: Request? = null
@@ -67,18 +62,19 @@ internal class GroupPageTransition(
     // Coalesce requests from the same frame and hold only the last stable ID during a visit.
     private val dispatchRequest = Runnable {
         val request = desired
-        if (request != null && !closed && !ignoreAutomaticCallbacks() &&
-            pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) {
-            // Interrupt a readiness wait, not a moving indicator: the next visit must
-            // start at the painted endpoint rather than at an unpainted pager index.
-            if (request.fromLocator && frameGate != null) clearVisit()
-            if (visit == null && desired === request) beginClick(request)
-        }
+        if (request != null && !closed && visit == null && !ignoreAutomaticCallbacks() &&
+            pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) beginClick(request)
     }
 
-    fun request(groupId: Long, fromLocator: Boolean = false) {
+    fun request(groupId: Long) = enqueue(Request(groupId))
+
+    /** Snapshot the old rows before replacing them, including when the destination is this page. */
+    fun requestReplacingContent(groupId: Long, replaceContent: () -> Unit) =
+        enqueue(Request(groupId, replaceContent))
+
+    private fun enqueue(request: Request) {
         if (closed || ignoreAutomaticCallbacks()) return
-        desired = Request(groupId, fromLocator)
+        desired = request
         postRequest()
     }
 
@@ -97,10 +93,8 @@ internal class GroupPageTransition(
         if (target < 0) return
         val origin = pager.currentItem
         val originId = groups.getOrNull(origin) ?: return
-        // A locator may supersede a gated visit after the pager jumped but before
-        // the strip moved. Use the visible selection, not the hidden pager index.
         val stripOrigin = tabs.selectedTabPosition.takeIf { it in groups.indices } ?: origin
-        if (target == origin && target == stripOrigin) {
+        if (request.replaceContent == null && target == origin && target == stripOrigin) {
             settle(target)
             return
         }
@@ -109,19 +103,13 @@ internal class GroupPageTransition(
         tabs.manualCentering = true
         onThumbVisibilityChanged() // Also suppress the thumb in the outgoing snapshot.
         if (visit !== next) return
-        preparePage(id, abs(target - origin) > 1)
-        if (visit !== next) return
         if (!ownsPage(next, originId, origin) || ids().getOrNull(target) != id) {
             finishVisit()
             return
         }
-
-        val duration = durationMs().toLong()
-        // Warm, drawable ⊙ visits keep the regular card overlap. Cold/large visits must
-        // not synchronously redraw the old card tree or tie navigation to hydration.
-        val canCapture = isAligned(origin) && (!request.fromLocator ||
-            (duration > 0L && canAnimateLocator(originId, id)))
-        val cover = if (canCapture) {
+        // A pending layout doesn't invalidate the currently displayed search rows: capture
+        // what is on screen before replaceContent can clear those rows or request another layout.
+        val cover = if (request.replaceContent != null || isAligned(origin)) {
             traced("NekoPro.groupTap.capture") { OutgoingViewport.capture(pager, pages) }
         } else null
         if (visit !== next) {
@@ -135,30 +123,18 @@ internal class GroupPageTransition(
             pages.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             pages.addOnItemTouchListener(blockCoveredPageTouches)
         }
-        if (request.fromLocator && cover == null && duration > 0L && pages.isLaidOut) {
-            // On large/cold jumps animate the live viewport instead of allocating a bitmap.
-            val state = UiPageMotion.ViewState(pages)
-            visualState = state
-            val exit = ValueAnimator.ofFloat(0f, 1f)
-            animator = exit
-            exit.duration = (duration / 2).coerceAtLeast(1L)
-            exit.interpolator = LinearInterpolator()
-            exit.addUpdateListener { state.apply(pages, enter = false, fraction = it.animatedFraction) }
-            exit.doOnEnd {
-                if (visit === next && animator === exit) {
-                    animator = null
-                    state.restore(pages)
-                    visualState = null
-                    if (ownsPage(next, originId, origin) && ids().getOrNull(target) == id) {
-                        jump(next, duration - exit.duration, true)
-                    } else finishVisit()
-                }
-            }
-            exit.start()
-        } else jump(next, duration, request.fromLocator)
+        request.replaceContent?.invoke()
+        if (visit !== next) return
+        preparePage(id, abs(target - origin) > 1)
+        if (visit !== next) return
+        if (!ownsPage(next, originId, origin) || ids().getOrNull(target) != id) {
+            finishVisit()
+            return
+        }
+        jump(next, durationMs().toLong())
     }
 
-    private fun jump(next: Visit, duration: Long, fromLocator: Boolean) {
+    private fun jump(next: Visit, duration: Long) {
         // No smooth scroll (including ViewPager2's distant pre-positioning) for a tap.
         traced("NekoPro.groupTap.jump") { pager.setCurrentItem(next.to, false) }
         if (visit !== next) return
@@ -167,12 +143,10 @@ internal class GroupPageTransition(
         if (outgoing == null) {
             // Let the live RecyclerView bind normally. Don't hold selection or input until
             // a DB result arrives, and never roll back an uncovered jump.
-            if (fromLocator && duration > 0) animateSelection(next, null, duration) else finishVisit()
+            finishVisit()
             return
         }
-        awaitPage(next, next.id, next.to, { isPageReady(next.id) },
-            maxWaitMs = if (fromLocator) LOCATOR_WAIT_MS else NavigationFrameGate.MAX_WAIT_MS,
-            throttleUnreadyFrames = fromLocator, onReady = {
+        awaitPage(next, next.id, next.to, { isPageReady(next.id) }, onReady = {
             val cover = outgoing
             if (duration > 0L && cover != null) {
                 animateSelection(next, cover, duration)
@@ -182,23 +156,21 @@ internal class GroupPageTransition(
             // valid, keep it selected and let its asynchronous list render as data arrives.
             // Rolling back here turns a slow bind into a lost click and a second blocked visit.
             if (ownsPage(next, next.id, next.to)) onPageJumped(next.id)
-            if (visit === next && fromLocator && duration > 0 && ownsPage(next, next.id, next.to)) {
-                uncover(next)
-                animateSelection(next, null, duration)
-            } else if (visit === next) finishVisit()
+            if (visit === next) finishVisit()
         })
     }
 
     private fun animateSelection(
-        pending: Visit, cover: OutgoingViewport?, duration: Long,
+        pending: Visit, cover: OutgoingViewport, duration: Long,
     ) {
         val state = UiPageMotion.ViewState(pages)
         visualState = state
         state.apply(pages, enter = true, fraction = 0f)
         val start = tabs.scrollX
         val distance = tabs.selectionScrollX(pending.to) - start
-        tabs.beginPageSelection(pending.from, pending.to)
-        // Scroll, capsule and label weights share this timeline, even without a card cover.
+        val moveTabs = pending.from != pending.to
+        if (moveTabs) tabs.beginPageSelection(pending.from, pending.to)
+        // Replacing rows in place animates only the viewport, not the selected label.
         val motion = ValueAnimator.ofFloat(0f, 1f)
         animator = motion
         motion.duration = duration
@@ -209,9 +181,11 @@ internal class GroupPageTransition(
                 val fraction = it.animatedFraction
                 val progress = UiPageMotion.progress(fraction)
                 state.apply(pages, enter = true, fraction = fraction)
-                cover?.render(1f - progress)
-                tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
-                tabs.renderPageSelection(progress)
+                cover.render(1f - progress)
+                if (moveTabs) {
+                    tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
+                    tabs.renderPageSelection(progress)
+                }
             }
         }
         motion.doOnEnd {
@@ -230,14 +204,10 @@ internal class GroupPageTransition(
     private fun awaitPage(
         pending: Visit, id: Long, position: Int, ready: () -> Boolean,
         onReady: () -> Unit, onAborted: () -> Unit,
-        maxWaitMs: Long = NavigationFrameGate.MAX_WAIT_MS,
-        throttleUnreadyFrames: Boolean = false,
     ) {
         var lastAligned = false
         var lastReady = false
         val gate = NavigationFrameGate(pager,
-            maxWaitMs = maxWaitMs,
-            throttleUnreadyFrames = throttleUnreadyFrames,
             isValid = { ownsPage(pending, id, position) },
             isReady = {
                 lastAligned = isAligned(position)

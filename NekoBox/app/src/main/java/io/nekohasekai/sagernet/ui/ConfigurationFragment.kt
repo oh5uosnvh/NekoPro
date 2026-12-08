@@ -218,7 +218,11 @@ class ConfigurationFragment @JvmOverloads constructor(
     private val searchBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = topBar.collapseSearch()
     }
-    fun onSearchStateChanged(expanded: Boolean) { searchBackCallback.isEnabled = expanded && !isBrowsingDuplicates }
+    fun onSearchStateChanged(expanded: Boolean) {
+        if (expanded) resultAnchor = null
+        searchBackCallback.isEnabled = expanded && !isBrowsingDuplicates
+        getCurrentGroupFragment()?.adapter?.refreshResultGestures()
+    }
     // Observe the host activity, not tab/navigation hides: backgrounding alone minimizes tests.
     private val hostLifecycleObserver = object : androidx.lifecycle.DefaultLifecycleObserver {
         override fun onStop(owner: androidx.lifecycle.LifecycleOwner) { minimizeActiveLatencyTest() }
@@ -259,7 +263,8 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     override fun onQueryTextChange(query: String): Boolean {
-        onSearchQueryChanged(query)
+        // collapseSearch already restored the group filter before clearing the SearchView text.
+        if (query != searchQueryText) onSearchQueryChanged(query)
         return false
     }
 
@@ -638,12 +643,13 @@ class ConfigurationFragment @JvmOverloads constructor(
         selectedCardScroller?.close()
         selectedCardScroller = null
     }
-    fun requestGroupPage(position: Int, fromLocator: Boolean = false) {
+    fun requestGroupPage(position: Int) {
         if (restoringPager || groupSelection.pendingId != null) return
         val id = adapter.groupList.getOrNull(position)?.id ?: return
+        resultAnchor = null
         tabGroupPopup?.cancelImmediately()
         groupPillMotion?.finish()
-        pageTransition?.request(id, fromLocator)
+        pageTransition?.request(id)
     }
 
     internal fun isDuplicateGroupSettled(id: Long): Boolean =
@@ -720,6 +726,7 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun resetPageTransition() {
+        resultAnchor = null
         pageTransition?.let { groupPager.unregisterOnPageChangeCallback(it); it.close() }
         coldPageId = null
         pageTransition = GroupPageTransition(groupPager, tabLayout,
@@ -727,7 +734,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             ignoreAutomaticCallbacks = {
                 isHidden || restoringPager || groupSelection.pendingId != null || tabLayout.isViewportLocked
             },
-            onDragStarted = { groupPillMotion?.finish() },
+            onDragStarted = { resultAnchor = null; groupPillMotion?.finish() },
             preparePage = { id, distant ->
                 val incoming = groupFragment(id)?.adapter
                 val cold = distant && incoming == null
@@ -735,11 +742,18 @@ class ConfigurationFragment @JvmOverloads constructor(
                 incoming?.ensureLoaded(searchQueryText, searchAcrossGroups)
                 if (searchQueryText.isNotBlank()) searchScope.updateDeleteVisibility(false)
             },
-            onPageJumped = { id -> groupFragment(id)?.adapter?.ensureLoaded(searchQueryText, searchAcrossGroups) },
+            onPageJumped = { id ->
+                groupFragment(id)?.let { page ->
+                    page.adapter?.ensureLoaded(searchQueryText, searchAcrossGroups)
+                    if (page.adapter != null && resultAnchor != null) positionSearchResult(page)
+                }
+            },
             isPageReady = { id ->
-                groupFragment(id)?.adapter?.isPageReady(
-                    searchQueryText, searchAcrossGroups, advanceColdTailIfBlocked = coldPageId == id,
-                ) == true
+                groupFragment(id)?.let { page ->
+                    page.adapter != null && positionSearchResult(page) && page.adapter?.isPageReady(
+                        searchQueryText, searchAcrossGroups, advanceColdTailIfBlocked = coldPageId == id,
+                    ) == true
+                } == true
             },
             pageStatus = { id ->
                 groupFragment(id)?.adapter?.drawGateStatus(searchQueryText, searchAcrossGroups)
@@ -749,14 +763,6 @@ class ConfigurationFragment @JvmOverloads constructor(
                 // Cancelled visits also release their staged rows, independently of selection.
                 if (coldPageId == id) coldPageId = null
                 groupFragment(id)?.adapter?.releaseColdTail()
-            },
-            canAnimateLocator = { fromId, toId ->
-                fun isWarmAndSmall(id: Long): Boolean {
-                    val cards = groupFragment(id)?.adapter ?: return false
-                    return cards.itemCount <= GroupCardLoading.BATCH_SIZE * 3 &&
-                        cards.isPageReady(searchQueryText, searchAcrossGroups)
-                }
-                isWarmAndSmall(fromId) && isWarmAndSmall(toId)
             },
             onThumbVisibilityChanged = ::updatePageThumbVisibility,
             onSettled = { position ->
@@ -884,6 +890,49 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
     }
 
+    internal val globalSearchOpen: Boolean get() = !select && !isBrowsingDuplicates &&
+        searchBackCallback.isEnabled && searchScope.current == SearchScopeController.Scope.GLOBAL
+
+    private data class ResultAnchor(val group: Long, val profile: Long)
+    private var resultAnchor: ResultAnchor? = null
+
+    internal fun revealGlobalSearchResult(profile: ProxyEntity) {
+        if (!globalSearchOpen || restoringPager || groupSelection.pendingId != null ||
+            pageTransition?.isActive != false || !adapter.containsItem(profile.groupId)) return
+        val rows = getCurrentGroupFragment()?.adapter ?: return
+        if (!rows.hasCurrentSearchResult()) return
+        tabGroupPopup?.cancelImmediately()
+        groupPillMotion?.finish()
+        cancelSelectedCardJump()
+        val anchor = ResultAnchor(profile.groupId, profile.id)
+        pageTransition?.requestReplacingContent(anchor.group) {
+            // Only reset the filter after the outgoing search results have been captured.
+            topBar.collapseSearch()
+            resultAnchor = anchor
+        }
+    }
+
+    // Position the actual result in the unfiltered destination under the transition cover.
+    // Cold groups expose their ordered IDs in batches; never scroll using a search index.
+    private fun positionSearchResult(page: GroupFragment): Boolean {
+        val anchor = resultAnchor ?: return true
+        if (page.proxyGroup.id != anchor.group) return true
+        val rows = page.adapter ?: return false
+        if (!rows.hasCurrentUnfilteredResult()) return false
+        val index = rows.configurationIdList.indexOf(anchor.profile)
+        if (index < 0 && rows.awaitingColdRows) {
+            rows.releaseColdTail()
+            return false
+        }
+        resultAnchor = null
+        if (index >= 0 && index !in page.layoutManager.findFirstCompletelyVisibleItemPosition()..
+            page.layoutManager.findLastCompletelyVisibleItemPosition()) {
+            page.layoutManager.scrollToPositionWithOffset(index, 0)
+            return false // Wait for layout and binding at the new anchor before uncovering.
+        }
+        return true
+    }
+
     private fun onSearchQueryChanged(query: String, reusePrepared: Boolean = false) {
         searchQueryText = query
         val current = getCurrentGroupFragment()?.adapter
@@ -900,10 +949,14 @@ class ConfigurationFragment @JvmOverloads constructor(
                 onSearchResultsChanged(it)
             }
         } else current?.filter(query, global)
+        current?.refreshResultGestures()
     }
 
     private fun onSearchResultsChanged(source: GroupFragment.ConfigurationAdapter) {
-        if (getCurrentGroupFragment()?.adapter !== source) return
+        val page = getCurrentGroupFragment() ?: return
+        if (page.adapter !== source) return
+        source.refreshResultGestures()
+        if (resultAnchor != null) positionSearchResult(page)
         searchScope.updateDeleteVisibility(
             !select && !isBrowsingDuplicates && searchQueryText.isNotBlank() && source.hasCurrentSearchResult() &&
                 source.configurationIdList.isNotEmpty(),
@@ -2641,6 +2694,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val cards = checkNotNull(adapter)
                 val animator = NodeCardAnimator()
                 list.itemAnimator = animator
+                list.suppressDragOnDown = { parent?.globalSearchOpen == true }
                 val drag = NodeCardDragCallback(list as ConfigurationNodeList, animator,
                     canStart = { holder -> isEnabled && (holder as? ConfigurationHolder)?.isWaiting == false &&
                         holder.bindingAdapter === cards && cards.canReorder() && parent?.searchQueryText.isNullOrBlank() },
@@ -2686,6 +2740,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             if (::configurationListView.isInitialized) (configurationListView as ConfigurationNodeList).apply {
                 finishLayoutChange()
                 onLatencyIdleChanged = null
+                suppressDragOnDown = null
             }
             adapter?.cancelSearch()
             adapter?.let {
@@ -3000,9 +3055,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                     holder.bindSelection()
                 }
                 holder.attachLatency()
+                holder.refreshResultGesture()
             }
 
             override fun onViewDetachedFromWindow(holder: ConfigurationHolder) {
+                holder.clearResultGesture()
                 holder.detachLatency()
             }
 
@@ -3034,6 +3091,19 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (!query.isGlobal && id != query.groupId) return LongArray(0)
                 return configurationIdList.toLongArray()
             }
+            val awaitingColdRows: Boolean get() = coldStart
+            fun hasCurrentUnfilteredResult() = hasCurrentSearchResult() && appliedSearch?.query == pageQuery("", false)
+            internal fun resultGestureRequest(host: ConfigurationFragment): ProfileSearchGeneration.Request? =
+                appliedSearch?.takeIf { host.globalSearchOpen && searchGeneration.accepts(it) &&
+                    it.query == pageQuery(host.searchQueryText, global = true) }
+
+            internal fun refreshResultGestures() {
+                for (i in 0 until configurationListView.childCount) {
+                    val holder = configurationListView.getChildViewHolder(configurationListView.getChildAt(i))
+                    (holder as? ConfigurationHolder)?.refreshResultGesture()
+                }
+            }
+
             fun hasCurrentSearchResult(): Boolean = appliedSearch?.let { searchGeneration.accepts(it) } == true
             fun cancelSearch() {
                 searchLoading?.cancel()
@@ -3451,7 +3521,47 @@ class ConfigurationFragment @JvmOverloads constructor(
             var isWaiting = true
                 private set
 
+            private var resultPress: QuickLongPress? = null
+            private var pressRequest: ProfileSearchGeneration.Request? = null
+
+            private fun consumeResultTouch() {
+                if (resultPress?.hasActiveTouch == true) {
+                    (configurationListView as ConfigurationNodeList).consumeGlobalResultTouch()
+                }
+            }
+
+            fun clearResultGesture() {
+                consumeResultTouch() // A changed binding must not inherit the old DOWN.
+                resultPress?.unbind()
+                resultPress = null
+                pressRequest = null
+            }
+
+            fun refreshResultGesture() {
+                val host = parentFragment as? ConfigurationFragment
+                val cards = adapter
+                val request = if (host != null && !isWaiting && bindingAdapter === cards &&
+                    view.isAttachedToWindow) cards?.resultGestureRequest(host) else null
+                if (pressRequest === request) return
+                clearResultGesture()
+                if (request == null || host == null || cards == null) return
+                pressRequest = request
+                val id = entity.id
+                val group = entity.groupId
+                resultPress = QuickLongPress(view) {
+                    consumeResultTouch() // Latch before navigation can replace the holder/listener.
+                    if (!isWaiting && view.isAttachedToWindow && view.isShown && bindingAdapter === cards &&
+                        adapter === cards && host.getCurrentGroupFragment() === this@GroupFragment &&
+                        cards.resultGestureRequest(host) === request && cards.configurationIdList.getOrNull(bindingAdapterPosition) == id &&
+                        itemId == id && entity.id == id && entity.groupId == group) {
+                        host.revealGlobalSearchResult(entity)
+                    }
+                    true // Even a stale long press must not fall through to select the node.
+                }
+            }
+
             fun waitForProfile() {
+                clearResultGesture()
                 indexLatency(null)
                 isWaiting = true
                 cardLatency.reset()
@@ -3487,6 +3597,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (parentFragment !is ConfigurationFragment) return
                 val isDualColumn = layoutManager is GridLayoutManager
                 val sameCard = !isWaiting && ::entity.isInitialized && entity.id == proxyEntity.id
+                if (!sameCard || entity.groupId != proxyEntity.groupId) clearResultGesture()
                 if (!sameCard) {
                     cardLatency.reset()
                     trafficBinding.reset()
@@ -3560,6 +3671,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (latencyAttached) indexLatency(entity.id)
                 refreshLatency(force = true, animate = sameCard && latencyAttached)
                 bindActions(proxyEntity, isDualColumn)
+                refreshResultGesture()
             }
 
             fun bindAddress(animate: Boolean, keepMotion: Boolean = false) {

@@ -42,6 +42,7 @@ extra+=,io.nekohasekai.sagernet.ui.GroupTimingStressInstrumentedTest
 extra+=,io.nekohasekai.sagernet.widget.SelectedGroupDeletionMotionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.database.LatencyWriterInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupSearchInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.GlobalSearchCardGestureInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.profile.ChainSettingsInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.ConfigEditorHandleInstrumentedTest
 extra+=,io.nekohasekai.sagernet.utils.CrashShareInstrumentedTest

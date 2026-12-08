@@ -15,6 +15,7 @@ internal class QuickLongPress(
     private val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
     private var bound = true
     private var touching = false
+    internal val hasActiveTouch: Boolean get() = touching
     private var cancelled = false
     private var triggered = false
     private var pointerId = -1

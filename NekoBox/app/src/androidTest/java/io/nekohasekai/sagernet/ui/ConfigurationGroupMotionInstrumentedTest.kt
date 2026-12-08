@@ -181,64 +181,63 @@ class ConfigurationGroupMotionInstrumentedTest {
         }
     }
 
-    @Test fun coldLocatorMovesThePillWithoutCoveringOrWaitingForTheCards() = withFixture { scenario, f ->
-        val weights = mutableListOf<Float>()
+    @Test fun coldDistantSelectionKeepsTheOldCardsUntilTheTargetCanOverlap() = withFixture { scenario, f ->
+        var jumpTime = 0L
         scenario.onActivity {
-            f.allowLocatorCapture = false
-            val target = f.strip.getTabAt(5)!!.customView as GroupTabPill
+            f.onSelected = { if (it == 5) jumpTime = SystemClock.uptimeMillis() }
             f.onFrame = {
-                if (f.transition.isActive) {
-                    assertEquals(0, f.transition.outgoingAlpha)
-                    weights += target.selectionWeight
+                if (jumpTime != 0L && f.pager.currentItem == 5 && !f.ready) {
+                    assertEquals(255, f.transition.outgoingAlpha)
+                    assertEquals(Color.BLUE, f.renderedCenter())
+                    // Stay cold beyond the former locator-only 250ms timeout.
+                    if (SystemClock.uptimeMillis() - jumpTime >= 350L) f.ready = true
                 }
             }
-            f.transition.request(6L, fromLocator = true)
+            f.transition.request(6L) // Shared by the quick picker and the top-bar locator.
         }
         waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
         scenario.onActivity {
-            if (f.expectAnimation) assertTrue("No intermediate pill frames: $weights",
-                weights.filter { it > 0f && it < 1f }.distinct().size >= 2)
-            assertEquals(5, f.strip.selectedTabPosition)
-            f.assertRestored()
-        }
-    }
-
-    @Test fun coldLocatorFadesAndGrowsTheDestinationCardsWithoutACover() = withFixture { scenario, f ->
-        scenario.onActivity {
-            f.allowLocatorCapture = false
-            f.transition.request(6L, fromLocator = true)
-        }
-        waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
-        scenario.onActivity {
-            if (f.expectAnimation) {
-                assertTrue("Old cards never shrank and faded", f.frames.any {
-                    it.page == 0 && it.alpha > 0f && it.alpha < 1f && it.scale < 1f
-                })
-                val destination = f.frames.filter { it.page == 5 }
-                assertTrue("Cold locator destination never fades in: $destination",
-                    destination.any { it.alpha > 0f && it.alpha < 1f })
-                assertTrue("Cold locator destination never grows from its reduced scale: $destination",
-                    destination.any { it.scale < 1f })
-                assertEquals(0, f.transition.outgoingAlpha)
-            }
-            assertEquals(5, f.pager.currentItem)
-            assertEquals(5, f.strip.selectedTabPosition)
-            f.assertRestored()
-        }
-    }
-
-    @Test fun locatorReleasesTheCoverWithoutRollingBackWhenTargetIsNotReady() = withFixture { scenario, f ->
-        var accessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-        scenario.onActivity {
-            accessibility = f.pages.importantForAccessibility
-            f.transition.request(6L, fromLocator = true)
-        }
-        waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
-        scenario.onActivity {
-            assertEquals(5, f.pager.currentItem)
-            assertEquals(5, f.strip.selectedTabPosition)
-            assertEquals(accessibility, f.pages.importantForAccessibility)
+            assertTrue(f.ready)
+            assertEquals(listOf(6L to true), f.preparations)
             assertEquals(listOf(6L), f.released)
+            assertEquals(Color.GREEN, f.renderedCenter())
+            f.assertTap(0, 5)
+        }
+    }
+
+    @Test fun replacingRowsInTheCurrentGroupCapturesBeforeMutationAndOverlapsOnceReady() = withFixture { scenario, f ->
+        var replacements = 0
+        var coveredFrames = 0
+        scenario.onActivity {
+            val tab = f.strip.getTabAt(0)!!.customView as GroupTabPill
+            f.onFrame = {
+                if (f.transition.isActive && replacements > 0) {
+                    assertEquals(0, f.pager.currentItem)
+                    assertEquals(1f, tab.selectionWeight, 0f)
+                    if (!f.ready) {
+                        assertEquals(Color.BLUE, f.renderedCenter())
+                        if (++coveredFrames == 3) f.ready = true
+                    }
+                }
+            }
+            f.transition.requestReplacingContent(1L) {
+                replacements++
+                assertEquals(255, f.transition.outgoingAlpha)
+                f.pages.layoutManager!!.findViewByPosition(0)!!.setBackgroundColor(Color.RED)
+                assertEquals(Color.BLUE, f.renderedCenter())
+            }
+        }
+        waitUntil(scenario) { replacements != 0 && !f.transition.isActive }
+        scenario.onActivity {
+            assertEquals(1, replacements)
+            assertEquals(3, coveredFrames)
+            assertEquals(listOf(1L to false), f.preparations)
+            assertEquals(listOf(1L), f.released)
+            if (f.expectAnimation) assertTrue("Same-page replacement skipped overlap", f.frames.any {
+                it.page == 0 && it.outgoingAlpha in 1..254 && it.outgoingScale < 1f &&
+                    it.alpha > 0f && it.alpha < 1f && it.scale < 1f
+            })
+            assertEquals(Color.RED, f.renderedCenter())
             f.assertRestored()
         }
     }
@@ -263,7 +262,6 @@ class ConfigurationGroupMotionInstrumentedTest {
         val frames = mutableListOf<Frame>()
         var onSelected: (Int) -> Unit = {}
         var onFrame: () -> Unit = {}
-        var allowLocatorCapture = true
         var ready = false
         val readyIds = mutableSetOf<Long>()
         lateinit var transition: GroupPageTransition
@@ -291,7 +289,6 @@ class ConfigurationGroupMotionInstrumentedTest {
             transition = GroupPageTransition(pager, strip, { ids }, { settled.add(it) }, { false },
                 preparePage = { id, distant -> preparations.add(id to distant) },
                 isPageReady = { ready || it in readyIds }, durationMs = { duration }, releaseColdTail = { released.add(it) },
-                canAnimateLocator = { _, _ -> allowLocatorCapture },
                 onThumbVisibilityChanged = {
                     thumbSuppression.add(transition.isActive || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE)
                 })
@@ -311,7 +308,7 @@ class ConfigurationGroupMotionInstrumentedTest {
                     val frame = Frame(pager.currentItem, pages.alpha, pages.scaleX, strip.scrollX,
                         strip.selectedTabPosition, transition.outgoingAlpha, transition.outgoingScale)
                     frames.add(frame)
-                    if (allowLocatorCapture && ready) assertTrue("Both card layers are invisible: $frame", frame.alpha > 0f || frame.outgoingAlpha > 0)
+                    assertTrue("Both card layers are invisible: $frame", frame.alpha > 0f || frame.outgoingAlpha > 0)
                     assertEquals(0f, pages.translationX, 0f)
                     assertTrue(thumbSuppression.last())
                 }
