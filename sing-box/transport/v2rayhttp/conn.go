@@ -62,7 +62,7 @@ func (c *HTTPConn) Read(b []byte) (n int, err error) {
 	}
 	if c.responseCache != nil {
 		n, err = c.responseCache.Read(b)
-		if err == io.EOF {
+		if c.responseCache.IsEmpty() {
 			c.responseCache.Release()
 			c.responseCache = nil
 		}
@@ -114,7 +114,8 @@ func (c *HTTPConn) writeRequest(payload []byte) error {
 }
 
 func (c *HTTPConn) ReaderReplaceable() bool {
-	return c.responseRead
+	// The buffered HTTP response reader may already hold application bytes.
+	return c.responseRead && c.responseCache == nil
 }
 
 func (c *HTTPConn) WriterReplaceable() bool {

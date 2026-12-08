@@ -13,6 +13,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.database.*
+import io.nekohasekai.sagernet.ui.ConfigurationFragment
 import io.nekohasekai.sagernet.ui.MainActivity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -25,6 +26,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -32,30 +37,42 @@ import kotlin.concurrent.thread
  * destination has no HTTP server; a successful marker can only come from the selected node. */
 @RunWith(AndroidJUnit4::class)
 class AppRouteTrafficInstrumentedTest {
-    private class Node(val marker: String) : Closeable {
+    private class ReplyGate : Closeable {
+        val arrived = CountDownLatch(1)
+        private val release = CountDownLatch(1)
+        fun waitForRelease(): Boolean {
+            arrived.countDown()
+            return release.await(55, TimeUnit.SECONDS)
+        }
+        override fun close() = release.countDown()
+    }
+
+    private class Node(val marker: String, val path: String = "/latency/${UUID.randomUUID()}") : Closeable {
         private val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val port get() = listener.localPort
         val latencyPort = 18082
-        val path = "/latency/${UUID.randomUUID()}"
+        @Volatile var gate: ReplyGate? = null
         val testUrl get() = "http://203.0.113.7:$latencyPort$path"
         val replies = AtomicInteger()
         val rejectedApp = AtomicInteger()
         val rejectedTest = AtomicInteger()
         @Volatile private var online = true
-        @Volatile private var active: Socket? = null
+        private val active = ConcurrentHashMap.newKeySet<Socket>()
+        private val handlers = Executors.newFixedThreadPool(6)
 
         // Keep the same listener, profile and proxy port throughout the outage.
-        fun cut() { online = false; active?.close() }
+        fun cut() { online = false; active.forEach { it.close() } }
         fun restore() { online = true }
 
         private val worker = thread(isDaemon = true) {
             while (!listener.isClosed) {
                 val socket = try { listener.accept() } catch (_: IOException) { break }
-                active = socket
-                try {
-                    socket.use { serve(it) }
-                } catch (_: IOException) { /* closed by cut(), peer, or read timeout */ }
-                finally { active = null }
+                active.add(socket)
+                handlers.execute {
+                    try { socket.use { serve(it) } }
+                    catch (_: IOException) { /* cut, peer close, or timeout */ }
+                    finally { active.remove(socket) }
+                }
             }
         }
 
@@ -78,12 +95,20 @@ class AppRouteTrafficInstrumentedTest {
             out.write("HTTP/1.1 200 OK\r\n\r\n".toByteArray())
             when (reader.readLine()) {
                 "probe" -> out.write("$marker\n".toByteArray())
+                "stream" -> if (target == "203.0.113.7:18080") {
+                    socket.soTimeout = 60_000
+                    while (true) {
+                        val sequence = reader.readLine() ?: break
+                        out.write("$marker $sequence\n".toByteArray())
+                    }
+                }
                 "hold" -> {
                     out.write("$marker live\n".toByteArray())
                     if (reader.readLine() == "still live?") out.write("$marker live\n".toByteArray())
                 }
                 "GET $path HTTP/1.1" -> if (target == "203.0.113.7:$latencyPort") {
                     while (!reader.readLine().isNullOrEmpty()) Unit
+                    if (gate?.waitForRelease() == false) return
                     // The real RTT test can issue two GETs. Force a fresh tunnel for each.
                     out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray())
                     replies.incrementAndGet()
@@ -91,7 +116,14 @@ class AppRouteTrafficInstrumentedTest {
             }
         }
 
-        override fun close() { listener.close(); active?.close(); worker.join(4000) }
+        override fun close() {
+            listener.close()
+            worker.join(4000)
+            gate?.close()
+            active.forEach { it.close() }
+            handlers.shutdown()
+            check(handlers.awaitTermination(4, TimeUnit.SECONDS)) { "Fixture handlers still active" }
+        }
     }
 
     private fun awaitMarker(port: Int, expected: String) {
@@ -234,6 +266,110 @@ class AppRouteTrafficInstrumentedTest {
                 checkSameNode(id, scenario)
             }
         } }
+    }
+
+    private fun startGroupBatch(scenario: ActivityScenario<MainActivity>, group: Long) {
+        await("Fixture group is not the displayed URLTest target") {
+            var started = false
+            scenario.onActivity { host ->
+                val page = host.supportFragmentManager.fragments.filterIsInstance<ConfigurationFragment>()
+                    .singleOrNull { it.view?.isShown == true } ?: return@onActivity
+                if (page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id != group) return@onActivity
+                val item = page.toolbar.menu.findItem(R.id.action_url_test_all) ?: return@onActivity
+                assertFalse("Previous batch still owns the token", DataStore.runningTest)
+                assertTrue(page.onMenuItemClick(item))
+                assertTrue("Batch did not acquire token", DataStore.runningTest)
+                started = true
+            }
+            started
+        }
+    }
+
+    private fun appSocket() = Socket().apply {
+        try {
+            connect(InetSocketAddress("203.0.113.7", 18080), 3000)
+            soTimeout = 3000
+        } catch (e: IOException) { close(); throw e }
+    }
+
+    @Test fun sustainedControlAndGroupUrlTestsPreserveAppTraffic() {
+        Node("A-${UUID.randomUUID()}").use { a -> Node("B-${UUID.randomUUID()}", a.path).use { b ->
+            withVpnFixture(a) { group, _ ->
+                val ids = importNodes(group, a, b)
+                assertEquals(2, ids.size)
+                DataStore.selectedProxy = ids.first()
+                val store = DataStore.configurationStore
+                val timeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
+                val concurrency = store.getInt("connectionTestConcurrent")
+                try {
+                    DataStore.connectionTestTimeoutMs = 60_000
+                    DataStore.connectionTestConcurrent = 2
+                    withRunningVpn { scenario ->
+                        awaitControl(scenario, true) { a.replies.get() == 2 }
+                        appSocket().use { stream ->
+                            val out = stream.getOutputStream()
+                            val reader = stream.getInputStream().bufferedReader()
+                            out.write("stream\n".toByteArray())
+                            var sequence = 0
+                            fun checkTraffic() {
+                                val n = ++sequence
+                                out.write("$n\n".toByteArray())
+                                assertEquals("Established TCP #$n", "${a.marker} $n", reader.readLine())
+                                appSocket().use { fresh ->
+                                    fresh.getOutputStream().write("probe\n".toByteArray())
+                                    assertEquals("Fresh TCP #$n", a.marker, fresh.getInputStream().bufferedReader().readLine())
+                                }
+                            }
+                            checkTraffic()
+                            repeat(6) { round ->
+                                runOverlapRound(scenario, group, ids, a, b, round + 1, ::checkTraffic)
+                            }
+                        }
+                    }
+                } finally {
+                    store.putString(Key.CONNECTION_TEST_TIMEOUT, timeout)
+                    store.putInt("connectionTestConcurrent", concurrency)
+                }
+            }
+        } }
+    }
+
+    private fun runOverlapRound(scenario: ActivityScenario<MainActivity>, group: Long, ids: List<Long>,
+                                a: Node, b: Node, round: Int, checkTraffic: () -> Unit) {
+        val dao = SagerDatabase.proxyDao
+        dao.clearTestResults(group) // Require a new persisted result for both nodes every round.
+        val aStart = a.replies.get()
+        val bStart = b.replies.get()
+        ReplyGate().use { batch ->
+            b.gate = batch
+            startGroupBatch(scenario, group)
+            assertTrue("Round $round: B never received a batch GET", batch.arrived.await(20, TimeUnit.SECONDS))
+            // Drain A's two batch samples before arming its gate: only a fresh control query can trip it.
+            await("Round $round: missing batch RTTs on A") { a.replies.get() == aStart + 2 }
+            ReplyGate().use { manual ->
+                a.gate = manual
+                clickControl(scenario)
+                assertTrue("Round $round: control GET did not reach A", manual.arrived.await(10, TimeUnit.SECONDS))
+                checkSameNode(ids.first(), scenario)
+                val end = SystemClock.elapsedRealtime() + 10_000
+                do {
+                    checkTraffic() // No retries. A disconnect or a single misrouted dial fails the round.
+                    SystemClock.sleep(250)
+                } while (SystemClock.elapsedRealtime() < end)
+                assertTrue("Batch ended with a response outstanding", DataStore.runningTest)
+            }
+            awaitControl(scenario, true) { a.replies.get() == aStart + 4 }
+        }
+        await("Round $round: batch did not finish") { !DataStore.runningTest }
+        assertEquals("Round $round: B's completed RTT samples", bStart + 2, b.replies.get())
+        val rows = dao.getByGroup(group)
+        assertEquals(ids.toSet(), rows.map { it.id }.toSet())
+        for (row in rows) {
+            assertTrue("Round $round: unsuccessful batch result for ${row.id} (status=${row.status})",
+                row.status == 1 && row.ping >= 0 && row.error.isNullOrEmpty())
+        }
+        checkSameNode(ids.first(), scenario)
+        checkTraffic() // Same TCP stream also survived ephemeral box teardown.
     }
 
     private fun withVpnFixture(a: Node, test: (Long, MutableList<Long>) -> Unit) {
