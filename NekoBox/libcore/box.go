@@ -112,8 +112,10 @@ type BoxInstance struct {
 	access sync.Mutex
 
 	*box.Box
-	cancel context.CancelFunc
-	state  int
+	lifetime   context.Context // cancelled by Close, including in-flight service probes
+	cancel     context.CancelFunc
+	state      int
+	probeReady atomic.Bool // published after Start succeeds; don't wait on Start/ResetNetwork for a probe
 
 	statsService        atomic.Pointer[v2rayapi.StatsService]
 	selector            *group.Selector
@@ -156,6 +158,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 
 	b = &BoxInstance{
 		Box:                 instance,
+		lifetime:            ctx,
 		cancel:              cancel,
 		pauseManager:        service.FromContext[pause.Manager](ctx),
 		dnsRouter:           service.FromContext[adapter.DNSRouter](ctx),
@@ -206,6 +209,7 @@ func NewTestSingBoxInstance(config string, localTransport LocalDNSTransport) (b 
 
 	b = &BoxInstance{
 		Box:                 instance,
+		lifetime:            ctx,
 		cancel:              cancel,
 		pauseManager:        service.FromContext[pause.Manager](ctx),
 		dnsRouter:           service.FromContext[adapter.DNSRouter](ctx),
@@ -229,7 +233,9 @@ func (b *BoxInstance) Start() (err error) {
 
 	if b.state == boxStateIdle {
 		b.state = boxStateStarted
-		return b.Box.Start()
+		err = b.Box.Start()
+		b.probeReady.Store(err == nil)
+		return err
 	}
 	return errors.New("already started")
 }
@@ -245,6 +251,10 @@ func (b *BoxInstance) Close() (err error) {
 		return nil
 	}
 	b.state = boxStateClosed
+	b.probeReady.Store(false)
+	if b.cancel != nil {
+		b.cancel()
+	}
 
 	// clear main instance
 	mainInstanceAccess.Lock()
@@ -255,9 +265,6 @@ func (b *BoxInstance) Close() (err error) {
 	mainInstanceAccess.Unlock()
 
 	// close box
-	if b.cancel != nil {
-		b.cancel()
-	}
 	if b.Box != nil {
 		b.Box.Close()
 	}
@@ -350,6 +357,12 @@ func UrlTestCancellable(i *BoxInstance, link string, timeout int32, cancellation
 	var instance *box.Box
 	var connectionTracker adapter.ConnectionTracker
 	if i != nil {
+		// A stale service handle must not silently use a direct dialer or a closed outbound.
+		if !i.probeReady.Load() || i.Box == nil || i.lifetime == nil || i.lifetime.Err() != nil {
+			return 0, errors.New("URL test: core not running")
+		}
+		stop := context.AfterFunc(i.lifetime, cancel)
+		defer stop()
 		instance = i.Box
 		if svc := i.statsService.Load(); svc != nil {
 			connectionTracker = svc

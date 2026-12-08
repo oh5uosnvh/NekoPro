@@ -35,8 +35,6 @@ class VpnService : BaseVpnService(),
     override val serviceMode: String get() = Key.MODE_VPN
     override val vpnEstablished: Boolean get() = tunnel.isEstablished
 
-    override var upstreamInterfaceName: String? = null
-
     override suspend fun startProcesses() {
         tunnel.begin()
         DataStore.vpnService = this

@@ -1,0 +1,97 @@
+package io.nekohasekai.sagernet.bg
+
+import io.nekohasekai.sagernet.utils.UnderlaySnapshot
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NetworkRecoveryTest {
+    private class Device(val scope: TestScope, val resetDuration: Long = 0) {
+        val snapshot = UnderlaySnapshot<Int>()
+        val resets = mutableListOf<Long>()
+        val pause = mutableListOf<Boolean>()
+        var networkEnabled = true
+        var wakeEnabled = false
+        val recovery = NetworkRecovery<Int>(scope, { scope.currentTime }, { networkEnabled }, { wakeEnabled }) {
+            resets += scope.currentTime
+            delay(resetDuration)
+        }
+        fun available(n: Int, initial: String? = null) = emit(snapshot.available(n, initial))
+        fun link(n: Int, name: String?) = emit(snapshot.properties(n, name))
+        fun lost(n: Int) = emit(snapshot.lost(n))
+        private fun emit(changed: Boolean) { if (changed) recovery.network(snapshot.network, snapshot.name) }
+        fun idle(value: Boolean) = recovery.idle(value) { pause += it }
+        fun connected() { available(101); link(101, "wlan0"); recovery.started() }
+    }
+
+    @Test fun lossThenReconnectSameNameWaitsForLinkAndResetsOnce() = runTest {
+        val d = Device(this); d.connected()
+        d.lost(101); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.available(102); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.link(102, "wlan0"); advanceUntilIdle()
+        assertEquals(1, d.resets.size)
+        // A confirmed loss matters even when Android reports the same network again.
+        d.lost(102); d.available(102, "wlan0"); advanceUntilIdle()
+        assertEquals(2, d.resets.size)
+    }
+
+    @Test fun makeBeforeBreakSameNameIgnoresLateEventsAndDuplicates() = runTest {
+        val d = Device(this); d.connected()
+        d.available(102); d.lost(101); d.link(101, "rmnet0"); d.link(102, "wlan0")
+        repeat(100) { d.available(102); d.link(102, "wlan0") }
+        advanceUntilIdle(); assertEquals(listOf(500L), d.resets)
+        assertEquals(102, d.snapshot.network); assertEquals("wlan0", d.snapshot.name)
+    }
+
+    @Test fun missingPropertiesAreNotALossButInterfaceRenameIsAChange() = runTest {
+        val d = Device(this); d.connected()
+        d.link(101, null); d.link(101, "wlan0"); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.link(101, "rmnet0"); advanceUntilIdle(); assertEquals(1, d.resets.size)
+    }
+
+    @Test fun idleEdgesAlwaysReachCoreAndWakeResetIsOptIn() = runTest {
+        val d = Device(this); d.connected()
+        d.idle(false); d.idle(true); d.idle(true); d.idle(false); d.idle(false)
+        advanceUntilIdle(); assertEquals(listOf(true, false), d.pause); assertTrue(d.resets.isEmpty())
+        d.networkEnabled = false; d.wakeEnabled = true; d.idle(true); d.idle(false); d.idle(false)
+        advanceUntilIdle(); assertEquals(1, d.resets.size)
+    }
+
+    @Test fun wakeAndReconnectDuringDozeCoalesceWithBurstyChanges() = runTest {
+        val d = Device(this); d.connected(); d.wakeEnabled = true
+        d.idle(true); d.available(102, "rmnet0"); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.idle(false); advanceTimeBy(100); d.available(103, "wlan0"); advanceUntilIdle()
+        assertEquals(listOf(600L), d.resets)
+        repeat(12) { d.available(200 + it, "wlan0"); advanceTimeBy(100) }; advanceUntilIdle()
+        assertEquals(listOf(600L, 3600L), d.resets)
+    }
+
+    @Test fun lossDuringSettleOrWakeOfflineNeverResetsUntilUsableAgain() = runTest {
+        val d = Device(this); d.connected(); d.wakeEnabled = true
+        d.available(102, "wlan0"); advanceTimeBy(200); d.lost(102); d.idle(true); d.idle(false)
+        advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.available(103); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.link(103, "wlan0"); advanceUntilIdle(); assertEquals(1, d.resets.size)
+    }
+
+    @Test fun settingOffAndStoppedGenerationNeverReset() = runTest {
+        val d = Device(this); d.connected(); d.available(102, "wlan0"); d.networkEnabled = false
+        advanceUntilIdle(); d.available(103, "wlan0"); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+        d.networkEnabled = true; d.available(104, "wlan0"); d.recovery.stop()?.join(); advanceUntilIdle()
+        d.available(105, "wlan0"); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
+    }
+
+    @Test fun handoverDuringStartupWaitsForRunningCore() = runTest {
+        val d = Device(this); d.available(101, "wlan0"); d.available(102, "rmnet0")
+        advanceUntilIdle(); assertTrue(d.resets.isEmpty()); d.recovery.started(); advanceUntilIdle()
+        assertEquals(1, d.resets.size)
+    }
+
+    @Test fun lastHandoverDuringSlowResetIsNotDroppedOrRunConcurrently() = runTest {
+        val d = Device(this, 5000); d.connected(); d.available(102, "rmnet0"); advanceTimeBy(501)
+        d.available(103, "wlan0"); advanceUntilIdle(); assertEquals(listOf(500L, 5500L), d.resets)
+    }
+}

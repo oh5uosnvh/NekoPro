@@ -87,8 +87,8 @@ class SagerNet : Application(),
                 runCatching {
                     java.io.File(cacheDir, "share_backup").listFiles()?.forEach { it.delete() }
                 }
-                DefaultNetworkListener.start(this) {
-                    underlyingNetwork = it
+                DefaultNetworkListener.start(this) { network, _ ->
+                    underlyingNetwork = network
                 }
 
                 updateNotificationChannels()

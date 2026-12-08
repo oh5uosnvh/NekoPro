@@ -81,15 +81,7 @@ class BaseService {
                 // Action.SWITCH_WAKE_LOCK -> runOnDefaultDispatcher { service.switchWakeLock() }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val activeProxy = proxy?.takeIf { it.isInitialized() }
-                        if (SagerNet.power.isDeviceIdleMode) {
-                            activeProxy?.box?.sleep()
-                        } else {
-                            activeProxy?.box?.wake()
-                            if (DataStore.wakeResetConnections) {
-                                Libcore.resetAllConnections(true)
-                            }
-                        }
+                        if (state == State.Connected) updateIdleState()
                     }
                 }
 
@@ -105,6 +97,16 @@ class BaseService {
                 else -> service.stopRunner()
             }
         }
+        internal var recovery: NetworkRecovery<android.net.Network>? = null
+
+        @android.annotation.TargetApi(23)
+        internal fun updateIdleState() {
+            val active = proxy?.takeIf { it.isInitialized() } ?: return
+            recovery?.idle(SagerNet.power.isDeviceIdleMode) { idle ->
+                if (idle) active.box.sleep() else active.box.wake()
+            }
+        }
+
         var closeReceiverRegistered = false
 
         val binder = Binder(this)
@@ -116,7 +118,17 @@ class BaseService {
         @Volatile
         var pendingRestart = false
 
+        /** Detach first, then join any in-flight native reset before closing/replacing the core. */
+        internal fun detachNetwork(): Job? {
+            val active = recovery ?: return null
+            recovery = null
+            DefaultNetworkListener.stop(service)
+            SagerNet.underlyingNetwork = null
+            return active.stop()
+        }
+
         fun close() {
+            detachNetwork()
             serviceJob.cancel()
         }
 
@@ -284,11 +296,7 @@ class BaseService {
             } finally {
                 val lock = wakeLock
                 wakeLock = null
-                try {
-                    lock?.release()
-                } finally {
-                    runOnDefaultDispatcher { DefaultNetworkListener.stop(this) }
-                }
+                lock?.release()
             }
         }
 
@@ -310,7 +318,9 @@ class BaseService {
             data.changeState(State.Stopping)
             data.generation++
 
+            val resetJob = data.detachNetwork()
             val stopping = data.serviceScope.launch(start = CoroutineStart.LAZY) {
+                resetJob?.join()
                 data.connectingJob?.cancelAndJoin() // ensure stop connecting first
                 // run blocking teardown off the main thread
                 // Never strand State.Stopping if native close or plugin teardown fails.
@@ -345,30 +355,18 @@ class BaseService {
             // TODO NEW save app stats?
         }
 
-        // networks
-        var upstreamInterfaceName: String?
-
         suspend fun preInit() {
-            DefaultNetworkListener.start(this) { network ->
-                val link = network?.let { SagerNet.connectivity.getLinkProperties(it) }
-                if (network == null || link == null) {
-                    SagerNet.underlyingNetwork = null
-                    upstreamInterfaceName = null
-                    DataStore.vpnService?.updateUnderlyingNetwork()
-                } else {
+            val recovery = NetworkRecovery<android.net.Network>(data.serviceScope, SystemClock::elapsedRealtime,
+                { DataStore.networkChangeResetConnections }, { DataStore.wakeResetConnections }) {
+                withContext(Dispatchers.IO) { Libcore.resetAllConnections(true) }
+            }
+            data.recovery = recovery
+            DefaultNetworkListener.start(this) { network, interfaceName ->
+                if (network != SagerNet.underlyingNetwork) {
                     SagerNet.underlyingNetwork = network
                     DataStore.vpnService?.updateUnderlyingNetwork()
-                    val oldName = upstreamInterfaceName
-                    if (oldName != link.interfaceName) {
-                        upstreamInterfaceName = link.interfaceName
-                    }
-                    if (oldName != null && upstreamInterfaceName != null && oldName != upstreamInterfaceName) {
-                        Logs.d("Network changed: $oldName -> $upstreamInterfaceName")
-                        if (DataStore.networkChangeResetConnections) {
-                            Libcore.resetAllConnections(true)
-                        }
-                    }
                 }
+                recovery.network(network, interfaceName)
             }
         }
 
@@ -499,6 +497,8 @@ class BaseService {
                     }
                     verifyStartup()
                     data.changeState(State.Connected)
+                    if (Build.VERSION.SDK_INT >= 23) data.updateIdleState()
+                    data.recovery?.started()
                 } catch (_: CancellationException) { // if the job was cancelled, it is canceller's responsibility to call stopRunner
                 } catch (_: UnknownHostException) {
                     stopRunner(false, getString(R.string.invalid_server))
