@@ -65,19 +65,6 @@ fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_An
             }
         }
 
-        // idle session management
-        bean.idleSessionCheckInterval.blankAsNull()?.let {
-            idle_session_check_interval = it
-        }
-        bean.idleSessionTimeout.blankAsNull()?.let {
-            idle_session_timeout = it
-        }
-        if (bean.minIdleSession != null && bean.minIdleSession!! > 0) {
-            min_idle_session = bean.minIdleSession!!
-        }
-        bean.clientMetadata.blankAsNull()?.let {
-            client_metadata = it
-        }
     }
 }
 
@@ -115,9 +102,7 @@ fun AnyTLSBean.toUri(): String {
 }
 
 internal fun AnyTLSBean.canUseAnyTLSUri(): Boolean = certificateSha256.isNullOrBlank() &&
-    certificates.isNullOrBlank() && echConfig.isNullOrBlank() &&
-    idleSessionCheckInterval.isNullOrBlank() && idleSessionTimeout.isNullOrBlank() &&
-    (minIdleSession ?: 0) == 0 && clientMetadata.isNullOrBlank()
+    certificates.isNullOrBlank() && echConfig.isNullOrBlank()
 
 private val ANYTLS_SCHEME_REGEX = Regex("^anytls://", RegexOption.IGNORE_CASE)
 

@@ -169,7 +169,7 @@ class GroupExportTest {
         val trojan = TrojanBean().endpoint("Trojan").apply { password = "fixture#trojan" }
         val http = HttpBean().endpoint("HTTP").apply { username = "user"; password = "fixture#http" }
         val tuic = TuicBean().endpoint("TUIC").apply { uuid = fixtureUuid; token = "fixture#tuic" }
-        val anyTls = AnyTLSBean().endpoint("AnyTLS").apply { password = "fixture#anytls"; idleSessionTimeout = "45s" }
+        val anyTls = AnyTLSBean().endpoint("AnyTLS").apply { password = "fixture#anytls" }
         val result = GroupYamlExport.build(listOf(vmess, vless, hy2, trojan, http, tuic, anyTls))
         assertEquals(0, result.omitted)
         val nodes = proxies(read(result))
@@ -186,7 +186,10 @@ class GroupExportTest {
         assertEquals("000001", nodes[2]["password"])
         assertEquals("salamander fixture", nodes[2]["obfs-password"])
         assertEquals(listOf("trojan", "http", "tuic", "anytls"), nodes.drop(3).map { it["type"] })
-        assertEquals(45, nodes.last()["idle-session-timeout"])
+        assertEquals("fixture#anytls", nodes.last()["password"])
+        for (key in listOf("idle-session-timeout", "idle-session-check-interval", "min-idle-session", "client-metadata")) {
+            assertFalse(nodes.last().containsKey(key))
+        }
         // Optional parser smoke fixture for local verification with Mihomo -t.
         System.getProperty("group.export.fixture")?.let { java.io.File(it).writeText(checkNotNull(result.document)) }
     }

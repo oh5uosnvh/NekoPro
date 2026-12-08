@@ -417,4 +417,6 @@
     <string name="backup_summary">如果路由規則不與設定檔一起備份，則自訂出站將丟失。</string>
     <string name="backup_not_file">不是一個備份檔案，預計 .json，但 %s</string>
     <string name="packet_encoding">封包編碼</string>
+    <string name="hide_from_recent_apps">從最近任務中隱藏</string>
+    <string name="hide_from_recent_apps_summary">應用在後臺執行時，在最近任務中隱藏</string>
 </resources>

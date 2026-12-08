@@ -168,7 +168,7 @@ internal object SubscriptionEditorFormat {
     ): Draft = when (draft.format) {
         Format.YAML -> {
             val source = readYaml(draft.text)
-            Draft(writeLinks(source.nodes, allowLocalEnvelope = true, allowNekoEch = true), Format.LINKS,
+            Draft(writeLinks(source.nodes, allowNekoEch = true), Format.LINKS,
                 bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides.filterValues { it == null })))
         }
         Format.LINKS -> {

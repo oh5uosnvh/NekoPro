@@ -4695,14 +4695,6 @@ public class SingBoxOptions {
 
         public String password;
 
-        public String idle_session_check_interval;
-
-        public String idle_session_timeout;
-
-        public Integer min_idle_session;
-
-        public String client_metadata;
-
     }
 
     public static class Endpoint extends SingBoxOption {

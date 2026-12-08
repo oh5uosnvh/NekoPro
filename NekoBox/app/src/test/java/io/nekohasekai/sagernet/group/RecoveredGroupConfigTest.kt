@@ -11,7 +11,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RecoveredGroupConfigTest {
-    @Test fun recoversAll92ShadowsocksAndAnyTlsNodesWithTheirTlsAndSessionSettings() = runBlocking {
+    @Test fun recoversAll92ShadowsocksAndPinnedAnyTlsNodesWithTheirCustomConfig() = runBlocking {
         val rows = anyTlsGroup()
         val lines = verifyRoundTrip(rows)
         assertEquals(92, lines.size)
@@ -86,8 +86,6 @@ class RecoveredGroupConfigTest {
                 password = "fixture"
                 sni = "tls.example"
                 certificateSha256 = "a".repeat(64)
-                idleSessionTimeout = "45s"
-                minIdleSession = 2
                 customConfigJson = """{"route":{"final":"direct"}}"""
                 initializeDefaultValues()
             }))

@@ -377,15 +377,6 @@ internal object GroupYamlExport {
         strings("alpn", bean.alpn)
         if (bean.allowInsecure == true) this["skip-cert-verify"] = true
         this["client-fingerprint"] = bean.utlsFingerprint?.trim()?.takeIf { it.isNotBlank() } ?: "chrome"
-        text("client-metadata", bean.clientMetadata)
-        bean.minIdleSession?.takeIf { it > 0 }?.let { this["min-idle-session"] = it }
-        for ((key, value) in mapOf(
-            "idle-session-check-interval" to bean.idleSessionCheckInterval,
-            "idle-session-timeout" to bean.idleSessionTimeout,
-        )) {
-            if (value.isNullOrBlank()) continue
-            this[key] = value.trim().removeSuffix("s").toIntOrNull()?.takeIf { it >= 0 } ?: return false
-        }
         return true
     }
 

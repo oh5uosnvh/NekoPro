@@ -272,6 +272,7 @@ class MainActivity : ThemedActivity(),
 
     override fun onPostResume() {
         super.onPostResume()
+        applyRecentTaskExclusion(DataStore.hideFromRecentApps)
         pageNavigationResumed = true
         activeToolbarFragment()?.let(::updateBottomBarVisibility)
         if (activeToolbarFragment() is GroupFragment && !pageSlideTransition.isRunning) {
@@ -917,6 +918,9 @@ class MainActivity : ThemedActivity(),
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         when (key) {
+            Key.HIDE_FROM_RECENT_APPS -> runOnUiThread {
+                if (!isDestroyed && !isFinishing) applyRecentTaskExclusion(DataStore.hideFromRecentApps)
+            }
             Key.SERVICE_MODE -> onBinderDied()
             Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                 if (DataStore.serviceState.canStop) {

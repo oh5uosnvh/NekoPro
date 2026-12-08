@@ -91,7 +91,6 @@ class AnyTLSCertificateRegressionTest {
             assertEquals("", recovered.utlsFingerprint)
             assertEquals("legacy name", recovered.name)
             assertEquals("custom", recovered.customOutboundJson)
-            assertEquals(if (version == 1) "30s" else "", recovered.idleSessionCheckInterval)
             val browser = readLegacy(version, "chrome")
             assertEquals("chrome", browser.utlsFingerprint)
             assertEquals("", browser.certificateSha256)
@@ -114,6 +113,25 @@ class AnyTLSCertificateRegressionTest {
             deserializeFromBuffer(ByteBufferInput(data))
             initializeDefaultValues()
         }
+    }
+
+    @Test
+    fun legacyV3SessionSlotsAreConsumedAndRewrittenEmptyWithoutShiftingTheTail() {
+        fun frame(legacy: Boolean) = ByteBufferOutput(512).apply {
+            writeInt(3); writeString("example.com"); writeInt(443)
+            writeString("pass"); writeString("tls.example"); writeString("h2")
+            writeString(""); writeString("chrome"); writeBoolean(false); writeString("")
+            writeString(if (legacy) "20s" else ""); writeString(if (legacy) "30s" else "")
+            writeInt(if (legacy) 2 else 0); writeString(if (legacy) "metadata" else "")
+            writeString(""); writeString("fixture-public-key"); writeString("01ab")
+            writeInt(1); writeString("legacy name"); writeString("custom"); writeString("")
+        }.toBytes()
+        val bean = AnyTLSBean().apply { deserializeFromBuffer(ByteBufferInput(frame(true))); initializeDefaultValues() }
+        assertEquals("fixture-public-key", bean.realityPubKey)
+        assertEquals("01ab", bean.realityShortId)
+        assertEquals("custom", bean.customOutboundJson)
+        val rewritten = ByteBufferOutput(512).apply { bean.serializeToBuffer(this) }.toBytes()
+        org.junit.Assert.assertArrayEquals(frame(false), rewritten)
     }
 
     @Test

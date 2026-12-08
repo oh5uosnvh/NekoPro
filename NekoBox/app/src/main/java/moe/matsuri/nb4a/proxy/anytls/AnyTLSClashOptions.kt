@@ -17,11 +17,3 @@ internal fun AnyTLSBean.readClashRealityOptions(raw: Any) {
     }
     require(!realityPubKey.isNullOrBlank()) { "AnyTLS reality-opts requires a public-key" }
 }
-
-internal fun anyTLSClashSessionDuration(raw: Any): String {
-    val value = raw.toString().trim()
-    // Clash's numeric fields are seconds; sing-box expects a unit-bearing duration.
-    val seconds = value.toLongOrNull() ?: return value
-    require(seconds >= 0) { "AnyTLS idle session duration must not be negative" }
-    return "${seconds}s"
-}

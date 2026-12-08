@@ -1284,14 +1284,6 @@ object RawUpdater : GroupUpdater() {
 
                                         "certificate" -> bean.certificates = rawVal.toString()
                                         "reality-opts" -> bean.readClashRealityOptions(rawVal)
-                                        "idle-session-check-interval" -> bean.idleSessionCheckInterval =
-                                            moe.matsuri.nb4a.proxy.anytls.anyTLSClashSessionDuration(rawVal)
-                                        "idle-session-timeout" -> bean.idleSessionTimeout =
-                                            moe.matsuri.nb4a.proxy.anytls.anyTLSClashSessionDuration(rawVal)
-                                        "min-idle-session" -> bean.minIdleSession = requireNotNull(
-                                            rawVal.toString().toIntOrNull()?.takeIf { it >= 0 }
-                                        ) { "AnyTLS min-idle-session must be a non-negative integer" }
-                                        "client-metadata" -> bean.clientMetadata = rawVal.toString()
                                         "sni", "server-name" -> bean.sni = rawVal.toString()
                                         "skip-cert-verify", "insecure", "allow-insecure" -> verifyFlags.add(
                                             rawVal.toString().equals("true", ignoreCase = true) || rawVal.toString() == "1"

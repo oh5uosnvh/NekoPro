@@ -14,10 +14,6 @@ class AnyTLSBean : AbstractBean() {
     @JvmField var utlsFingerprint: String? = null
     @JvmField var allowInsecure: Boolean? = null
     @JvmField var echConfig: String? = null
-    @JvmField var idleSessionCheckInterval: String? = null
-    @JvmField var idleSessionTimeout: String? = null
-    @JvmField var minIdleSession: Int? = null
-    @JvmField var clientMetadata: String? = null
     @JvmField var certificateSha256: String? = null
     @JvmField var realityPubKey: String? = null
     @JvmField var realityShortId: String? = null
@@ -31,10 +27,6 @@ class AnyTLSBean : AbstractBean() {
         if (utlsFingerprint == null) utlsFingerprint = ""
         if (allowInsecure == null) allowInsecure = false
         if (echConfig == null) echConfig = ""
-        if (idleSessionCheckInterval == null) idleSessionCheckInterval = ""
-        if (idleSessionTimeout == null) idleSessionTimeout = ""
-        if (minIdleSession == null) minIdleSession = 0
-        if (clientMetadata == null) clientMetadata = ""
         if (certificateSha256 == null) certificateSha256 = ""
         if (realityPubKey == null) realityPubKey = ""
         if (realityShortId == null) realityShortId = ""
@@ -45,8 +37,8 @@ class AnyTLSBean : AbstractBean() {
         output.writeString(password); output.writeString(sni); output.writeString(alpn)
         output.writeString(certificates); output.writeString(utlsFingerprint)
         output.writeBoolean(allowInsecure ?: false); output.writeString(echConfig)
-        output.writeString(idleSessionCheckInterval); output.writeString(idleSessionTimeout)
-        output.writeInt(minIdleSession ?: 0); output.writeString(clientMetadata)
+        // Keep the v1-v3 wire slots so old databases, backups and readers stay aligned.
+        output.writeString(""); output.writeString(""); output.writeInt(0); output.writeString("")
         output.writeString(certificateSha256)
         output.writeString(realityPubKey); output.writeString(realityShortId)
     }
@@ -57,10 +49,7 @@ class AnyTLSBean : AbstractBean() {
         certificates = input.readString(); utlsFingerprint = input.readString()
         allowInsecure = input.readBoolean(); echConfig = input.readString()
         if (version >= 1) {
-            idleSessionCheckInterval = input.readString()
-            idleSessionTimeout = input.readString()
-            minIdleSession = input.readInt()
-            clientMetadata = input.readString()
+            input.readString(); input.readString(); input.readInt(); input.readString()
         }
         certificateSha256 = if (version >= 2) {
             input.readString()

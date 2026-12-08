@@ -68,6 +68,7 @@ object Key {
     const val GLOBAL_ALLOW_INSECURE = "globalAllowInsecure"
 
     const val ACQUIRE_WAKE_LOCK = "acquireWakeLock"
+    const val HIDE_FROM_RECENT_APPS = "hideFromRecentApps"
 
     const val ALLOW_INSECURE_ON_REQUEST = "allowInsecureOnRequest"
     const val ALLOW_FAKETCP_ROOT = "allowFakeTcpRoot"

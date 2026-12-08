@@ -8,6 +8,7 @@ import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
 import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.File
+import java.net.URI
 import kotlinx.coroutines.runBlocking
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import moe.matsuri.nb4a.proxy.config.ConfigBean
@@ -82,15 +83,16 @@ class SubscriptionEditorFormatTest {
         assertTrue(SubscriptionEditorFormat.hasNekoSpecificLink("$link\nsn://anytls?fixture"))
     }
 
-    @Test fun automaticEchCanCoexistWithNativePinnedNodes() = runBlocking {
+    @Test fun automaticEchDoesNotPermitOtherLossyNodesOrUniversalFallback() = runBlocking {
         val source = automaticEchYaml + "\n" + """
               - {type: anytls, name: Pinned, server: pin.example, port: 443, password: pass,
                  fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'}
         """.trimIndent().prependIndent("  ")
         val draft = SubscriptionEditorFormat.open(source)
-        val links = convert(draft)
-        assertTrue(links.text.trimEnd().lines().last().startsWith("sn://"))
-        assertEquals(source, convert(links).text)
+        val failure = runCatching { convert(draft) }.exceptionOrNull()
+        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
+        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
+        assertEquals(source, SubscriptionEditorFormat.prepare(draft).text)
     }
 
     private val yaml = """
@@ -209,9 +211,19 @@ class SubscriptionEditorFormatTest {
         """.trimIndent()
         val opened = SubscriptionEditorFormat.open(source)
         val before = RawUpdater.validateEditableConfig(source)
-        val after = parseConfigNodeLinks(convert(opened).text)
-        assertEquals(before.size, after.size)
-        assertTrue(before.zip(after).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+        // Explicit conversion must represent every private option without a local envelope or fail atomically.
+        val result = runCatching { convert(opened) }
+        val after = result.getOrNull()?.let { links ->
+            assertFalse(links.text.lineSequence().any { it.startsWith("sn://", ignoreCase = true) })
+            parseConfigNodeLinks(links.text).also { nodes ->
+                assertEquals(before.size, nodes.size)
+                assertTrue(before.zip(nodes).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
+            }
+        } ?: run {
+            assertTrue(result.exceptionOrNull() is SubscriptionEditorFormat.UnsupportedConversion)
+            assertEquals(source, SubscriptionEditorFormat.prepare(opened).text)
+            before
+        }
         assertTrue((after[0] as VMessBean).isX365)
         assertEquals("key%2Bkeep#viewTurbo", (after[1] as ShadowsocksBean).password)
         assertEquals("separate", (after[2] as TrojanBean).mpw)
@@ -230,7 +242,9 @@ class SubscriptionEditorFormatTest {
         assertEquals(3, JsonParser.parseString(node.config).asJsonObject["pre_connect"].asInt)
         assertTrue(runCatching { RawUpdater.parseSubscription(yamlDraft.text) }.isFailure)
         assertEquals(node, parseConfigNodeLinks(oppa.text).single())
-        assertEquals(node, parseConfigNodeLinks(convert(yamlDraft).text).single())
+        val failure = runCatching { convert(yamlDraft) }.exceptionOrNull()
+        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
+        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
     }
 
     @Test fun rejectsPartialInputsRatherThanDeletingNodes() = runBlocking {
@@ -339,15 +353,42 @@ class SubscriptionEditorFormatTest {
         }.isFailure)
     }
 
-    @Test fun fortyOneSessionNodesRoundTripThroughNativeLinks() = runBlocking {
+    @Test fun fortyOneAnyTlsUrisIgnoreRetiredSessionOptionsButKeepTlsAndCredentials() = runBlocking {
+        val retired = setOf("idle-session-timeout", "idle-session-check-interval", "min-idle-session", "client-metadata")
         val yaml = "proxies:\n" + (1..41).joinToString("\n") { i ->
-            "  - {type: anytls, name: Node$i, server: node$i.example, port: 443, password: sample, idle-session-timeout: 30s, idle-session-check-interval: 20s, min-idle-session: 2}"
+            "  - {type: anytls, name: Node$i, server: node$i.example, port: 8443, password: 'p:a@ss+#%$i', " +
+                "sni: tls$i.example, alpn: [h2, http/1.1], client-fingerprint: firefox, skip-cert-verify: true, " +
+                "idle-session-timeout: 30s, idle-session-check-interval: 20s, min-idle-session: 2, client-metadata: legacy}"
         }
         val draft = SubscriptionEditorFormat.open(yaml)
         val links = convert(draft)
-        assertEquals(41, links.text.lines().count { it.startsWith("sn://") })
-        assertEquals(41, parseConfigNodeLinks(links.text).size)
-        assertEquals(yaml, convert(links).text)
+        assertEquals(Format.LINKS, links.format)
+        val lines = links.text.lines().filter(String::isNotBlank)
+        assertEquals(41, lines.size)
+        lines.forEachIndexed { index, line ->
+            val uri = URI(line)
+            assertEquals("anytls", uri.scheme)
+            assertEquals("node${index + 1}.example", uri.host)
+            assertEquals(8443, uri.port)
+            assertEquals("p:a@ss+#%${index + 1}", uri.userInfo)
+            val keys = uri.query.split('&').map { it.substringBefore('=') }
+            assertTrue("Node${index + 1} contains a retired option", keys.none { it in retired })
+        }
+        // Reparse the links without their original YAML: nothing may supply missing TLS fields.
+        val parsed = parseConfigNodeLinks(links.text)
+        assertEquals(41, parsed.size)
+        parsed.forEachIndexed { index, node ->
+            val bean = node as AnyTLSBean
+            assertEquals("Node${index + 1}", bean.name)
+            assertEquals("p:a@ss+#%${index + 1}", bean.password)
+            assertEquals("tls${index + 1}.example", bean.sni)
+            assertEquals("h2,http/1.1", bean.alpn)
+            assertEquals("firefox", bean.utlsFingerprint)
+            assertEquals(true, bean.allowInsecure)
+        }
+        val standalone = proxyRows(convert(links.copy(yamlContext = null)).text)
+        assertEquals(41, standalone.size)
+        assertTrue(standalone.all { row -> row.keys.none { it in retired } })
     }
 
     private fun root(text: String): Map<String, Any?> = Yaml().load(text)

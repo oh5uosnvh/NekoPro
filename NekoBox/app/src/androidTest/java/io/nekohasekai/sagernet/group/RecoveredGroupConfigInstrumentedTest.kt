@@ -212,7 +212,6 @@ class RecoveredGroupConfigInstrumentedTest {
                 serverAddress = "anytls.example"
                 serverPort = 443
                 password = "fixture"
-                idleSessionTimeout = "30s"
                 certificateSha256 = "a".repeat(64)
                 customOutboundJson = """{"udp_fragment":true}"""
                 initializeDefaultValues()
