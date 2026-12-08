@@ -203,6 +203,30 @@ class ConfigurationGroupMotionInstrumentedTest {
         }
     }
 
+    @Test fun coldLocatorFadesAndGrowsTheDestinationCardsWithoutACover() = withFixture { scenario, f ->
+        scenario.onActivity {
+            f.allowLocatorCapture = false
+            f.transition.request(6L, fromLocator = true)
+        }
+        waitUntil(scenario) { f.settled.lastOrNull() == 5 && !f.transition.isActive }
+        scenario.onActivity {
+            if (f.expectAnimation) {
+                assertTrue("Old cards never shrank and faded", f.frames.any {
+                    it.page == 0 && it.alpha > 0f && it.alpha < 1f && it.scale < 1f
+                })
+                val destination = f.frames.filter { it.page == 5 }
+                assertTrue("Cold locator destination never fades in: $destination",
+                    destination.any { it.alpha > 0f && it.alpha < 1f })
+                assertTrue("Cold locator destination never grows from its reduced scale: $destination",
+                    destination.any { it.scale < 1f })
+                assertEquals(0, f.transition.outgoingAlpha)
+            }
+            assertEquals(5, f.pager.currentItem)
+            assertEquals(5, f.strip.selectedTabPosition)
+            f.assertRestored()
+        }
+    }
+
     @Test fun locatorReleasesTheCoverWithoutRollingBackWhenTargetIsNotReady() = withFixture { scenario, f ->
         var accessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         scenario.onActivity {
@@ -287,7 +311,7 @@ class ConfigurationGroupMotionInstrumentedTest {
                     val frame = Frame(pager.currentItem, pages.alpha, pages.scaleX, strip.scrollX,
                         strip.selectedTabPosition, transition.outgoingAlpha, transition.outgoingScale)
                     frames.add(frame)
-                    assertTrue("Both card layers are invisible: $frame", frame.alpha > 0f || frame.outgoingAlpha > 0)
+                    if (allowLocatorCapture && ready) assertTrue("Both card layers are invisible: $frame", frame.alpha > 0f || frame.outgoingAlpha > 0)
                     assertEquals(0f, pages.translationX, 0f)
                     assertTrue(thumbSuppression.last())
                 }

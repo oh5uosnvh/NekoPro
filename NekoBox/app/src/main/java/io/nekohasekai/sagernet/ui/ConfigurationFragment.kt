@@ -175,7 +175,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     internal fun refreshNodeSelection() {
         if (view == null) return
-        nodeCardSelection = currentNodeSelection()
+        val next = currentNodeSelection()
+        if (::nodeCardSelection.isInitialized && nodeCardSelection == next) return
+        nodeCardSelection = next
         childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach {
             it.adapter?.refreshNodeSelection(nodeCardSelection)
         }
@@ -2390,6 +2392,8 @@ class ConfigurationFragment @JvmOverloads constructor(
             }
         }
 
+        override suspend fun onTrafficBatch(rows: Map<Long, TrafficData>) = Unit
+
         override suspend fun onUpdated(data: TrafficData) = Unit
 
         override suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean) = Unit
@@ -3344,29 +3348,30 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
 
-            override suspend fun onUpdated(data: TrafficData) {
-                try {
-                    onMainDispatcher {
-                        if (!isAdded) return@onMainDispatcher
-                        val index = configurationIdList.indexOf(data.id)
-                        if (index < 0) return@onMainDispatcher
-                        val latestEntity = configurationList[data.id]
-                        if (latestEntity != null) {
-                            latestEntity.rx = data.rx
-                            latestEntity.tx = data.tx
-                        }
-                        val holder = layoutManager.findViewByPosition(index)
-                            ?.let { configurationListView.getChildViewHolder(it) } as? ConfigurationHolder
-                        if (holder != null && !holder.isWaiting && holder.entity.id == data.id) {
-                            holder.entity.rx = data.rx
-                            holder.entity.tx = data.tx
-                            holder.bindTraffic(holder.entity)
+            override suspend fun onTrafficBatch(rows: Map<Long, TrafficData>) {
+                onMainDispatcher {
+                    if (view == null || adapter !== this@ConfigurationAdapter) return@onMainDispatcher
+                    // A holder may share the cached entity or survive that entity's eviction.
+                    // Update it first so a cached write cannot mask a real label change.
+                    boundHolders.keys.forEach { holder ->
+                        if (!holder.isWaiting) rows[holder.entity.id]?.let { data ->
+                            if (holder.entity.rx != data.rx || holder.entity.tx != data.tx) {
+                                holder.entity.rx = data.rx
+                                holder.entity.tx = data.tx
+                                holder.bindTraffic(holder.entity)
+                            }
                         }
                     }
-                } catch (e: Exception) {
-                    Logs.w(e)
+                    rows.forEach { (id, data) ->
+                        configurationList[id]?.let { row ->
+                            row.rx = data.rx
+                            row.tx = data.tx
+                        }
+                    }
                 }
             }
+
+            override suspend fun onUpdated(data: TrafficData) = onTrafficBatch(mapOf(data.id to data))
 
             override suspend fun onRemoved(groupId: Long, profileId: Long) {
                 configurationListView.post {

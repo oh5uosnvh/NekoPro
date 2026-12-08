@@ -47,15 +47,10 @@ class ServiceProbeTest {
     }
     @Test fun catalogCoversBothBettboxSectionsAndKeepsUnknownDistinctFromBlocked() = runTest {
         assertEquals(9, QueryService.values().count { it.page == QueryPage.AI })
-        assertEquals(12, QueryService.values().count { it.page == QueryPage.STREAMING })
+        assertEquals(listOf("Netflix", "Disney+", "YouTube", "YouTube Music", "Spotify", "TikTok", "iQIYI", "Crunchyroll"),
+            QueryService.values().filter { it.page == QueryPage.STREAMING }.map { it.label })
         for (service in QueryService.values()) assertEquals(service.label, ProbeStatus.UNKNOWN,
             ServiceProbe.check(service, Fixture { null }).status)
-        assertEquals(ProbeStatus.BLOCKED, ServiceProbe.check(QueryService.MYTVSUPER, Fixture {
-            response(it, 200, """{"supported_country":false,"country_code":"US"}""") }).status)
-        assertEquals(ProbeStatus.UNKNOWN, ServiceProbe.check(QueryService.MYTVSUPER, Fixture {
-            response(it, 200, "{}") }).status)
-        assertEquals(ProbeStatus.AVAILABLE, ServiceProbe.check(QueryService.HOYTV, Fixture {
-            response(it, 200, headers = mapOf("content-type" to "application/vnd.apple.mpegurl")) }).status)
     }
     @Test fun noGenericLoginOrErrorPageAsPremiumSuccess() = runTest {
         val f = Fixture { response(it, 200, "<html>sign in</html>") }

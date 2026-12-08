@@ -8,6 +8,8 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ktx.getColorAttr
@@ -42,6 +44,7 @@ internal object IpQueryDialog {
         }, -1, editorDp(48))
         var page = QueryPage.REPORT
         var searched: String? = null
+        var foreground = true
         val visited = mutableSetOf<QueryPage>()
         lateinit var select: (QueryPage) -> Unit
         val tabs = QueryTabs(this, primary) { select(it) }
@@ -78,28 +81,31 @@ internal object IpQueryDialog {
             val card = QueryReportCard(this@with, title, section.detail)
             section.notes.forEach(card::note)
             val slots = section.rows.associate { row -> row.ip to card.address(row.ip, compact, manual).also {
-                if (!pending) it(row.attribution)
+                if (!pending || row.attribution != null) it(row.attribution)
             } }
             container.render(card)
             return slots
         }
-        fun lookup(target: QuerySource, manual: Boolean, host: suspend () -> String?, save: (ReportSection) -> Unit) {
+        fun lookup(target: QuerySource, manual: Boolean, host: suspend () -> String?, previous: ReportSection? = null, save: (ReportSection) -> Unit) {
             val container = if (manual) search else entry
             val title = if (manual) "搜索结果" else "入口 IP"
-            val lookup = QueryReportLookup()
+            val lookup = QueryReportLookup(previous)
             var slots = emptyMap<String, (AddressReport?) -> Unit>()
             container.message(title, "查询中…")
             // DNS simulation plus four-at-a-time IP attribution needs a batch-sized deadline.
             tasks.run(if (manual) "search" else "entry", 90_000L, {
                 val final = lookup.snapshot()
                 render(container, title, final, !manual, manual)
+                if (final.rows.isNotEmpty()) save(final)
             }) {
                 lookup.run(target, host(), manual, {
                     slots = render(container, title, it, !manual, manual, pending = true)
-                }, { ip, result -> slots[ip]?.invoke(result) })
+                    if (it.rows.isNotEmpty()) save(it)
+                }, { ip, result ->
+                    slots[ip]?.invoke(result)
+                })
                 val completed = lookup.snapshot()
-                // A failed attribution is retryable; do not turn null rows into permanent cache hits.
-                if (completed.isCompleteAttribution()) save(completed)
+                if (completed.rows.isNotEmpty()) save(completed)
             }
         }
         fun refreshPage(force: Boolean) {
@@ -134,8 +140,8 @@ internal object IpQueryDialog {
             }
             if (target.hasEntry) {
                 val saved = data.entry
-                if (saved != null) render(entry, "入口 IP", saved, compact = true)
-                else lookup(target, false, target::server) { data.entry = it }
+                if (saved?.isCompleteAttribution() == true && saved.notes.isEmpty()) render(entry, "入口 IP", saved, compact = true)
+                else lookup(target, false, target::server, saved) { data.entry = it }
             }
         }
         fun syncRoute(): Boolean {
@@ -152,7 +158,7 @@ internal object IpQueryDialog {
             page = next
             body.showPage(pages.getValue(next))
             tabs.setPage(next); updateDetect()
-            if (visited.add(next)) refreshPage(false)
+            if (foreground && visited.add(next)) refreshPage(false)
         }
         fun submit(value: String?) {
             syncRoute()
@@ -167,7 +173,24 @@ internal object IpQueryDialog {
             if (id == EditorInfo.IME_ACTION_SEARCH) { go.performClick(); true } else false
         }
         detect.setOnClickListener { if (syncRoute()) select(page) else refreshPage(true) }
-        sheet.setOnDismissListener { scope.cancel() }
+        val visibility = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    foreground = false
+                    // Completed pages stay bound. Resume only pages interrupted by leaving the app.
+                    if (tasks.busy("exit") || tasks.busy("entry") || tasks.busy("search")) visited.remove(QueryPage.REPORT)
+                    lists.forEach { (tab, list) -> if (list.services.any { tasks.busy(it.name) }) visited.remove(tab) }
+                    tasks.cancelAll()
+                }
+                Lifecycle.Event.ON_START -> if (!foreground) {
+                    foreground = true
+                    select(page)
+                }
+                else -> Unit
+            }
+        }
+        activity.lifecycle.addObserver(visibility)
+        sheet.setOnDismissListener { activity.lifecycle.removeObserver(visibility); scope.cancel() }
         sheet.show(); select(QueryPage.REPORT)
         scope.launch { QueryRouteChanges.revisions.collect { if (syncRoute()) select(page) } }
         sheet

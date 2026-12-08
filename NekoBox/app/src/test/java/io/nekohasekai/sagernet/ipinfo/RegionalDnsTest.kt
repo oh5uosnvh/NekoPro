@@ -32,6 +32,20 @@ class RegionalDnsTest {
         assertEquals(listOf("8.8.8.8", "1.1.1.1"), section.rows.map { it.ip })
         assertTrue(section.notes.isEmpty())
     }
+    @Test fun reopeningPartialEntryOnlyRequestsMissingAttribution() = runTest {
+        val source = Source()
+        val complete = AddressReport("8.8.8.8", "US", "", "", "", "", "", "", null, "")
+        val partial = ReportSection("edge.example.net", rows = listOf(ReportRow(complete.ip, complete), ReportRow("1.1.1.1")))
+        val lookup = QueryReportLookup(partial)
+        lookup.run(source, partial.detail, false, { assertEquals(complete, it.rows.first().attribution) }, { _, _ -> })
+        assertEquals(listOf("1.1.1.1"), source.reports)
+        assertTrue(source.local.isEmpty())
+        assertTrue(source.requests.isEmpty())
+        val changed = QueryReportLookup(partial)
+        changed.run(source, "different.example.net", false, {}, { _, _ -> })
+        assertEquals(18, source.requests.size)
+        assertTrue(complete.ip in source.reports)
+    }
     @Test fun queuedIpAttributionGetsItsOwnTimeoutBudget() = runTest {
         val many = object : Source() {
             override suspend fun addresses(host: String) = (1..7).map { "8.8.8.$it" }

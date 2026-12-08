@@ -9,8 +9,6 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.*
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -97,13 +95,14 @@ internal class QueryNetwork : QuerySource {
     }
 
     override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =
-        request(url, follow, head, limit, null)
-    override suspend fun postJson(url: String, payload: String, limit: Long): ProbeReply? =
-        request(url, false, false, limit, payload)
-    private suspend fun request(url: String, follow: Boolean, head: Boolean, limit: Long, payload: String?): ProbeReply? {
+        execute(Request.Builder().url(url).header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9").apply { if (head) head() }.build(), follow, limit)
+
+    override suspend fun fetchService(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =
+        execute(serviceRequest(url, head), follow, limit)
+
+    private suspend fun execute(request: Request, follow: Boolean, limit: Long): ProbeReply? {
         val http = client ?: return null
-        val request = Request.Builder().url(url).header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-            .header("Accept-Language", "en-US,en;q=0.9").apply { if (payload != null) post(payload.toRequestBody("application/json".toMediaType())) else if (head) head() }.build()
         val call = (if (follow) http else http.newBuilder().followRedirects(false).build()).newCall(request)
         return awaitLatencyCallback(call::cancel) { done -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)

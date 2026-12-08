@@ -891,6 +891,13 @@ class MainActivity : ThemedActivity(),
         }
     }
 
+    override fun cbTrafficBatch(stats: List<TrafficData>) {
+        lifecycleScope.launch {
+            val rows = stats.associateBy { it.id }
+            ProfileManager.iterator { onTrafficBatch(rows) }
+        }
+    }
+
     override fun cbSelectorUpdate(id: Long) {
         val old = DataStore.selectedProxy
         DataStore.selectedProxy = id
@@ -905,10 +912,7 @@ class MainActivity : ThemedActivity(),
                 }
             }
         }
-        runOnDefaultDispatcher {
-            ProfileManager.postUpdate(old, true)
-            ProfileManager.postUpdate(id, true)
-        }
+        // The preference listeners already update selection and action locks on bound cards.
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {

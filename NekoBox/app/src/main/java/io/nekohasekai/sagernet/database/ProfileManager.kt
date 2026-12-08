@@ -18,6 +18,9 @@ object ProfileManager {
     interface Listener {
         suspend fun onAdd(profile: ProxyEntity)
         suspend fun onTrafficCleared(groupId: Long) = Unit
+        suspend fun onTrafficBatch(rows: Map<Long, TrafficData>) {
+            rows.values.forEach { onUpdated(it) }
+        }
         suspend fun onUpdated(data: TrafficData)
         suspend fun onUpdated(profile: ProxyEntity, noTraffic: Boolean)
         suspend fun onRemoved(groupId: Long, profileId: Long)

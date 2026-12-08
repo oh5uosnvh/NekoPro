@@ -135,7 +135,27 @@ internal class GroupPageTransition(
             pages.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             pages.addOnItemTouchListener(blockCoveredPageTouches)
         }
-        jump(next, duration, request.fromLocator)
+        if (request.fromLocator && cover == null && duration > 0L && pages.isLaidOut) {
+            // On large/cold jumps animate the live viewport instead of allocating a bitmap.
+            val state = UiPageMotion.ViewState(pages)
+            visualState = state
+            val exit = ValueAnimator.ofFloat(0f, 1f)
+            animator = exit
+            exit.duration = (duration / 2).coerceAtLeast(1L)
+            exit.interpolator = LinearInterpolator()
+            exit.addUpdateListener { state.apply(pages, enter = false, fraction = it.animatedFraction) }
+            exit.doOnEnd {
+                if (visit === next && animator === exit) {
+                    animator = null
+                    state.restore(pages)
+                    visualState = null
+                    if (ownsPage(next, originId, origin) && ids().getOrNull(target) == id) {
+                        jump(next, duration - exit.duration, true)
+                    } else finishVisit()
+                }
+            }
+            exit.start()
+        } else jump(next, duration, request.fromLocator)
     }
 
     private fun jump(next: Visit, duration: Long, fromLocator: Boolean) {
@@ -169,10 +189,12 @@ internal class GroupPageTransition(
         })
     }
 
-    private fun animateSelection(pending: Visit, cover: OutgoingViewport?, duration: Long) {
-        val state = cover?.let { UiPageMotion.ViewState(pages) }
+    private fun animateSelection(
+        pending: Visit, cover: OutgoingViewport?, duration: Long,
+    ) {
+        val state = UiPageMotion.ViewState(pages)
         visualState = state
-        state?.apply(pages, enter = true, fraction = 0f)
+        state.apply(pages, enter = true, fraction = 0f)
         val start = tabs.scrollX
         val distance = tabs.selectionScrollX(pending.to) - start
         tabs.beginPageSelection(pending.from, pending.to)
@@ -186,7 +208,7 @@ internal class GroupPageTransition(
             traced("NekoPro.groupTap.animate") {
                 val fraction = it.animatedFraction
                 val progress = UiPageMotion.progress(fraction)
-                state?.apply(pages, enter = true, fraction = fraction)
+                state.apply(pages, enter = true, fraction = fraction)
                 cover?.render(1f - progress)
                 tabs.scrollTo(start + (distance * progress).roundToInt(), 0)
                 tabs.renderPageSelection(progress)

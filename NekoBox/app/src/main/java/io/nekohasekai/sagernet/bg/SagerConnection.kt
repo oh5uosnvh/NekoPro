@@ -42,6 +42,7 @@ class SagerConnection(
 
         fun cbSpeedUpdate(stats: SpeedDisplayData) {}
         fun cbTrafficUpdate(data: TrafficData) {}
+        fun cbTrafficBatch(stats: List<TrafficData>) { stats.forEach(::cbTrafficUpdate) }
         fun cbSelectorUpdate(id: Long) {}
 
         fun stateChanged(state: BaseService.State, profileName: String?, msg: String?)
@@ -81,6 +82,7 @@ class SagerConnection(
             }
             override fun cbSpeedUpdate(stats: SpeedDisplayData) = dispatch { callback?.cbSpeedUpdate(stats) }
             override fun cbTrafficUpdate(stats: TrafficData) = dispatch { callback?.cbTrafficUpdate(stats) }
+            override fun cbTrafficBatch(stats: List<TrafficData>) = dispatch { callback?.cbTrafficBatch(stats) }
             override fun cbSelectorUpdate(id: Long) = dispatch { callback?.cbSelectorUpdate(id) }
             override fun missingPlugin(profileName: String, pluginName: String) =
                 dispatch { callback?.missingPlugin(profileName, pluginName) }
