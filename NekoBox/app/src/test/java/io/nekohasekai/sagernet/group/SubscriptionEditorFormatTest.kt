@@ -80,15 +80,15 @@ class SubscriptionEditorFormatTest {
         assertTrue(SubscriptionEditorFormat.hasAutomaticEchLink("$link?type=xhttp&neko-ech=auto#Fixture"))
     }
 
-    @Test fun automaticEchDoesNotPermitOtherLossyNodesOrUniversalFallback() = runBlocking {
+    @Test fun automaticEchCanCoexistWithNativePinnedNodes() = runBlocking {
         val source = automaticEchYaml + "\n" + """
               - {type: anytls, name: Pinned, server: pin.example, port: 443, password: pass,
                  fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'}
         """.trimIndent().prependIndent("  ")
         val draft = SubscriptionEditorFormat.open(source)
-        val failure = runCatching { convert(draft) }.exceptionOrNull() as SubscriptionEditorFormat.UnsupportedConversion
-        assertEquals(1, failure.count)
-        assertEquals(source, SubscriptionEditorFormat.prepare(draft).text)
+        val links = convert(draft)
+        assertTrue(links.text.trimEnd().lines().last().startsWith("sn://"))
+        assertEquals(source, convert(links).text)
     }
 
     private val yaml = """
@@ -207,20 +207,9 @@ class SubscriptionEditorFormatTest {
         """.trimIndent()
         val opened = SubscriptionEditorFormat.open(source)
         val before = RawUpdater.validateEditableConfig(source)
-        // A private node may use a local envelope when opening or pasting existing links,
-        // but an explicit conversion to standard links must either preserve all four or fail.
-        val result = runCatching { convert(opened) }
-        val after = result.getOrNull()?.let { links ->
-            assertFalse(links.text.contains("sn://"))
-            parseConfigNodeLinks(links.text).also { nodes ->
-                assertEquals(before.size, nodes.size)
-                assertTrue(before.zip(nodes).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
-            }
-        } ?: run {
-            assertTrue(result.exceptionOrNull() is SubscriptionEditorFormat.UnsupportedConversion)
-            assertEquals(source, opened.text)
-            RawUpdater.validateEditableConfig(SubscriptionEditorFormat.prepare(opened).text)
-        }
+        val after = parseConfigNodeLinks(convert(opened).text)
+        assertEquals(before.size, after.size)
+        assertTrue(before.zip(after).all { (a, b) -> SubscriptionEditorFormat.sameNode(a, b) })
         assertTrue((after[0] as VMessBean).isX365)
         assertEquals("key%2Bkeep#viewTurbo", (after[1] as ShadowsocksBean).password)
         assertEquals("separate", (after[2] as TrojanBean).mpw)
@@ -239,9 +228,7 @@ class SubscriptionEditorFormatTest {
         assertEquals(3, JsonParser.parseString(node.config).asJsonObject["pre_connect"].asInt)
         assertTrue(runCatching { RawUpdater.parseSubscription(yamlDraft.text) }.isFailure)
         assertEquals(node, parseConfigNodeLinks(oppa.text).single())
-        val failure = runCatching { convert(yamlDraft) }.exceptionOrNull()
-        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
-        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
+        assertEquals(node, parseConfigNodeLinks(convert(yamlDraft).text).single())
     }
 
     @Test fun rejectsPartialInputsRatherThanDeletingNodes() = runBlocking {
@@ -350,18 +337,15 @@ class SubscriptionEditorFormatTest {
         }.isFailure)
     }
 
-    @Test fun anyTlsCertificatePinRejectsTheWholeStandardLinkConversion() = runBlocking {
-        val pinned = """
-            proxies:
-              - {type: socks5, name: First, server: node.example, port: 1080}
-              - {type: anytls, name: Pinned, server: pin.example, port: 443, password: pass,
-                 fingerprint: '0000000000000000000000000000000000000000000000000000000000000000'}
-        """.trimIndent()
-        val draft = SubscriptionEditorFormat.open(pinned)
-        val failure = runCatching { convert(draft) }.exceptionOrNull()
-        assertTrue(failure is SubscriptionEditorFormat.UnsupportedConversion)
-        assertEquals(1, (failure as SubscriptionEditorFormat.UnsupportedConversion).count)
-        assertEquals(pinned, SubscriptionEditorFormat.prepare(draft).text)
+    @Test fun fortyOneSessionNodesRoundTripThroughNativeLinks() = runBlocking {
+        val yaml = "proxies:\n" + (1..41).joinToString("\n") { i ->
+            "  - {type: anytls, name: Node$i, server: node$i.example, port: 443, password: sample, idle-session-timeout: 30s, idle-session-check-interval: 20s, min-idle-session: 2}"
+        }
+        val draft = SubscriptionEditorFormat.open(yaml)
+        val links = convert(draft)
+        assertEquals(41, links.text.lines().count { it.startsWith("sn://") })
+        assertEquals(41, parseConfigNodeLinks(links.text).size)
+        assertEquals(yaml, convert(links).text)
     }
 
     private fun root(text: String): Map<String, Any?> = Yaml().load(text)

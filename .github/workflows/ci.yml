@@ -125,7 +125,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
-      NEKOPRO_ARM64_CANDIDATE: ${{ github.ref == 'refs/heads/feat/cardstyle-73-arm64' }}
+      NEKOPRO_ARM64_CANDIDATE: ${{ github.ref == 'refs/heads/feat/cardstyle-73-arm64' || github.ref == 'refs/heads/feat/mg14-routing-candidate' }}
     permissions:
       contents: write
       actions: read
