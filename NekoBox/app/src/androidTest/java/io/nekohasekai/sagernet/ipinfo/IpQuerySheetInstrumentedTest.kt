@@ -129,25 +129,29 @@ class IpQuerySheetInstrumentedTest {
             override suspend fun report(ip: String?): AddressReport {
                 assertNull(ip)
                 reports++
-                gate.await()
+                // The first request stays pending until ON_STOP cancels it. The restarted
+                // request can finish immediately, without waiting on an idle-sync callback.
+                if (reports == 1) gate.await()
                 return AddressReport("9.9.9.9", "US", "", "", "", "", "", "", null, "")
             }
         }
         lateinit var sheet: LargeEditorSheet
         fun action() = sheet.window!!.decorView.tree().filterIsInstance<QueryAction>().single()
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
-            scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture } }
             try {
                 scenario.onActivity {
+                    sheet = IpQueryDialog.show(it) { fixture }
                     assertEquals(1, reports)
                     assertEquals("检测中", action().contentDescription)
                     assertFalse(action().isEnabled)
+                    // ActivityScenario waits for the main queue to idle before moving state.
+                    // Stop only this fixture's looping decoration while its HTTP result is held.
+                    action().getChildAt(0).clearAnimation()
                 }
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
                 scenario.onActivity {
                     assertEquals(2, reports)
-                    gate.complete(Unit)
                 }
                 waitUntil {
                     var ready = false

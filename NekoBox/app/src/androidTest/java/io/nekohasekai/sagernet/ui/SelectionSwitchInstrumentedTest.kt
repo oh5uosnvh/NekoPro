@@ -152,7 +152,8 @@ class SelectionSwitchInstrumentedTest {
                     assertEquals("Previous listener ran during bind", 0, bindEvents)
                     assertSettled(toggle, true)
                     assertEquals(after.name, toggle.contentDescription)
-                    assertTrue(toggle.performClick())
+                    assertTrue("Bound route switch accepts clicks", toggle.isEnabled && toggle.isClickable)
+                    toggle.performClick() // CompoundButton toggles before dispatching an optional OnClickListener.
                     assertFalse(after.enabled)
                     assertFalse(toggle.isChecked)
                     true
