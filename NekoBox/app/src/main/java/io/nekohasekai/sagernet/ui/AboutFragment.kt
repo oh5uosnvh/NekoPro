@@ -30,7 +30,6 @@ import libcore.Libcore
 import moe.matsuri.nb4a.plugin.Plugins
 import androidx.core.net.toUri
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.DataStore
 import moe.matsuri.nb4a.utils.Util
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,7 +73,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                             MaterialAboutActionItem.Builder()
                                 .icon(R.drawable.ic_baseline_update_24)
                                 .text(R.string.app_version)
-                                .subText(SagerNet.appVersionNameForDisplay)
+                                .subText(AppUpdatePolicy.projectVersion(BuildConfig.VERSION_NAME))
                                 .setOnClickAction {
                                     openBrowser(context ?: activityContext, AppUpdatePolicy.REPOSITORY_URL)
                                 }
@@ -83,7 +82,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                             MaterialAboutActionItem.Builder()
                                 .icon(R.drawable.ic_baseline_update_24)
                                 .text(R.string.check_update_release)
-                                .subText("${AppUpdatePolicy.REPOSITORY_OWNER}/${AppUpdatePolicy.REPOSITORY_NAME}")
+                                .subText(R.string.about_project_name)
                                 .setOnClickAction {
                                     checkUpdate()
                                 }
@@ -93,12 +92,6 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                                 .icon(R.drawable.ic_baseline_layers_24)
                                 .text(activityContext.getString(R.string.version_x, "sing-box"))
                                 .subText(Libcore.versionBox())
-                                .build())
-                        .addItem(
-                            MaterialAboutActionItem.Builder()
-                                .icon(R.drawable.ic_baseline_layers_24)
-                                .text(activityContext.getString(R.string.version_x, "mihomo"))
-                                .subText(Libcore.mihomoVersion())
                                 .build())
                         .apply {
                             PackageCache.awaitLoadSync()
@@ -161,8 +154,9 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                         .addItem(
                             MaterialAboutActionItem.Builder()
                                 .icon(R.drawable.ic_action_dns)
-                                .text(R.string.branch_desc)
+                                .text(R.string.about_project_name)
                                 .subText(R.string.branch_desc_detail)
+                                .setOnClickAction { openBrowser(context ?: activityContext, AppUpdatePolicy.REPOSITORY_URL) }
                                 .build())
                         .addItem(
                             MaterialAboutActionItem.Builder()
@@ -266,7 +260,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                                 .setMessage(
                                     context.getString(
                                         R.string.update_dialog_message,
-                                        SagerNet.appVersionNameForDisplay,
+                                        AppUpdatePolicy.projectVersion(BuildConfig.VERSION_NAME),
                                         release.displayName,
                                     )
                                 )
@@ -282,7 +276,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                 } catch (e: Exception) {
                     Logs.w(e)
                     runOnMainDispatcher {
-                        Toast.makeText(app, e.readableMessage, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(app, R.string.about_project_error, Toast.LENGTH_SHORT).show()
                     }
                 } finally {
                     client.close()
