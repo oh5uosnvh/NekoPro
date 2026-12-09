@@ -68,25 +68,39 @@ class IpQuerySheetInstrumentedTest {
                 if (entryFirst) entryReady.complete("1.1.1.1")
             }
             try {
-                waitUntil {
-                    var ready = false
-                    scenario.onActivity { ready = entry.top > 0 && entryHasResult() == entryFirst }
-                    ready
+                // onActivity() waits for the whole UI to go idle. The busy ring keeps drawing
+                // until *we* release the fixture (or its 23/90 s production deadline fires).
+                // Read geometry and release results on main without waiting for idle.
+                fun <T> onMain(action: () -> T): T {
+                    var result: Result<T>? = null
+                    ins.runOnMainSync { result = runCatching(action) }
+                    return result!!.getOrThrow()
                 }
-                scenario.onActivity {
+                fun awaitPhase(phase: String, ready: () -> Boolean) {
+                    val end = SystemClock.uptimeMillis() + 6_000L
+                    while (!onMain(ready)) {
+                        check(SystemClock.uptimeMillis() < end) {
+                            onMain { "$phase (entryFirst=$entryFirst): entry=${entry.top}, " +
+                                "card=${exit.getChildAt(0)?.measuredHeight}, frames=${frames.takeLast(40)}" }
+                        }
+                        SystemClock.sleep(25)
+                    }
+                }
+                awaitPhase("pending exit") {
+                    entry.top > 0 && entryHasResult() == entryFirst &&
+                        exit.tree().filterIsInstance<TextView>().any { it.text == "查询中…" }
+                }
+                onMain {
                     start = entry.top
                     entry.viewTreeObserver.addOnPreDrawListener(listener)
-                    exitReady.complete(address)
+                    check(exitReady.complete(address))
                 }
-                waitUntil {
-                    var settled = false
-                    scenario.onActivity {
-                        val measuredCard = exit.getChildAt(0).measuredHeight
-                        settled = measuredCard > start && frames.lastOrNull() == measuredCard
-                    }
-                    settled
+                awaitPhase("expanded exit") {
+                    val measuredCard = exit.getChildAt(0).measuredHeight
+                    measuredCard > start && frames.lastOrNull() == measuredCard &&
+                        exit.tree().any { it.contentDescription == "复制 IP：${address.ip}" }
                 }
-                scenario.onActivity {
+                onMain {
                     val end = exit.getChildAt(0).measuredHeight
                     assertEquals("First drawn frame teleported: $frames", start, frames.first())
                     assertTrue("Expected multiple distinct intermediate positions: $frames",
@@ -96,16 +110,15 @@ class IpQuerySheetInstrumentedTest {
                     assertEquals(entryFirst, entryHasResult())
                     if (!entryFirst) entryReady.complete("1.1.1.1")
                 }
-                waitUntil {
-                    var ready = false
-                    scenario.onActivity { ready = entryHasResult() && entry.top == exit.getChildAt(0).measuredHeight }
-                    ready
+                awaitPhase("entry result bound") {
+                    entryHasResult() && entry.top == exit.getChildAt(0).measuredHeight
                 }
                 if (entryFirst) {
-                    val taller = address.copy(org = address.org.repeat(3))
+                    // Explicit lines make the new target taller even on a wide display.
+                    val taller = address.copy(org = List(3) { address.org }.joinToString("\n"))
                     var turn = -1
                     var oldEnd = 0
-                    scenario.onActivity {
+                    onMain {
                         oldEnd = entry.top
                         frames.clear()
                         exitReady = CompletableDeferred()
@@ -118,24 +131,22 @@ class IpQuerySheetInstrumentedTest {
                         val detect = sheet.window!!.decorView.tree().single { it.contentDescription == "检测" }
                         detect.performClick()
                     }
-                    waitUntil {
-                        var done = false
-                        scenario.onActivity {
-                            val end = exit.getChildAt(0).measuredHeight
-                            done = turn >= 0 && end > oldEnd && frames.lastOrNull() == end
-                        }
-                        done
+                    awaitPhase("retargeted exit") {
+                        val end = exit.getChildAt(0).measuredHeight
+                        turn >= 0 && end > oldEnd && frames.lastOrNull() == end
                     }
-                    scenario.onActivity {
+                    onMain {
                         val up = frames.drop(turn)
                         assertEquals(oldEnd, frames.first())
                         assertEquals("The new result must start at the last drawn height: $up", up.first(), up[1])
                         assertTrue("Expected smooth reversal: $up", up.zipWithNext().all { (a, b) -> b >= a })
-                        assertTrue(up.distinct().size > 2)
+                        assertTrue("Expected multiple distinct intermediate positions after retarget: $up",
+                            up.distinct().count { it > up.first() && it < up.last() } >= 2)
+                        assertEquals(exit.getChildAt(0).measuredHeight, entry.top)
                     }
                 }
             } finally {
-                scenario.onActivity { entry.viewTreeObserver.removeOnPreDrawListener(listener); sheet.dismiss() }
+                ins.runOnMainSync { entry.viewTreeObserver.removeOnPreDrawListener(listener); sheet.dismiss() }
             }
         }
     }
