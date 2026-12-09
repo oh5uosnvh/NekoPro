@@ -86,6 +86,11 @@ abstract class BoxInstance(
     }
 
     open suspend fun init() {
+        prepareConfig()
+        loadConfig()
+    }
+
+    protected fun prepareConfig() {
         buildConfig()
         for ((chain) in config.externalIndex) {
             chain.entries.forEachIndexed { index, (port, profile) ->
@@ -114,7 +119,6 @@ abstract class BoxInstance(
                 }
             }
         }
-        loadConfig()
     }
 
     open fun launchExternal() {

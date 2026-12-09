@@ -8,10 +8,6 @@ internal object LatencySettings {
     const val DEFAULT_CONCURRENCY = 5
     const val MAX_CONCURRENCY = 64
 
-    // A URL worker owns an ephemeral box. Leave capacity for an active service.
-    fun urlWorkers(configured: Int, serviceStarted: Boolean): Int =
-        concurrency(configured).coerceAtMost(if (serviceStarted) 4 else 8)
-
     enum class Preset(val origin: String) {
         CLOUDFLARE("http://cp.cloudflare.com"),
         GSTATIC("http://www.gstatic.com");

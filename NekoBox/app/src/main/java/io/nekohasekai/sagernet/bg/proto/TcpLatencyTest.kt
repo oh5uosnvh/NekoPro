@@ -8,11 +8,8 @@ import io.nekohasekai.sagernet.fmt.AndroidConfigBuildEnvironment
 import io.nekohasekai.sagernet.fmt.TcpEntryDnsConfig
 import io.nekohasekai.sagernet.ipinfo.IpInfoStore
 import io.nekohasekai.sagernet.group.GroupHostMapping
-import io.nekohasekai.sagernet.ktx.isIpAddress
-import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.SocketTimeoutException
 
 internal class TcpLatencyTest(group: ProxyGroup, private val timeoutMs: Int) {
     private val dns = TcpEntryDnsConfig.load(group, AndroidConfigBuildEnvironment)
@@ -27,30 +24,21 @@ internal class TcpLatencyTest(group: ProxyGroup, private val timeoutMs: Int) {
         // resolve a mapped textual A through the physical network's system DNS.
         val host = mapped ?: bean.serverAddress.orEmpty()
         val port = bean.serverPort!!
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        return withTimeoutOrNull(timeoutMs.toLong()) {
-            val address = if (host.isIpAddress()) host else {
+        return withLatencyBudget(timeoutMs, SystemClock::elapsedRealtime) { budget ->
+            val address = if (IpInfoStore.isIpLiteral(host)) host else {
                 val scoped = dns.forHost(host, mapped = mapped != null)
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0) throw SocketTimeoutException()
                 when {
-                    scoped != null -> IpInfoStore.resolveScopedEntry(host, scoped, dns.resolverTag, remaining.toInt())
+                    scoped != null -> IpInfoStore.resolveScopedEntry(host, scoped, dns.resolverTag, budget.remainingMs())
                     dns.legacyResolvers.isNotEmpty() || !requireNodeDns ->
-                        IpInfoStore.resolveEntry(host, dns.legacyResolvers, remaining.toInt())
+                        IpInfoStore.resolveEntry(host, dns.legacyResolvers, budget.remainingMs())
                     else -> null
                 }
-            } ?: throw NameNotResolved()
+            } ?: run { budget.remainingMs(); throw NameNotResolved() }
 
+            val literal = com.google.common.net.InetAddresses.forString(address.trim().removeSurrounding("[", "]"))
+            val target = InetSocketAddress(literal, port) // never invoke hostname DNS inside the timed connect
             val socket = SagerNet.underlyingNetwork?.socketFactory?.createSocket() ?: Socket()
-            socket.use {
-                latencyBlocking({ runCatching { socket.close() } }) {
-                    val start = SystemClock.elapsedRealtime()
-                    val remaining = deadline - start
-                    if (remaining <= 0) throw SocketTimeoutException()
-                    socket.connect(InetSocketAddress(address, port), remaining.toInt())
-                    (SystemClock.elapsedRealtime() - start).toInt()
-                }
-            }
-        } ?: throw SocketTimeoutException()
+            return@withLatencyBudget tcpConnectLatency(socket, target, budget, SystemClock::elapsedRealtime)
+        }
     }
 }

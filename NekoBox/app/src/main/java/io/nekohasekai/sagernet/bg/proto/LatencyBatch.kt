@@ -16,7 +16,12 @@ internal object LatencyBatch {
         activeBatch.withLock {
             coroutineScope {
                 val next = AtomicInteger()
-                repeat(minOf(items.size, LatencySettings.concurrency(concurrency))) {
+                val workers = minOf(items.size, LatencySettings.concurrency(concurrency))
+                for (worker in 0 until workers) {
+                    // Ramp new workers, not successive requests. No sleep inside a probe,
+                    // no steady-state rate limit, no simultaneous catch-up after a UI stall.
+                    if (worker > 0) kotlinx.coroutines.delay(4L)
+                    if (!isCurrent() || next.get() >= items.size) break
                     launch(Dispatchers.IO) {
                         while (isCurrent()) {
                             ensureActive()

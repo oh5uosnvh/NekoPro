@@ -17,19 +17,23 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class LatencyBatchTest {
-    @Test fun fortyFiveBlockingProbesOverlapWithoutAdmittingMore() = runBlocking {
+    @Test fun serialProbePeakIsOne() = assertProbePeak(1)
+    @Test fun twentyBlockingProbesOverlapWithoutAdmittingMore() = assertProbePeak(20)
+    @Test fun fortyFiveBlockingProbesOverlapWithoutAdmittingMore() = assertProbePeak(45)
+
+    private fun assertProbePeak(limit: Int) = runBlocking {
         val active = AtomicInteger()
         val peak = AtomicInteger()
         val seen = ConcurrentHashMap.newKeySet<Int>()
-        val firstWave = CountDownLatch(45)
+        val firstWave = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
         withTimeout(15_000) {
             val batch = launch {
-                LatencyBatch.run((0 until 90).toList(), 45, { true }) { profile ->
+                LatencyBatch.run((0 until 90).toList(), limit, { true }) { profile ->
                     latencyBlocking({ release.countDown() }) {
                         check(seen.add(profile))
                         peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
-                        firstWave.countDown()
+                        if (active.get() == limit) firstWave.complete(Unit)
                         try {
                             check(release.await(10, TimeUnit.SECONDS))
                         } finally {
@@ -39,16 +43,17 @@ class LatencyBatchTest {
                 }
             }
             try {
-                assertTrue(latencyBlocking({}) { firstWave.await(8, TimeUnit.SECONDS) })
-                assertEquals(45, active.get())
-                assertEquals(45, seen.size)
+                withTimeout(8_000) { firstWave.await() }
+                // Check unrelated work can still visit ordinary IO even at the probe limit.
+                withTimeout(2_000) { withContext(kotlinx.coroutines.Dispatchers.IO) { assertEquals(limit, active.get()) } }
+                assertEquals(limit, seen.size)
             } finally {
                 release.countDown()
             }
             batch.join()
         }
         assertEquals(90, seen.size)
-        assertEquals(45, peak.get())
+        assertEquals(limit, peak.get())
         assertEquals(0, active.get())
     }
 

@@ -44,18 +44,27 @@ class TestInstance(
                 try {
                     setupSlots.withPermit {
                         ensureActive()
-                        init()
-                        ensureActive()
-                        traced("NekoPro.latency.startBox") { launch() }
+                        prepareConfig()
                     }
-                    if (processes.processCount > 0) {
-                        // Allow an external plugin to bind its local port before dialing it.
-                        delay(500)
-                    }
-                    ensureActive()
-                    val cancellation = Libcore.newLatencyCancellation()
-                    latencyBlocking(cancellation::cancel) {
-                        traced("NekoPro.latency.probe") { Libcore.urlTestCancellable(box, link, timeout, cancellation) }
+                    withLatencyBudget(timeout, android.os.SystemClock::elapsedRealtime) { budget ->
+                        val cancellation = Libcore.newLatencyCancellation()
+                        try {
+                            latencyBlocking(cancellation::cancel) {
+                                traced("NekoPro.latency.createBox") {
+                                    box = Libcore.newTestSingBoxInstanceCancellable(config.config, LocalResolverImpl, cancellation)
+                                }
+                                budget.remainingMs()
+                                traced("NekoPro.latency.startBox") { this@TestInstance.launch() }
+                            }
+                            if (processes.processCount > 0) delay(500) // plugin bind time is budgeted, not RTT
+                            latencyBlocking(cancellation::cancel) {
+                                traced("NekoPro.latency.probe") {
+                                    Libcore.urlTestCancellable(box, link, budget.remainingMs(), cancellation)
+                                }
+                            }
+                        } finally {
+                            cancellation.cancel()
+                        }
                     }
                 } finally {
                     monitor.cancel()

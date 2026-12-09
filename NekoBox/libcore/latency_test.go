@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+func TestLatencyCancellationOwnsOnlyItsEphemeralBox(t *testing.T) {
+	const config = `{"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"proxy"}]}`
+	probe := NewLatencyCancellation()
+	b, err := NewTestSingBoxInstanceCancellable(config, nil, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := b.Start(); err != nil {
+		t.Fatal(err)
+	}
+	probe.Cancel()
+	if !errors.Is(b.lifetime.Err(), context.Canceled) {
+		t.Fatalf("startup lifetime: %v", b.lifetime.Err())
+	}
+	if b, err := NewTestSingBoxInstanceCancellable(config, nil, probe); b != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-cancelled construction: %p %v", b, err)
+	}
+}
+
 func TestLatencyCorePreservesProbeStatusAndDoesNotFollowRedirects(t *testing.T) {
 	var hits atomic.Int32
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

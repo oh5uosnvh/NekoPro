@@ -169,9 +169,21 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 
 // NewTestSingBoxInstance 供 URL 延迟测试与拓扑探测使用：不注册全局 PlatformLogWriter
 func NewTestSingBoxInstance(config string, localTransport LocalDNSTransport) (b *BoxInstance, err error) {
-	defer device.DeferPanicToError("NewTestSingBoxInstance", func(err_ error) { err = err_ })
+	return NewTestSingBoxInstanceCancellable(config, localTransport, nil)
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
+// Only ephemeral latency boxes inherit a per-probe cancellation lifetime. This
+// reaches startup-time DNS and protocol dials before there is an HTTP request.
+func NewTestSingBoxInstanceCancellable(config string, localTransport LocalDNSTransport, probe *LatencyCancellation) (b *BoxInstance, err error) {
+	defer device.DeferPanicToError("NewTestSingBoxInstance", func(err_ error) { err = err_ })
+	parent := context.Background()
+	if probe != nil && probe.ctx != nil {
+		parent = probe.ctx
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
 	ctx = box.Context(ctx,
 		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
