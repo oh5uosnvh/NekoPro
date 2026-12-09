@@ -1,2 +1,3 @@
 # Private build dependency; checkout a pinned revision in CI.
 /Nekobox-MG/
+/.build-deps/

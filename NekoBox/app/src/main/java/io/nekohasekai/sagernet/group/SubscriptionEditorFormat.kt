@@ -13,7 +13,6 @@ import kotlinx.coroutines.CancellationException
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import okio.ByteString.Companion.decodeBase64
 import okio.utf8Size
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
@@ -98,15 +97,50 @@ internal object SubscriptionEditorFormat {
         return found
     }
 
+    // Accept the standard and URL-safe alphabets, including mixed alphabets in legacy snapshots.
+    private val base64Values = IntArray(128) { -1 }.apply {
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".forEachIndexed { value, char ->
+            this[char.code] = value
+        }
+        this['-'.code] = 62
+        this['_'.code] = 63
+    }
+
     private fun unwrap(text: String): String? {
-        val decoded = text.removePrefix("\uFEFF").decodeBase64() ?: return null
-        require(decoded.size <= limit)
-        val plain = decoded.utf8()
+        // Callers bound the encoded text to 8 MiB. Decode into one buffer and use its written
+        // range directly: MIME line breaks otherwise force a second, trimmed byte-array copy.
+        val start = if (text.startsWith('\uFEFF')) 1 else 0
+        val bytes = ByteArray((text.length - start) * 3 / 4)
+        var size = 0
+        var bits = 0
+        var pending = 0
+        var padded = false
+        for (i in start until text.length) {
+            val char = text[i]
+            val value = if (char.code < base64Values.size) base64Values[char.code] else -1
+            if (value < 0) {
+                when (char) {
+                    '\r', '\n', ' ', '\t' -> continue
+                    '=' -> padded = true
+                    else -> return null
+                }
+            } else {
+                if (padded) return null
+                bits = (bits shl 6) or value
+                pending += 6
+                if (pending >= 8) {
+                    pending -= 8
+                    bytes[size++] = (bits ushr pending).toByte()
+                }
+            }
+        }
+        if (pending == 6) return null // One trailing sextet cannot encode a byte.
+        val plain = String(bytes, 0, size, Charsets.UTF_8)
         // The platform decoder uses a replacement character for malformed input.
         // Only that uncommon case needs a second, strict decode; a literal U+FFFD is valid.
         if ('\uFFFD' in plain) {
             try {
-                Charsets.UTF_8.newDecoder().decode(decoded.asByteBuffer())
+                bytes.decodeToString(endIndex = size, throwOnInvalidSequence = true)
             } catch (_: CharacterCodingException) {
                 return null
             }

@@ -52,6 +52,8 @@ jobs:
       - name: Test mihomo XHTTP and outbound (Mieru MTU)
         working-directory: mihomo
         run: go test ./transport/xhttp/... ./adapter/outbound
+      - name: Prepare pinned TUN kernel
+        run: python3 tools/prepare-gvisor.py
       - name: Test sing-box
         working-directory: sing-box
         shell: bash

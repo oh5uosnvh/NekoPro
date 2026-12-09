@@ -75,7 +75,8 @@ NekoPro 是一个独立维护、面向 Android 的个人代理客户端开源派
 完整 Android 工程位于 [`NekoBox/`](NekoBox/)（Gradle Wrapper `8.10.2` 已通过 `distributionSha256Sum` 固定二进制校验和）。
 
 ```bash
-# 需要：JDK 21、Go 1.26.0+、Android SDK、NDK 27.2.12479018 (r27c)
+# 需要：JDK 21、Go 1.26.0+、Python 3、Android SDK、NDK 27.2.12479018 (r27c)
+# 单独运行 sing-box/libcore Go 测试时先在仓库根目录运行 python3 tools/prepare-gvisor.py；build.sh 会自动执行。
 # 确保 ANDROID_HOME 与 ANDROID_NDK_HOME 指向有效目录
 cd NekoBox
 

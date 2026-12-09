@@ -299,6 +299,36 @@ class AppRouteTrafficInstrumentedTest {
         } catch (e: IOException) { close(); throw e }
     }
 
+    @Test fun serverClosedTcpTupleCanImmediatelyOpenAnotherTunnel() {
+        Node("A-${UUID.randomUUID()}").use { a -> withVpnFixture(a) { group, _ ->
+            DataStore.selectedProxy = importNodes(group, a).single()
+            withRunningVpn {
+                awaitMarker(18080, a.marker) // VPN ready; not a retry of either measured flow.
+                val target = InetSocketAddress("203.0.113.7", 18080)
+                var source: InetSocketAddress? = null
+                repeat(3) { incarnation ->
+                    val before = a.appConnects.get()
+                    Socket().use { socket ->
+                        // Let Android choose the first port, then reuse the exact address and port.
+                        socket.reuseAddress = true
+                        source?.let { socket.bind(it) }
+                        socket.connect(target, 3000)
+                        socket.soTimeout = 3000
+                        socket.setSoLinger(true, 3) // Graceful FIN/ACK, not an abortive RST.
+                        if (source == null) source = socket.localSocketAddress as InetSocketAddress
+                        assertEquals("Source tuple #$incarnation", source, socket.localSocketAddress)
+                        socket.getOutputStream().write("probe\n".toByteArray())
+                        val reader = socket.getInputStream().bufferedReader()
+                        assertEquals(a.marker, reader.readLine())
+                        // The remote TUN endpoint actively closes and retains TIME_WAIT.
+                        assertNull("Expected peer FIN before client close", reader.readLine())
+                        assertEquals("Fresh A CONNECT #$incarnation", before + 1, a.appConnects.get())
+                    }
+                }
+            }
+        } }
+    }
+
     // Return only stage names for the failed fixture flow, never raw core log lines.
     private fun coreStagesForFailedConnect(error: IOException): String = runCatching {
         val source = Regex("from /([0-9.]+) \\(port ([0-9]+)\\)").find(error.message.orEmpty())

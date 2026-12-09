@@ -4,6 +4,8 @@ set -euo pipefail
 source ./env_java.sh || true
 source ../buildScript/init/env_ndk.sh
 
+python3 ../../tools/prepare-gvisor.py
+
 BUILD=".build"
 
 rm -rf "$BUILD/android" \

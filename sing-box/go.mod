@@ -288,5 +288,5 @@ replace github.com/oh5uosnvh/fastup-mod => ../Nekobox-MG/Neko-fastup
 
 replace github.com/oh5uosnvh/oppa-mod => ../Nekobox-MG/Neko-oppa
 
-// Pin the target kernel API: private modules use a longer, lexically higher pseudo-version.
-replace github.com/sagernet/gvisor => github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1
+// Pinned source plus the transparent forwarder TIME_WAIT fix (tools/prepare-gvisor.py).
+replace github.com/sagernet/gvisor => ../.build-deps/gvisor

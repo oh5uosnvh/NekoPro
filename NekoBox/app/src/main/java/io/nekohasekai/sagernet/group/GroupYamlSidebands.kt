@@ -82,7 +82,9 @@ internal class GroupYamlSidebands private constructor(
 
         fun read(source: String?, allowFragment: Boolean = false): GroupYamlSidebands {
             val text = source?.removePrefix("\uFEFF") ?: return Empty
-            if (text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES ||
+            // MIME Base64 may spell "dns" or "hosts" by chance, but it cannot contain a YAML
+            // mapping separator. Do not feed a multi-MiB encoded scalar to SnakeYAML on open.
+            if (text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES || ':' !in text ||
                 "dns" !in text && "hosts" !in text) return Empty
             val root = runCatching { GroupHosts.loadDocument(text) }.getOrNull() ?: return Empty
             return fromDocument(text, root, allowFragment)
