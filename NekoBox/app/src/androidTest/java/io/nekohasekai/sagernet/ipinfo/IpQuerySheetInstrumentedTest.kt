@@ -14,7 +14,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.ui.LargeEditorSheet
 import io.nekohasekai.sagernet.ui.StunActivity
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -118,7 +122,7 @@ class IpQuerySheetInstrumentedTest {
     }
 
     @Test fun interruptedReportResumesOnceAndCompletedReportStaysBound() {
-        val gate = CompletableDeferred<Unit>()
+        val firstCancelled = CountDownLatch(1)
         var reports = 0
         val fixture = object : QuerySource {
             override val selfTitle = "当前网络出口 IP（未连接）"
@@ -131,25 +135,35 @@ class IpQuerySheetInstrumentedTest {
                 reports++
                 // The first request stays pending until ON_STOP cancels it. The restarted
                 // request can finish immediately, without waiting on an idle-sync callback.
-                if (reports == 1) gate.await()
+                if (reports == 1) try {
+                    awaitCancellation()
+                } catch (cancel: CancellationException) {
+                    if (cancel !is TimeoutCancellationException) firstCancelled.countDown()
+                    throw cancel
+                }
                 return AddressReport("9.9.9.9", "US", "", "", "", "", "", "", null, "")
             }
         }
         lateinit var sheet: LargeEditorSheet
         fun action() = sheet.window!!.decorView.tree().filterIsInstance<QueryAction>().single()
+        val coverClass = io.nekohasekai.sagernet.ui.AssetsActivity::class.java
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            val monitor = ins.addMonitor(coverClass.name, null, false)
+            var cover: android.app.Activity? = null
             try {
                 scenario.onActivity {
                     sheet = IpQueryDialog.show(it) { fixture }
                     assertEquals(1, reports)
                     assertEquals("检测中", action().contentDescription)
                     assertFalse(action().isEnabled)
-                    // ActivityScenario waits for the main queue to idle before moving state.
-                    // Stop only this fixture's looping decoration while its HTTP result is held.
-                    action().getChildAt(0).clearAnimation()
+                    // Cover the host in the same UI turn that observed the pending request.
+                    it.startActivity(android.content.Intent(it, coverClass))
                 }
-                scenario.moveToState(Lifecycle.State.CREATED)
-                scenario.moveToState(Lifecycle.State.RESUMED)
+                cover = checkNotNull(monitor.waitForActivityWithTimeout(6_000L)) { "Cover activity did not launch" }
+                assertTrue("ON_STOP must cancel the pending report before its timeout",
+                    firstCancelled.await(6, TimeUnit.SECONDS))
+                ins.runOnMainSync { cover?.finish() }
+                waitUntil { scenario.state == Lifecycle.State.RESUMED }
                 scenario.onActivity {
                     assertEquals(2, reports)
                 }
@@ -164,7 +178,10 @@ class IpQuerySheetInstrumentedTest {
                     assertEquals(2, reports)
                     assertTrue(sheet.window!!.decorView.tree().any { it.contentDescription == "复制 IP：9.9.9.9" })
                 }
-            } finally { scenario.onActivity { sheet.dismiss() } }
+            } finally {
+                ins.removeMonitor(monitor)
+                ins.runOnMainSync { cover?.let { if (!it.isFinishing && !it.isDestroyed) it.finish() }; sheet.dismiss() }
+            }
         }
     }
 }
