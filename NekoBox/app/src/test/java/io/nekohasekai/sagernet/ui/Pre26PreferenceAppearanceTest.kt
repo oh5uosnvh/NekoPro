@@ -184,6 +184,19 @@ class Pre26PreferenceAppearanceTest {
         assertEquals("22dp", radius.textContent.trim())
     }
 
+    @Test fun routeEditorUsesSharedCardsWithAllPreferencesInOrder() {
+        assertTrue(source("ui/RouteSettingsActivity").contains(
+            "class MyPreferenceFragmentCompat : Pre26PreferenceFragment()"))
+        val screen = xml("xml/route_preferences.xml")
+        val category = screen.elements("PreferenceCategory").single()
+        assertEquals("@string/cag_route", category.getAttributeNS(app, "title"))
+        assertEquals(listOf("routeName", "serverConfig", ""),
+            screen.elements("*").filter { it.parentNode == screen }.map { it.getAttributeNS(app, "key") })
+        assertEquals(listOf("routePackages", "routeDomain", "routeIP", "routePort", "routeSource",
+            "routeSourcePort", "routeNetwork", "routeProtocol", "routeOutbound"),
+            category.elements("*").map { it.getAttributeNS(app, "key") })
+    }
+
     @Test fun routeCardUsesReleaseSpacingAndClickablePlainTextOutbound() {
         val card = xml("layout/layout_route_item.xml")
         val views = card.elements("*").associateBy { it.getAttributeNS(android, "id") }

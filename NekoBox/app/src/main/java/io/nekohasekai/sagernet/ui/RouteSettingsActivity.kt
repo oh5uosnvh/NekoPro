@@ -376,7 +376,7 @@ class RouteSettingsActivity(
         }
     }
 
-    class MyPreferenceFragmentCompat : PreferenceFragmentCompat() {
+    class MyPreferenceFragmentCompat : Pre26PreferenceFragment() {
 
         var activity: RouteSettingsActivity? = null
 
@@ -399,7 +399,6 @@ class RouteSettingsActivity(
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
 
-            ConfigurationEditorMotion.contentReady(requireActivity() as RouteSettingsActivity)
             ViewCompat.setOnApplyWindowInsetsListener(listView, ListListener)
 
             activity?.apply {
