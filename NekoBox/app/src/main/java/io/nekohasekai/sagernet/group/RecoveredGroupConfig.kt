@@ -3,24 +3,21 @@ package io.nekohasekai.sagernet.group
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.ProxyGroup
-import io.nekohasekai.sagernet.fmt.AbstractBean
 import io.nekohasekai.sagernet.fmt.KryoConverters
-import io.nekohasekai.sagernet.fmt.toUniversalLink
-import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import java.io.DataOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 
 /** A local draft derived from persisted rows, with no claim about the original import. */
 internal data class RecoveredGroupConfig(val content: String, val profileIds: List<Long>) {
     companion object {
-        suspend fun from(profiles: List<ProxyEntity>, preserveNativeGraph: Boolean = false): RecoveredGroupConfig? {
+        suspend fun from(
+            profiles: List<ProxyEntity>, preserveNativeGraph: Boolean = false, retained: String? = null,
+        ): RecoveredGroupConfig? {
             if (preserveNativeGraph) {
                 val profile = profiles.singleOrNull()
                 val native = profile?.configBean
@@ -30,47 +27,21 @@ internal data class RecoveredGroupConfig(val content: String, val profileIds: Li
                         if (!source.trimStart().startsWith('{')) return@attempt null
                         val parsed = RawUpdater.validateEditableConfig(source, preserveJsonGraph = true).singleOrNull() as? ConfigBean
                             ?: return@attempt null
-                        source.takeIf { native.type == parsed.type && native.name == parsed.name &&
-                            native.customOutboundJson.isNullOrEmpty() && native.customConfigJson.isNullOrEmpty() &&
-                            JsonParser.parseString(source) == JsonParser.parseString(parsed.config.orEmpty()) }
+                        if (JsonParser.parseString(source) != JsonParser.parseString(parsed.config.orEmpty())) return@attempt null
+                        parsed.config = source // Compare every row-only field after restoring document whitespace.
+                        source.takeIf { SubscriptionEditorFormat.sameNode(native, parsed) }
                     }
                     // The older Basic native-graph case still has the exact original JSON.
                     if (exact != null) return RecoveredGroupConfig(exact, listOf(profile.id))
                 }
             }
-            val ids = mutableListOf<Long>()
-            val links = StringBuilder()
-            var bytes = 0L
-            for (profile in ordered(profiles)) {
-                currentCoroutineContext().ensureActive()
-                val link = roundTripLink(profile) ?: continue
-                if (bytes + link.length + 1L > SubscriptionConfigFileStore.MAX_CONFIG_BYTES) continue
-                val utf8Bytes = link.encodeToByteArray().size + 1L
-                if (bytes + utf8Bytes > SubscriptionConfigFileStore.MAX_CONFIG_BYTES) continue
-                bytes += utf8Bytes
-                links.appendLine(link)
-                ids.add(profile.id)
-            }
-            return links.toString().takeIf { ids.isNotEmpty() }?.let { RecoveredGroupConfig(it, ids) }
+            // Chains refer to row IDs and cannot be owned by a text document. For all other
+            // rows construct one complete document or fail; never truncate the group to fit.
+            val rows = editableRows(profiles)
+            if (rows.isEmpty()) return null
+            val draft = SubscriptionEditorFormat.nodeDocument(rows.map { it.requireBean() }, retained)
+            return RecoveredGroupConfig(draft.text, rows.map { it.id })
         }
-
-        private suspend fun roundTripLink(profile: ProxyEntity): String? {
-            val bean = profile.requireBeanOrNull() ?: return null
-            val bytes = attempt { KryoConverters.serialize(bean) } ?: return null
-            suspend fun checked(encode: () -> String?): String? = attempt {
-                val link = encode() ?: return@attempt null
-                if (link.length >= SubscriptionConfigFileStore.MAX_CONFIG_BYTES) return@attempt null
-                val parsed = parseConfigNodeLinks(link).singleOrNull() ?: return@attempt null
-                link.takeIf { parsed.javaClass == bean.javaClass && KryoConverters.serialize(parsed).contentEquals(bytes) }
-            }
-            // Verify the local URI against the persisted bean before falling back to the
-            // editor envelope, which can also preserve Hosts rollback metadata.
-            // Chains have no universal type and refer to Row IDs, so they remain unowned.
-            return checked { profile.localStandardLink().takeIf(String::isNotBlank) }
-                ?: checked { bean.toUniversalLink() }
-        }
-
-        private suspend fun ProxyEntity.requireBeanOrNull(): AbstractBean? = attempt { requireBean() }
 
         private suspend fun <T> attempt(block: suspend () -> T): T? = try {
             block()
@@ -79,6 +50,8 @@ internal data class RecoveredGroupConfig(val content: String, val profileIds: Li
         } catch (_: Exception) {
             null
         }
+
+        fun editableRows(profiles: List<ProxyEntity>) = ordered(profiles).filter { it.haveLink() }
 
         private fun ordered(profiles: List<ProxyEntity>) = profiles.sortedWith(compareBy({ it.userOrder }, { it.id }))
 

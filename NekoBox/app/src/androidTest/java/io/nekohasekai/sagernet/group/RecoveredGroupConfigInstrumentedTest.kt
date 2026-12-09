@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import moe.matsuri.nb4a.proxy.config.ConfigBean
 import org.junit.Assert.*
+import org.yaml.snakeyaml.Yaml
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -79,15 +80,15 @@ class RecoveredGroupConfigInstrumentedTest {
         }))
         val draft = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
         assertEquals(1, draft.excludedProfiles)
-        val lines = draft.draft.text.lines().filter(String::isNotEmpty)
-        assertEquals(3, lines.size)
-        assertEquals("socks5://remove.example:1080/#remove", lines[0])
-        assertTrue(lines[1].startsWith("sn://socks?"))
-        assertEquals("socks5://keep.example:1080/#keep", lines[2])
+        assertEquals(SubscriptionEditorFormat.Format.YAML, draft.draft.format)
+        val before = RawUpdater.validateEditableConfig(draft.draft.text)
+        assertEquals(listOf("remove", "udp", "keep"), before.map { it.name })
+        assertTrue((before[1] as SOCKSBean).sUoT == true)
         assertFalse(SubscriptionConfigStore.exists(group.id))
 
         val revision = requireNotNull(draft.recoveredRevision)
-        val changed = lines[1] + "\n" + lines[2].replace("#keep", "#renamed") + "\n"
+        val rows = Yaml().load<Map<String, List<Map<String, Any?>>>>(draft.draft.text).getValue("proxies")
+        val changed = GroupHosts.dump(mapOf("proxies" to listOf(rows[1], rows[2] + ("name" to "renamed"))))
         // A reference blocks the whole save, preserving both the rows and the absence of a source.
         val rule = SagerDatabase.rulesDao.createRule(RuleEntity(outbound = removed))
         try {
@@ -171,12 +172,36 @@ class RecoveredGroupConfigInstrumentedTest {
     }
 
     private suspend fun assertNativeGraph(draft: RawUpdater.EditableGroupConfig, source: String) {
-        assertEquals(SubscriptionEditorFormat.Format.LINKS, draft.draft.format)
-        assertTrue(draft.draft.text.startsWith("sn://config?"))
-        val graph = parseConfigNodeLinks(draft.draft.text).single() as ConfigBean
+        assertEquals(SubscriptionEditorFormat.Format.JSON, draft.draft.format)
+        assertEquals(source, SubscriptionEditorFormat.prepare(draft.draft).text)
+        val graph = RawUpdater.validateEditableConfig(source, preserveJsonGraph = true).single() as ConfigBean
         assertEquals(0, graph.type)
-        // The editor envelope serializes the parsed graph, not the original document's whitespace.
         assertEquals(JsonParser.parseString(source), JsonParser.parseString(requireNotNull(graph.config)))
+    }
+
+    @Test fun localSubscriptionSaveRetainsNodesExcludedByDownloadSettings() = withGroup(GroupType.SUBSCRIPTION) { group ->
+        requireNotNull(group.subscription).apply {
+            deduplication = true
+            legacyFilterMode = 1
+            legacyFilterRegex = "^First$"
+        }
+        groups.updateGroup(group)
+        val links = "socks5://fixture.example:1080#First\nsocks5://fixture.example:1080#Second"
+        assertEquals(2, RawUpdater.applyEditedSubscriptionConfig(group, links))
+        assertEquals(2, profiles.getIdsByGroup(group.id).size)
+        assertEquals(links, requireNotNull(RawUpdater.loadEditableGroupConfig(group.id)).draft.text)
+    }
+
+    @Test fun staleYamlCannotCommitAlongsideDifferentLinks() = withGroup { group ->
+        val id = add(group.id, "local")
+        val original = "socks5://local.example:1080#local"
+        GroupDnsManagement.rememberImportedConfig(group.id, original, listOf(id))
+        val before = requireNotNull(SubscriptionConfigStore.read(group.id))
+        val stale = "proxies: [{name: other, type: socks5, server: other.example, port: 1080}]"
+        assertTrue(runCatching { RawUpdater.applyEditedSubscriptionConfig(group, original,
+            editorYaml = stale, expectedSnapshotAtMs = before.updatedAtMs) }.isFailure)
+        assertEquals(before.updatedAtMs, SubscriptionConfigStore.read(group.id)?.updatedAtMs)
+        assertEquals(listOf(id), profiles.getIdsByGroup(group.id))
     }
 
     @Test fun retainedYamlWinsOverLinksButLegacyFragmentIsReadOnly() = withGroup { group ->
@@ -191,6 +216,11 @@ class RecoveredGroupConfigInstrumentedTest {
         assertEquals(yaml, stored.sourceText)
         assertEquals(links, stored.stored?.content)
         assertNull(stored.recoveredRevision)
+
+        SubscriptionConfigStore.save(group.id, links, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT,
+            ownedProfileIds = listOf(id), editorYaml = yaml.replace("name: local", "name: stale"))
+        val repaired = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
+        assertEquals("local", RawUpdater.validateEditableConfig(repaired.draft.text).single().name)
 
         val fragment = "dns: {nameserver-policy: {local.example: tcp://192.0.2.53}}\n"
         SubscriptionConfigStore.save(group.id, fragment, SubscriptionConfigStore.IMPORT_USER_AGENT)
@@ -221,8 +251,9 @@ class RecoveredGroupConfigInstrumentedTest {
             SubscriptionConfigStore.save(group.id, legacy, SubscriptionConfigStore.IMPORT_USER_AGENT)
             val recovered = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
             assertTrue(recovered.canSave)
-            assertEquals(2, parseConfigNodeLinks(recovered.draft.text).size)
-            val edited = recovered.draft.text.replace("#local", "#renamed")
+            assertEquals(2, RawUpdater.validateEditableConfig(recovered.draft.text).size)
+            val edited = recovered.draft.text.replace("name: local", "name: renamed")
+            assertNotEquals(recovered.draft.text, edited)
             assertEquals(2, RawUpdater.applyEditedSubscriptionConfig(group, edited,
                 expectedSnapshotAtMs = recovered.stored?.updatedAtMs,
                 expectedRecoveredRevision = recovered.recoveredRevision))

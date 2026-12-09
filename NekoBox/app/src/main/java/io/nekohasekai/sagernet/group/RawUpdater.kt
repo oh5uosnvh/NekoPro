@@ -182,18 +182,28 @@ object RawUpdater : GroupUpdater() {
         if (group.type != GroupType.BASIC && group.type != GroupType.SUBSCRIPTION) return null
         val stored = SubscriptionConfigStore.read(groupId)
         if (stored != null) {
-            val yaml = stored.editorYaml?.let(GroupConfigSource::storedYaml)
-                ?: GroupConfigSource.storedYaml(stored.content)
-            if (yaml != null) return EditableGroupConfig(group, stored,
-                SubscriptionEditorFormat.Draft(yaml, SubscriptionEditorFormat.Format.YAML))
+            val retained = stored.editorYaml?.let(GroupConfigSource::storedYaml)
+            val yaml = retained ?: GroupConfigSource.storedYaml(stored.content)
+            if (yaml != null) {
+                // The primary link document owns the node list. A stale sidecar may supply
+                // YAML options, never extra nodes. Keep a matching original YAML verbatim.
+                val links = retained?.let { SubscriptionEditorFormat.storedLinks(stored.content) }
+                val view = if (links == null) yaml else {
+                    val opened = SubscriptionEditorFormat.open(links, retained)
+                    if (opened.format == SubscriptionEditorFormat.Format.YAML) opened.text
+                    else checkNotNull(SubscriptionEditorFormat.prepare(opened).yamlContext)
+                }
+                return EditableGroupConfig(group, stored,
+                    SubscriptionEditorFormat.Draft(view, SubscriptionEditorFormat.Format.YAML))
+            }
         }
         val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
         val oldLinks = stored?.content?.let(SubscriptionEditorFormat::storedLinks)
-        // Preserve an explicitly stored Basic native graph through the existing editor codec.
-        if (group.type == GroupType.BASIC && stored?.content?.trimStart()?.startsWith('{') == true &&
+        // Preserve native JSON text, including complete graphs in Basic groups.
+        if (stored != null && SubscriptionEditorFormat.looksLikeJson(stored.content) &&
             !GroupConfigSource.isDnsFragment(stored.content)) {
             val graph = try {
-                SubscriptionEditorFormat.open(stored.content, preserveJsonGraph = true)
+                SubscriptionEditorFormat.open(stored.content, preserveJsonGraph = group.type == GroupType.BASIC)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -201,16 +211,19 @@ object RawUpdater : GroupUpdater() {
             }
             if (graph != null) return EditableGroupConfig(group, stored, graph, sourceText = stored.content)
         }
-        val recovered = RecoveredGroupConfig.from(profiles, preserveNativeGraph = stored == null && group.type == GroupType.BASIC)
+        val sideband = stored?.configurationText?.takeIf(GroupConfigSource::isDnsFragment)
+        // A saved draft owns its recorded IDs only. Never adopt unrelated rows on reopen.
+        if (oldLinks != null && stored != null && (stored.ownedProfileIds.isNotEmpty() ||
+                stored.userAgent == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)) {
+            return EditableGroupConfig(group, stored, SubscriptionEditorFormat.open(oldLinks, sideband))
+        }
+        val recovered = RecoveredGroupConfig.from(profiles,
+            preserveNativeGraph = stored == null && group.type == GroupType.BASIC, retained = sideband)
         val canReplaceSource = if (stored == null) !SubscriptionConfigStore.hasSourceFiles(groupId) else oldLinks != null
         val canSave = canReplaceSource && (recovered != null || profiles.isEmpty() &&
             (oldLinks != null || group.type == GroupType.SUBSCRIPTION && group.subscription != null))
         val text = recovered?.content ?: oldLinks.orEmpty()
-        val sideband = stored?.configurationText?.takeIf(GroupConfigSource::isDnsFragment)
-        val draft = if (recovered == null && oldLinks != null) {
-            // storedLinks already checked the original size and the entire decoded document.
-            SubscriptionEditorFormat.Draft(oldLinks, SubscriptionEditorFormat.Format.LINKS, sideband)
-        } else SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC)
+        val draft = SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC)
         return EditableGroupConfig(group, stored, draft,
             canSave, recovered = recovered != null,
             recoveredRevision = if (recovered != null && canSave) RecoveredGroupConfig.revision(group, profiles) else null,
@@ -234,6 +247,14 @@ object RawUpdater : GroupUpdater() {
     ): Int {
         currentCoroutineContext().ensureActive()
         val parsedProxies = validateEditableConfig(editedText, preserveJsonGraph = proxyGroup.type == GroupType.BASIC)
+        // A restored sidecar can be older than the link document. Do not publish two
+        // different node lists in a single snapshot (the editor opens the retained YAML).
+        if (editorYaml != null && !GroupConfigSource.isDnsFragment(editorYaml)) {
+            val retained = validateEditableConfig(editorYaml)
+            check(retained.size == parsedProxies.size && retained.indices.all {
+                SubscriptionEditorFormat.sameNode(retained[it], parsedProxies[it])
+            }) { "Retained YAML differs from edited nodes" }
+        }
         check(updating.add(proxyGroup.id)) { "Group update in progress" }
         val (group, count) = try {
             val current = checkNotNull(SagerDatabase.groupDao.getById(proxyGroup.id))
@@ -300,7 +321,7 @@ object RawUpdater : GroupUpdater() {
                     check(RecoveredGroupConfig.revision(group, profiles) == expectedRecoveredRevision) {
                         "The group profiles changed while this draft was open"
                     }
-                    checkNotNull(RecoveredGroupConfig.from(profiles, preserveNativeGraph = stored == null && group.type == GroupType.BASIC)).profileIds
+                    RecoveredGroupConfig.editableRows(profiles).map { it.id }
                 } else {
                     // A read-only legacy source can never gain ownership by editing its text.
                     stored?.ownedProfileIds.orEmpty()
@@ -349,7 +370,12 @@ object RawUpdater : GroupUpdater() {
                         entity.id
                     }
                 }
+                // Preserve the document order across reopen/recovery while leaving unowned rows
+                // in their existing slots. The new slots allocated above belong to added nodes.
                 val kept = newIds.toHashSet()
+                val slots = SagerDatabase.proxyDao.getUserOrders(group.id).filter { it.id in kept }
+                    .map { it.userOrder }.sorted()
+                newIds.forEachIndexed { index, id -> SagerDatabase.proxyDao.updateUserOrder(group.id, id, slots[index]) }
                 val removed = existing.filter { it.id !in kept }
                 if (removed.isNotEmpty()) {
                     val removedIds = removed.map { it.id }
@@ -541,13 +567,15 @@ object RawUpdater : GroupUpdater() {
             if (unconfigured.isNotEmpty()) forceResolve(unconfigured, proxyGroup.id)
         }
 
-        proxies = LegacySubscriptionFilter.select(
+        // Download filters and deduplication must not remove rows from an explicitly saved document.
+        val localEdit = rawSource?.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT
+        if (!localEdit) proxies = LegacySubscriptionFilter.select(
             proxies, subscription.legacyFilterMode, subscription.legacyFilterRegex,
         ) { it.displayName() }
         require(proxies.isNotEmpty()) { app.getString(R.string.no_proxies_found) }
         val exists = SagerDatabase.proxyDao.getByGroup(proxyGroup.id)
         val duplicate = ArrayList<String>()
-        if (subscription.deduplication == true) {
+        if (!localEdit && subscription.deduplication == true) {
             Logs.d("Before deduplication: ${proxies.size}")
             val uniqueProxies = LinkedHashSet<Protocols.Deduplication>()
             val uniqueNames = HashMap<Protocols.Deduplication, String>()

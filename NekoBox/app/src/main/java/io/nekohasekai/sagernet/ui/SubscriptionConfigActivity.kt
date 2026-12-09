@@ -782,7 +782,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (!isFinishing && !isDestroyed) updateMetaBanner(null)
+                if (!isFinishing && !isDestroyed) binding.subscriptionConfigMeta.setText(R.string.subscription_config_unsupported_format)
             }
         }
     }
@@ -953,7 +953,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
         inflate(R.menu.subscription_config_overflow)
         menu.findItem(R.id.action_config_search).isEnabled = ready && !isBusy
         menu.findItem(R.id.action_config_convert).apply {
-            isVisible = jsonProfileId == null
+            isVisible = jsonProfileId == null && conversionSourceFormat() != Format.JSON
             isEnabled = canConvertDocument()
             setTitle(if (conversionSourceFormat() == Format.YAML) R.string.subscription_config_convert_links
                 else R.string.subscription_config_convert_yaml)
@@ -1009,13 +1009,14 @@ class SubscriptionConfigActivity : ThemedActivity() {
         for (line in 0 until minOf(32, document.lineCount)) {
             val length = minOf(384, document.getColumnCount(line))
             val sample = buildString(length) { repeat(length) { append(document.charAt(line, it)) } }
+            if (editorFormat == Format.JSON && SubscriptionEditorFormat.looksLikeJson(sample)) return Format.JSON
             SubscriptionEditorFormat.lineFormat(sample)?.let { return it }
         }
         return editorFormat
     }
 
     private fun canConvertDocument(): Boolean =
-        jsonProfileId == null && ready && !isBusy && binding.editor.text.length > 0
+        jsonProfileId == null && ready && !isBusy && conversionSourceFormat() != Format.JSON && binding.editor.text.length > 0
 
     private fun convertEditorDocument() {
         if (!canConvertDocument()) return

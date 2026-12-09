@@ -13,24 +13,11 @@ import org.junit.Test
 class RecoveredGroupConfigTest {
     @Test fun recoversAll92ShadowsocksAndPinnedAnyTlsNodesWithTheirCustomConfig() = runBlocking {
         val rows = anyTlsGroup()
-        val lines = verifyRoundTrip(rows)
-        assertEquals(92, lines.size)
-        assertEquals(rows.first().toStdLink(compact = true), lines.first())
-        assertTrue(lines.first().startsWith("ss://"))
-        // The existing native TXT conversion already emits `sn://anytls?` for these options.
-        // Recovery must not reject that output just because it isn't a standard AnyTLS URI.
-        assertEquals(rows.drop(1).map { it.toStdLink(compact = true) }, lines.drop(1))
-        assertTrue(lines.drop(1).all { it.startsWith("sn://anytls?") })
+        verifyLosslessYaml(rows)
     }
 
-    @Test fun recoversAll62Hy2AndVlessNodesEvenWhenNativeTxtOmitsVless() = runBlocking {
-        val rows = vlessGroup()
-        val lines = verifyRoundTrip(rows)
-        assertEquals(62, lines.size)
-        assertEquals(rows.take(21).map { it.toStdLink(compact = true) }, lines.take(21))
-        assertTrue(lines.take(21).all { it.startsWith("hy2://") })
-        assertTrue(rows.drop(21).all { it.toStdLink(compact = true).isEmpty() })
-        assertTrue(lines.drop(21).all { it.startsWith("sn://vmess?") })
+    @Test fun recoversAll62Hy2AndVlessNodesWithRowOverrides() = runBlocking {
+        verifyLosslessYaml(vlessGroup())
     }
 
     @Test fun nativeGraphWithRowOnlyMetadataFallsBackToAnExactLocalEnvelope() = runBlocking {
@@ -52,26 +39,25 @@ class RecoveredGroupConfigTest {
         bean.customConfigJson = """{"log":{"level":"debug"}}"""
         val recovered = requireNotNull(RecoveredGroupConfig.from(listOf(row), preserveNativeGraph = true))
         assertEquals(listOf(row.id), recovered.profileIds)
-        assertTrue(recovered.content.startsWith("sn://config?"))
-        val parsed = parseConfigNodeLinks(recovered.content).single() as ConfigBean
+        assertEquals(SubscriptionEditorFormat.Format.YAML, SubscriptionEditorFormat.open(recovered.content).format)
+        val parsed = RawUpdater.validateEditableConfig(recovered.content).single() as ConfigBean
         assertEquals(source, parsed.config)
         assertArrayEquals(KryoConverters.serialize(bean), KryoConverters.serialize(parsed))
     }
 
-    private suspend fun verifyRoundTrip(rows: List<ProxyEntity>): List<String> {
+    private suspend fun verifyLosslessYaml(rows: List<ProxyEntity>) {
         val recovered = requireNotNull(RecoveredGroupConfig.from(rows.reversed()))
         assertEquals(rows.map { it.id }, recovered.profileIds)
-        val links = SubscriptionEditorFormat.open(recovered.content)
-        assertEquals(SubscriptionEditorFormat.Format.LINKS, links.format)
-        assertNull(links.yamlContext)
-        val parsed = parseConfigNodeLinks(SubscriptionEditorFormat.prepare(links).text)
+        val draft = SubscriptionEditorFormat.open(recovered.content)
+        assertEquals(SubscriptionEditorFormat.Format.YAML, draft.format)
+        assertNull(draft.yamlContext)
+        val parsed = RawUpdater.validateEditableConfig(SubscriptionEditorFormat.prepare(draft).text)
         assertEquals(rows.size, parsed.size)
         rows.zip(parsed).forEach { (row, node) ->
             assertEquals(row.requireBean().javaClass, node.javaClass)
             assertTrue("persisted node ${row.id} changed", KryoConverters.serialize(row.requireBean())
                 .contentEquals(KryoConverters.serialize(node)))
         }
-        return recovered.content.lineSequence().filter(String::isNotBlank).toList()
     }
 
     private fun row(index: Int, node: AbstractBean) = ProxyEntity(id = index.toLong(), userOrder = index.toLong()).putBean(node)

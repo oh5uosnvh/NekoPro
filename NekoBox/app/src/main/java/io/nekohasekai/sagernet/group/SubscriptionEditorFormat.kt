@@ -25,7 +25,7 @@ import org.yaml.snakeyaml.representer.Representer
 
 /** Local-only editing. Node lists never contain YAML, even when a retained YAML view exists. */
 internal object SubscriptionEditorFormat {
-    enum class Format { LINKS, YAML }
+    enum class Format { LINKS, YAML, JSON }
     data class Draft(val text: String, val format: Format, val yamlContext: String? = null)
 
     private val mappingKey = Regex("^(?:[^\\s\\[\\]{}:]+|\"[^\"]*\"|'[^']*')\\s*:(?!//)")
@@ -183,9 +183,15 @@ internal object SubscriptionEditorFormat {
         bounded(text)
         // Without either marker no line can classify as a URI or YAML. In particular,
         // a MIME paste needs no temporary String/Regex matcher for each encoded line.
+        if (looksLikeJson(text) && !hasFlowProxies(text)) return Draft(text, Format.JSON)
         val hint = if (':' in text || '{' in text) significant(text).firstNotNullOfOrNull(::lineFormat) else null
         if (hint == null) unwrap(text)?.let { return Draft(it, Format.LINKS, yamlContext) }
         return Draft(text, hint ?: originalFormat, yamlContext)
+    }
+
+    internal fun looksLikeJson(text: String): Boolean = when (text.firstOrNull { !it.isWhitespace() && it != '\uFEFF' }) {
+        '{', '[' -> true
+        else -> false
     }
 
     private fun MappingNode.hasProxyKey() = value.any { (it.keyNode as? ScalarNode)?.value == "proxies" }
@@ -204,18 +210,48 @@ internal object SubscriptionEditorFormat {
     suspend fun open(text: String, yamlContext: String? = null, preserveJsonGraph: Boolean = false): Draft {
         bounded(text)
         val first = significant(text).firstOrNull() ?: return Draft(text, Format.LINKS, yamlContext)
-        if (startsWithLink(first, 0, first.length)) return Draft(text, Format.LINKS, yamlContext)
+        if (startsWithLink(first, 0, first.length)) return openLinks(text, yamlContext)
         // A mapping key contains a colon outside the Base64 alphabet. Avoid allocating a
         // Base64 decode buffer proportional to the document before recognizing clear YAML.
-        if (!first.startsWith('{') && lineFormat(first) == Format.YAML) return Draft(text, Format.YAML)
-        unwrap(text)?.let { return Draft(it, Format.LINKS, yamlContext) }
+        if (!looksLikeJson(text) && lineFormat(first) == Format.YAML) return Draft(text, Format.YAML)
+        unwrap(text)?.let { return openLinks(it, yamlContext) }
         // Preserve original YAML, including flow mappings, directives, and leading comments.
-        // JSON outbounds and former Basic raw-config imports instead migrate to node links.
         if (hasFlowProxies(text.removePrefix("\uFEFF"))) return Draft(text, Format.YAML)
         val nodes = RawUpdater.validateEditableConfig(text, preserveJsonGraph = preserveJsonGraph)
-        // Loading an old raw import is not a request for pure links. Preserve its local
-        // editor envelope if the native graph or connection options have no standard URI.
-        return Draft(writeLinks(nodes, allowLocalEnvelope = true), Format.LINKS, yamlContext)
+        if (looksLikeJson(text)) return Draft(text, Format.JSON)
+        return nodeDocument(nodes, yamlContext)
+    }
+
+    // Ordinary links can contain vendor-specific parameters we cannot regenerate. Only migrate
+    // documents containing a legacy envelope, and keep all other records verbatim when possible.
+    private val commentOrEnvelope = Regex("""(?im)^[^\S\r\n]*#[^\r\n]*|(?<!\S)(sn://\S+)""")
+
+    private suspend fun openLinks(text: String, retained: String?): Draft {
+        val draft = Draft(text, Format.LINKS, retained)
+        if (!text.contains("sn://", ignoreCase = true)) return draft
+        val plain = text.removePrefix("\uFEFF")
+        var copied = 0
+        val result = StringBuilder()
+        for (match in commentOrEnvelope.findAll(plain)) {
+            if (match.groups[1] == null) continue
+            val node = readLinks(match.value).single()
+            val link = checkedLink(node) ?: return Draft(writeYaml(readLinks(plain), retained), Format.YAML)
+            result.append(plain, copied, match.range.first).append(link)
+            require(result.length <= limit)
+            copied = match.range.last + 1
+        }
+        if (copied == 0) return draft
+        result.append(plain, copied, plain.length)
+        // Reject mixed/malformed tails atomically; never manufacture a usable prefix.
+        val normalized = bounded(result.toString())
+        readLinks(normalized)
+        return draft.copy(text = normalized)
+    }
+
+    internal suspend fun nodeDocument(nodes: List<AbstractBean>, retained: String? = null): Draft = try {
+        Draft(writeLinks(nodes), Format.LINKS, retained)
+    } catch (_: UnsupportedConversion) {
+        Draft(writeYaml(nodes, retained), Format.YAML)
     }
 
     internal class UnsupportedConversion(val count: Int) :
@@ -224,9 +260,10 @@ internal object SubscriptionEditorFormat {
     suspend fun convert(
         draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap(), readTemplate: () -> String,
     ): Draft = when (draft.format) {
+        Format.JSON -> error("Native JSON is edited as a complete document")
         Format.YAML -> {
             val source = readYaml(draft.text)
-            Draft(writeLinks(source.nodes, allowNekoEch = true), Format.LINKS,
+            Draft(writeLinks(source.nodes), Format.LINKS,
                 bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides.filterValues { it == null })))
         }
         Format.LINKS -> {
@@ -237,16 +274,21 @@ internal object SubscriptionEditorFormat {
 
     /** Strictly validate the edited face; for links rebuild retained YAML against the current nodes. */
     suspend fun prepare(draft: Draft, sidebandOverrides: Map<String, Any?> = emptyMap()): Draft = when (draft.format) {
+        Format.JSON -> draft.also { RawUpdater.validateEditableConfig(it.text, preserveJsonGraph = true) }
         Format.YAML -> draft.copy(text = bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebandOverrides)))
             .also { readYaml(it.text) }
         Format.LINKS -> {
-            val nodes = readLinks(draft.text)
-            draft.copy(yamlContext = draft.yamlContext?.let { writeYaml(nodes, it, sidebandOverrides = sidebandOverrides) })
+            val normalized = openLinks(draft.text, draft.yamlContext)
+            if (normalized.format == Format.YAML) prepare(normalized, sidebandOverrides) else {
+                val nodes = readLinks(normalized.text)
+                normalized.copy(yamlContext = draft.yamlContext?.let { writeYaml(nodes, it, sidebandOverrides = sidebandOverrides) })
+            }
         }
     }
 
     /** Refresh the view without regenerating nodes or flattening ordered YAML policies. */
     fun overlay(draft: Draft, sidebands: Map<String, Any?>): Draft = when (draft.format) {
+        Format.JSON -> draft
         Format.YAML -> draft.copy(text = bounded(GroupYamlDocument.overlaySidebands(draft.text, sidebands)))
         Format.LINKS -> draft.copy(yamlContext = (draft.yamlContext?.let { GroupYamlDocument.overlaySidebands(it, sidebands) }
             ?: GroupHosts.dump(sidebands.filterValues { it != null })).takeUnless { it.trim() == "{}" }?.let(::bounded))
@@ -257,7 +299,7 @@ internal object SubscriptionEditorFormat {
         return parseConfigNodeLinks(text.removePrefix("\uFEFF")).also { check(it.isNotEmpty()) }
     }
 
-    private data class YamlSource(val root: Map<*, *>, val rows: List<*>, val nodes: List<AbstractBean>)
+    private data class YamlSource(val rows: List<*>, val nodes: List<AbstractBean>)
 
     private suspend fun readYaml(text: String): YamlSource {
         bounded(text)
@@ -267,7 +309,7 @@ internal object SubscriptionEditorFormat {
         // The subscription importer tolerates some explicitly unsupported YAML types. An editor
         // conversion must instead leave the document intact rather than silently omit those nodes.
         if (rows.size != nodes.size) throw UnsupportedConversion(rows.size - nodes.size)
-        return YamlSource(root, rows, nodes)
+        return YamlSource(rows, nodes)
     }
 
     private fun normalizeAlpn(text: String?) = text.orEmpty().split(',', '\n', '\r')
@@ -289,14 +331,14 @@ internal object SubscriptionEditorFormat {
     internal fun sameNode(a: AbstractBean, b: AbstractBean): Boolean = a.name == b.name &&
         (a == b || a.javaClass == b.javaClass && a.normalizedForComparison() == b.normalizedForComparison())
 
-    // Recovery callers keep the portable behavior; only explicit editor conversion opts in.
     internal fun standardLink(entity: ProxyEntity): String? = exportNodeLink(entity, allowNekoEch = false)
 
     private fun exportNodeLink(entity: ProxyEntity, allowNekoEch: Boolean): String? {
         val nekoEch = allowNekoEch && (entity.requireBean() as? StandardV2RayBean)?.hasAutomaticVlessXhttpEch() == true
         if (!entity.haveLink() || (!nekoEch && !entity.haveStandardLink())) return null
-        // Verify the original row, not the public projection of its endpoint.
-        return entity.localStandardLink(allowNekoEch = nekoEch).takeIf {
+        // Use the clipboard encoder. checkedLink rejects a public projection that drops local state.
+        val link = if (nekoEch) entity.localStandardLink(allowNekoEch = true) else entity.toStdLink(compact = true)
+        return link.takeIf {
             startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
                 !it.startsWith("sn://", ignoreCase = true)
         }
@@ -308,29 +350,23 @@ internal object SubscriptionEditorFormat {
             line.substringBefore('#').substringAfter('?', "").splitToSequence('&').any { it == "neko-ech=auto" }
     }
 
-    private suspend fun writeLinks(
-        nodes: List<AbstractBean>, allowLocalEnvelope: Boolean = false, allowNekoEch: Boolean = false,
-    ): String = buildString {
+    private suspend fun checkedLink(node: AbstractBean): String? = try {
+        exportNodeLink(ProxyEntity().putBean(node), allowNekoEch = true)?.takeIf {
+            parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun writeLinks(nodes: List<AbstractBean>): String = buildString {
         var bytes = 0L
         var unsupported = 0
         for (node in nodes) {
             currentCoroutineContext().ensureActive()
-            val exported = try {
-                val entity = ProxyEntity().apply { putBean(node) }
-                exportNodeLink(entity, allowNekoEch)?.takeIf {
-                    parseConfigNodeLinks(it).singleOrNull()?.let { parsed -> sameNode(node, parsed) } == true
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            val link = exported ?: if (allowLocalEnvelope) {
-                node.toUniversalLink().also {
-                    val parsed = parseConfigNodeLinks(it).single()
-                    check(sameNode(node, parsed)) { "Node is not round-trippable" }
-                }
-            } else {
+            val link = checkedLink(node)
+            if (link == null) {
                 unsupported++
                 continue
             }

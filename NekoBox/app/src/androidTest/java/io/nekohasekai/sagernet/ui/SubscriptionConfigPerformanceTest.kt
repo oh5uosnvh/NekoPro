@@ -33,6 +33,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.database.SubscriptionBean
 import io.nekohasekai.sagernet.fmt.socks.SOCKSBean
 import io.nekohasekai.sagernet.group.SubscriptionConfigStore
+import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.ktx.parseConfigNodeLinks
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import org.yaml.snakeyaml.Yaml
@@ -121,7 +122,8 @@ class SubscriptionConfigPerformanceTest {
             val fragment = "dns: {nameserver: [https://example.test/dns-query]}\nhosts: {node.example: '192.0.2.52'}"
             SubscriptionConfigStore.save(id, fragment, "legacy")
             assertLocalEditor("legacy DNS fragment, stored node", "socks5://node.example:1080", editable = false)
-            // A persisted SOCKS option with no standard URI representation gets a local envelope.
+            // sUoT has no portable URI. Opening a read-only legacy group must still expose
+            // both nodes in an exact YAML draft, including the original DNS/Hosts fragment.
             SagerDatabase.proxyDao.addProxy(ProxyEntity(groupId = id).putBean(SOCKSBean().apply {
                 name = "Local Envelope"
                 serverAddress = "local-envelope.example"
@@ -131,48 +133,19 @@ class SubscriptionConfigPerformanceTest {
             }))
             ActivityScenario.launch<SubscriptionConfigActivity>(SubscriptionConfigActivity.intent(app, id)).use { scenario ->
                 lateinit var editor: CodeEditor
-                lateinit var toolbar: Toolbar
-                lateinit var meta: TextView
-                var initial = ""
-                fun saveEnabled() = editor.historyActionEnabled(R.id.action_apply)
-                frame(scenario, "read-only recovered preview", {
-                    !editor.isEditable && editor.text.toString().contains("socks5://node.example:1080")
-                }) { activity ->
-                    editor = activity.findViewById(R.id.editor)
-                    toolbar = activity.findViewById(R.id.toolbar)
-                    meta = activity.findViewById(R.id.subscription_config_meta)
+                frame(scenario, "read-only recovered YAML", {
+                    !editor.isEditable && "proxies:" in editor.text.toString()
+                }) { activity -> editor = activity.findViewById(R.id.editor) }
+                var text = ""
+                scenario.onActivity {
+                    text = editor.text.toString()
+                    assertFalse(editor.historyActionEnabled(R.id.action_apply))
                 }
-                scenario.onActivity { activity ->
-                    initial = editor.text.toString()
-                    assertTrue(initial.lineSequence().any { it.startsWith("sn://socks?") })
-                    assertEquals(app.getString(R.string.group_config_recovery_read_only), meta.text.toString())
-                    assertFalse(saveEnabled())
-                    val convert = activity.buildEditorOverflow(toolbar).findItem(R.id.action_config_convert)
-                    assertTrue(convert.isEnabled && activity.onOptionsItemSelected(convert))
-                }
-                frame(scenario, "converted preview without enabling save", {
-                    editor.historyActionEnabled(R.id.action_editor_undo)
-                }) { }
-                scenario.onActivity { activity ->
-                    assertFalse(editor.isEditable)
-                    assertFalse(saveEnabled())
-                    val rendered = Yaml().load<Map<String, Any?>>(editor.text.toString())
-                    val retained = Yaml().load<Map<String, Any?>>(fragment)
-                    assertEquals(retained["dns"], rendered["dns"])
-                    assertEquals(retained["hosts"], rendered["hosts"])
-                    assertTrue(rendered.containsKey("rule-providers"))
-                    assertTrue(activity.onOptionsItemSelected(toolbar.menu.findItem(R.id.action_editor_undo)))
-                    assertEquals(initial, editor.text.toString())
-                    assertFalse(saveEnabled())
-                }
-                frame(scenario, "redo remains available in read-only preview", {
-                    editor.historyActionEnabled(R.id.action_editor_redo)
-                }) { }
-                scenario.onActivity { activity ->
-                    assertTrue(activity.onOptionsItemSelected(toolbar.menu.findItem(R.id.action_editor_redo)))
-                    assertFalse(saveEnabled())
-                    activity.saveAndApplyEditedConfig()
-                }
+                val nodes = runBlocking { RawUpdater.validateEditableConfig(text) }
+                assertEquals(2, nodes.size)
+                assertTrue(nodes.filterIsInstance<SOCKSBean>().single { it.name == "Local Envelope" }.sUoT == true)
+                val parsed = Yaml().load<Map<String, Any?>>(text)
+                Yaml().load<Map<String, Any?>>(fragment).forEach { (k, v) -> assertEquals(v, parsed[k]) }
             }
             assertEquals(fragment, SubscriptionConfigStore.read(id)?.content)
             assertEquals(2L, SagerDatabase.proxyDao.countByGroup(id))
