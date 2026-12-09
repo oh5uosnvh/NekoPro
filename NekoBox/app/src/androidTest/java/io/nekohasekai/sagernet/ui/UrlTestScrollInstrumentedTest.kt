@@ -152,11 +152,18 @@ class UrlTestScrollInstrumentedTest {
                                 "stripTotal=${strip?.displayedTotal} stripDone=${strip?.displayedDone} " +
                                 "requests=${probe.requests.get()}"
                         }
-                        await(scenario, "running URL Test with a newly bound bottom card", details = ::bottomState) { host ->
-                            val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
-                            list.ownsScrollThumbDrag && !list.canScrollVertically(1) && list.canScrollVertically(-1) &&
-                                firstBind != null && strip?.state == LatencyTestStrip.State.RUNNING &&
-                                strip.displayedTotal == COUNT && probe.requests.get() > 0
+                        try {
+                            await(scenario, "running URL Test with a newly bound bottom card", details = ::bottomState) { host ->
+                                val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
+                                list.ownsScrollThumbDrag && !list.canScrollVertically(1) && list.canScrollVertically(-1) &&
+                                    firstBind != null && strip?.state == LatencyTestStrip.State.RUNNING &&
+                                    strip.displayedTotal == COUNT && probe.requests.get() > 0
+                            }
+                        } catch (e: AssertionError) {
+                            // Query only this synthetic loopback group, on the instrumentation thread.
+                            val failures = dao.getByGroup(group).mapNotNull { it.error?.take(240) }
+                                .filter { it.isNotBlank() }.groupingBy { it }.eachCount()
+                            throw AssertionError("${e.message}; loopback node errors: $failures", e)
                         }
                         scenario.onActivity {
                             assertEquals("First visible bottom bind lost its saved latency", stored, firstBind)
