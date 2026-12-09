@@ -16,7 +16,7 @@ internal class TemplateRules(
     // Unmapped nodes form a stable bucket at the template's explicit 未知 position, or last.
     private val unknownKey = BuiltInTemplates.SortKey(
         if (order.regions.any { fold(it) == "未知" }) regionRanks.getValue("未知") else Int.MAX_VALUE,
-        Int.MAX_VALUE, Int.MAX_VALUE, "", emptyList(),
+        Int.MAX_VALUE, Int.MAX_VALUE, "", emptyList(), hasRegion = false,
     )
     private val keywords = order.priority.map(::fold)
     private val byFlag = flags.entries.filter { isFlag(it.value) }.associate { canonicalFlag(it.value) to it.key }

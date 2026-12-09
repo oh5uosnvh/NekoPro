@@ -35,6 +35,7 @@ object BuiltInTemplates {
         private val numbers: List<String>,
         internal val family: String = "",
         internal val isNotice: Boolean = false,
+        internal val hasRegion: Boolean = !isNotice,
     ) : Comparable<SortKey> {
         override fun compareTo(other: SortKey): Int {
             region.compareTo(other.region).let { if (it != 0) return it }
@@ -110,8 +111,9 @@ object BuiltInTemplates {
     fun ordering(context: Context): (name: String, protocol: String) -> SortKey = rules(context)::key
 
     internal fun orderedIds(keys: List<Pair<Long, SortKey>>): List<Long> {
-        // Classification is independent of source position. Only notices bypass the template.
-        val nodes = keys.filterNotTo(ArrayList()) { it.second.isNotice }
+        // Only matched nodes exchange source slots. Subscription notices and unclassified
+        // names retain their positions even when they appear between two matched nodes.
+        val nodes = keys.filterTo(ArrayList()) { it.second.hasRegion }
         val familyPriority = HashMap<String, Int>()
         for ((_, key) in nodes) {
             if (key.family.isEmpty()) continue
@@ -126,10 +128,8 @@ object BuiltInTemplates {
                 .thenBy { it.second.family }
                 .thenBy { it.second })
         }
-        return buildList(keys.size) {
-            for ((id, key) in keys) if (key.isNotice) add(id)
-            for ((id, _) in nodes) add(id)
-        }
+        val sorted = nodes.iterator()
+        return keys.map { (id, key) -> if (key.hasRegion) sorted.next().first else id }
     }
 
     internal fun formatImported(context: Context, beans: List<AbstractBean>) {
