@@ -2,6 +2,7 @@ package libcore
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestMGProductionRegistryDecodeConstructLifecycle(t *testing.T) {
 			if mode == "sing-box-include" {
 				r = include.OutboundRegistry()
 			}
-			ctx := box.Context(context.Background(), nekoboxAndroidInboundRegistry(), r, nekoboxAndroidEndpointRegistry(), nekoboxAndroidDNSTransportRegistry(nil), nekoboxAndroidServiceRegistry(), nekoboxAndroidCertificateProviderRegistry())
+			ctx := box.Context(context.Background(), nekoboxAndroidInboundRegistry(), r, nekoboxAndroidEndpointRegistry(), nekoboxAndroidDNSTransportRegistry(nil), nekoboxAndroidServiceRegistry())
 			for _, fixture := range fixtures {
 				// Only synthetic credentials and loopback servers enter this fixture.
 				fixture = `{"server":"127.0.0.1","server_port":443,` + fixture[1:]
@@ -46,16 +47,17 @@ func TestMGProductionRegistryDecodeConstructLifecycle(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", o.Type, err)
 				}
-				scope := adapter.NewScope(ctx, log.NewNOPFactory().Logger())
 				if lifecycle, ok := ob.(adapter.Lifecycle); ok {
 					for _, stage := range adapter.ListStartStages {
-						if err = scope.Start("fixture", lifecycle, stage); err != nil {
+						if err = lifecycle.Start(stage); err != nil {
 							t.Fatal(err)
 						}
 					}
 				}
-				if err = scope.Close(); err != nil {
-					t.Fatal(err)
+				if closer, ok := ob.(io.Closer); ok {
+					if err := closer.Close(); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		})

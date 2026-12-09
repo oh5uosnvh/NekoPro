@@ -175,8 +175,10 @@ fun buildConfig(
         .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
     val enableDnsRouting = environment.enableDnsRouting
     val useFakeDns = environment.enableFakeDns && !forTest
-    val needSniff = environment.trafficSniffing > 0
-    val needSniffOverride = environment.trafficSniffing == 2
+    // rev24 supports destination replacement on public inbound options, not on a
+    // sniff route action. Do not move this onto internal plugin mapping inbounds.
+    val sniffOverride = environment.trafficSniffing == 2
+    val sniffRule = !forTest && environment.trafficSniffing > 0 && !sniffOverride
     val externalIndexMap = ArrayList<IndexEntity>()
     val ipv6Mode = if (forTest) IPv6Mode.ENABLE else environment.ipv6Mode
 
@@ -246,6 +248,10 @@ fun buildConfig(
             if (isVPN) inbounds.add(Inbound_TunOptions().apply {
                 type = "tun"
                 tag = "tun-in"
+                if (sniffOverride) {
+                    sniff = true
+                    sniff_override_destination = true
+                }
                 stack = when (environment.tunImplementation) {
                     TunImplementation.GVISOR -> "gvisor"
                     TunImplementation.SYSTEM -> "system"
@@ -272,6 +278,10 @@ fun buildConfig(
             inbounds.add(Inbound_MixedOptions().apply {
                 type = "mixed"
                 tag = TAG_MIXED
+                if (sniffOverride) {
+                    sniff = true
+                    sniff_override_destination = true
+                }
                 listen = bind
                 listen_port = environment.mixedPort
             })
@@ -294,15 +304,12 @@ fun buildConfig(
             rule_set = mutableListOf()
         }
 
-        // sing-box 1.11+ 迁移: sniff / domain_strategy 从 inbound 顶层
-        // 移到 route rule actions (legacy inbound fields 在 1.13 已移除)
-        if (needSniff) {
+        if (sniffRule) {
             route.rules.add(Rule_DefaultOptions().apply {
                 // Preserve the legacy inbound scope. Internal mapping
                 // inbounds carry proxy handshakes and must not be sniffed.
                 inbound = listOf("tun-in", TAG_MIXED)
                 action = "sniff"
-                sniff_override_destination = needSniffOverride
             })
         }
         if (environment.resolveDestination) {
@@ -1014,7 +1021,7 @@ fun buildConfig(
             dns.rules.addAll(0, groupNodeDnsRules)
         } else {
             // built-in DNS rules (insert after sniff so protocol=["dns"] can match sniffed DNS)
-            val hijackInsertIndex = if (needSniff) 1 else 0
+            val hijackInsertIndex = if (sniffRule) 1 else 0
             route.rules.add(hijackInsertIndex, Rule_DefaultOptions().apply {
                 protocol = listOf("dns")
                 action = "hijack-dns"

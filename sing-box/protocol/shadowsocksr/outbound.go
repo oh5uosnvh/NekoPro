@@ -1,13 +1,12 @@
 package shadowsocksr
 
 import (
-	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 
-	mihomo "github.com/metacubex/mihomo/adapter/outbound"
-	MC "github.com/metacubex/mihomo/constant"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/dialer"
@@ -17,8 +16,17 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+
+	EN "github.com/metacubex/mihomo/common/net"
+	"github.com/metacubex/mihomo/transport/shadowsocks/core"
+	"github.com/metacubex/mihomo/transport/shadowsocks/shadowaead"
+	"github.com/metacubex/mihomo/transport/shadowsocks/shadowstream"
+	"github.com/metacubex/mihomo/transport/socks5"
+	"github.com/metacubex/mihomo/transport/ssr/obfs"
+	"github.com/metacubex/mihomo/transport/ssr/protocol"
 )
 
 func RegisterOutbound(registry *outbound.Registry) {
@@ -27,42 +35,71 @@ func RegisterOutbound(registry *outbound.Registry) {
 
 type Outbound struct {
 	outbound.Adapter
-	dialer N.Dialer
-	server M.Socksaddr
-	proxy  *mihomo.ShadowSocksR
-	logger log.ContextLogger
+	logger     logger.ContextLogger
+	dialer     N.Dialer
+	serverAddr M.Socksaddr
+	cipher     core.Cipher
+	obfs       obfs.Obfs
+	protocol   protocol.Protocol
 }
 
-func NewOutbound(ctx context.Context, _ adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksROutboundOptions) (adapter.Outbound, error) {
-	server := options.ServerOptions.Build()
-	if !server.IsValid() || server.Port == 0 {
-		return nil, E.New("missing SSR server or port")
-	}
-	d, err := dialer.New(ctx, options.DialerOptions, options.ServerIsDomain())
+func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.ShadowsocksROutboundOptions) (adapter.Outbound, error) {
+	outboundDialer, err := dialer.New(ctx, options.DialerOptions, options.ServerIsDomain())
 	if err != nil {
 		return nil, err
 	}
-	if options.Obfs == "" {
-		options.Obfs = "plain"
+	outbound := &Outbound{
+		Adapter:    outbound.NewAdapterWithDialerOptions(C.TypeShadowsocksR, tag, options.Network.Build(), options.DialerOptions),
+		logger:     logger,
+		dialer:     outboundDialer,
+		serverAddr: options.ServerOptions.Build(),
 	}
-	if options.Protocol == "" {
-		options.Protocol = "origin"
+	// SSR protocol compatibility: treat "none" as "dummy"
+	cipherName := options.Method
+	if cipherName == "none" {
+		cipherName = "dummy"
 	}
-	networks := options.Network.Build()
-	proxy, err := mihomo.NewShadowSocksR(mihomo.ShadowSocksROption{
-		Name: tag, Server: server.AddrString(), Port: int(server.Port),
-		Cipher: options.Method, Password: options.Password,
-		Obfs: options.Obfs, ObfsParam: options.ObfsParam,
-		Protocol: options.Protocol, ProtocolParam: options.ProtocolParam,
-		UDP: slices.Contains(networks, N.NetworkUDP),
+	coreCipher, err := core.PickCipher(cipherName, nil, options.Password)
+	if err != nil {
+		return nil, fmt.Errorf("ssr cipher initialize error: %w", err)
+	}
+	outbound.cipher = coreCipher
+	var (
+		ivSize int
+		key    []byte
+	)
+	if cipherName == "dummy" {
+		ivSize = 0
+		key = core.Kdf(options.Password, 16)
+	} else {
+		streamCipher, ok := outbound.cipher.(*core.StreamCipher)
+		if !ok {
+			return nil, fmt.Errorf("%s is not none or a supported stream cipher in ssr", cipherName)
+		}
+		ivSize = streamCipher.IVSize()
+		key = streamCipher.Key
+	}
+	obfs, obfsOverhead, err := obfs.PickObfs(options.Obfs, &obfs.Base{
+		Host:   options.Server,
+		Port:   int(options.ServerPort),
+		Key:    key,
+		IVSize: ivSize,
+		Param:  options.ObfsParam,
 	})
 	if err != nil {
-		return nil, err
+		return nil, E.Cause(err, "initialize obfs")
 	}
-	return &Outbound{
-		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeShadowsocksR, tag, networks, options.DialerOptions),
-		dialer:  d, server: server, proxy: proxy, logger: logger,
-	}, nil
+	protocol, err := protocol.PickProtocol(options.Protocol, &protocol.Base{
+		Key:      key,
+		Overhead: obfsOverhead,
+		Param:    options.ProtocolParam,
+	})
+	if err != nil {
+		return nil, E.Cause(err, "initialize protocol")
+	}
+	outbound.obfs = obfs
+	outbound.protocol = protocol
+	return outbound, nil
 }
 
 func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -70,28 +107,44 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination 
 	if !slices.Contains(h.Network(), network) {
 		return nil, E.Extend(N.ErrUnknownNetwork, network)
 	}
-	if network == N.NetworkUDP {
-		pc, err := h.ListenPacket(ctx, destination)
-		if err != nil {
-			return nil, err
-		}
-		return bufio.NewBindPacketConn(pc, destination), nil
-	}
 	ctx, metadata := adapter.ExtendContext(ctx)
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
-	h.logger.InfoContext(ctx, "outbound connection to ", destination)
-	conn, err := h.dialer.DialContext(ctx, N.NetworkTCP, h.server)
-	if err != nil {
-		return nil, err
+	switch network {
+	case N.NetworkTCP:
+		h.logger.InfoContext(ctx, "outbound connection to ", destination)
+		conn, err := h.dialer.DialContext(ctx, network, h.serverAddr)
+		if err != nil {
+			return nil, err
+		}
+		conn = h.cipher.StreamConn(h.obfs.StreamConn(conn))
+		var writeIv []byte
+		switch c := conn.(type) {
+		case *shadowstream.Conn:
+			writeIv, err = c.ObtainWriteIV()
+			if err != nil {
+				conn.Close()
+				return nil, err
+			}
+		case *shadowaead.Conn:
+			return nil, fmt.Errorf("invalid connection type")
+		}
+		conn = h.protocol.StreamConn(conn, writeIv)
+		err = M.SocksaddrSerializer.WriteAddrPort(conn, destination)
+		if err != nil {
+			conn.Close()
+			return nil, E.Cause(err, "write request")
+		}
+		return conn, nil
+	case N.NetworkUDP:
+		conn, err := h.ListenPacket(ctx, destination)
+		if err != nil {
+			return nil, err
+		}
+		return bufio.NewBindPacketConn(conn, destination), nil
+	default:
+		return nil, E.Extend(N.ErrUnknownNetwork, network)
 	}
-	meta := &MC.Metadata{NetWork: MC.TCP, DstIP: destination.Addr, Host: destination.Fqdn, DstPort: destination.Port}
-	stream, err := h.proxy.StreamConnContext(ctx, conn, meta)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return stream, nil
 }
 
 func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
@@ -102,46 +155,47 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	metadata.Outbound = h.Tag()
 	metadata.Destination = destination
 	h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
-	// Keep server DNS, detours and Android socket protection inside sing-box.
-	// Encode the target domain on the wire without resolving it on the device.
-	conn, err := h.dialer.DialContext(ctx, N.NetworkUDP, h.server)
+	outConn, err := h.dialer.DialContext(ctx, N.NetworkUDP, h.serverAddr)
 	if err != nil {
 		return nil, err
 	}
-	return &packetConn{PacketConn: h.proxy.WrapPacketConn(bufio.NewUnbindPacketConnWithAddr(conn, h.server)), server: h.server}, nil
+	packetConn := h.cipher.PacketConn(EN.NewEnhancePacketConn(bufio.NewUnbindPacketConn(outConn)))
+	packetConn = h.protocol.PacketConn(packetConn)
+	return &ssPacketConn{packetConn, outConn.RemoteAddr()}, nil
 }
 
-type packetConn struct {
+type ssPacketConn struct {
 	net.PacketConn
-	server M.Socksaddr
+	rAddr net.Addr
 }
 
-func (c *packetConn) WriteTo(payload []byte, addr net.Addr) (int, error) {
-	var packet bytes.Buffer
-	destination := M.SocksaddrFromNet(addr)
-	if err := M.SocksaddrSerializer.WriteAddrPort(&packet, destination); err != nil {
+func (spc *ssPacketConn) WriteTo(b []byte, addr net.Addr) (n int, err error) {
+	packet, err := socks5.EncodeUDPPacket(socks5.ParseAddrToSocksAddr(addr), b)
+	if err != nil {
+		return
+	}
+	if _, err = spc.PacketConn.WriteTo(packet[3:], spc.rAddr); err != nil {
 		return 0, err
 	}
-	packet.Write(payload)
-	if _, err := c.PacketConn.WriteTo(packet.Bytes(), c.server); err != nil {
-		return 0, err
-	}
-	return len(payload), nil
+	return len(b), nil
 }
 
-func (c *packetConn) ReadFrom(payload []byte) (int, net.Addr, error) {
-	// The wire packet includes cipher overhead and an address before the payload.
-	buffer := buf.NewSize(65535)
-	defer buffer.Release()
-	packet := buffer.FreeBytes()
-	n, _, err := c.PacketConn.ReadFrom(packet)
-	if err != nil {
-		return 0, nil, err
+func (spc *ssPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	packet := buf.Get(65535)
+	defer buf.Put(packet)
+	n, _, e := spc.PacketConn.ReadFrom(packet)
+	if e != nil {
+		return 0, nil, e
 	}
-	reader := bytes.NewReader(packet[:n])
-	source, err := M.SocksaddrSerializer.ReadAddrPort(reader)
-	if err != nil {
-		return 0, nil, err
+
+	addr := socks5.SplitAddr(packet[:n])
+	if addr == nil {
+		return 0, nil, errors.New("parse addr error")
 	}
-	return copy(payload, packet[n-reader.Len():n]), source, nil
+
+	source := M.ParseSocksaddr(addr.String())
+	if !source.IsValid() {
+		return 0, nil, errors.New("invalid SSR packet source")
+	}
+	return copy(b, packet[len(addr):n]), source, nil
 }

@@ -41,7 +41,18 @@ object DefaultNetworkListener {
             }
         }
         listeners[key] = listener
+        publishUnderlay()
         listener(current.network, current.name)
+    }
+
+    // Publish only the NOT_VPN network selected by ConnectivityManager. Without a valid
+    // interface index, report loss instead of guessing the first up interface (possibly tun0).
+    private fun publishUnderlay() {
+        val name = current.name.takeIf { current.network != null }.orEmpty()
+        val index = if (name.isEmpty()) 0 else try {
+            java.net.NetworkInterface.getByName(name)?.index ?: 0
+        } catch (_: java.net.SocketException) { 0 }
+        libcore.Libcore.updateDefaultInterface(if (index > 0) name else "", index.coerceAtLeast(0))
     }
 
     /** Called on the main thread before core teardown, never from the IO close worker. */
@@ -51,6 +62,7 @@ object DefaultNetworkListener {
             val old = registered
             registered = null
             current.clear()
+            publishUnderlay()
             if (old != null) try {
                 SagerNet.connectivity.unregisterNetworkCallback(old)
             } catch (e: Exception) {
@@ -62,7 +74,10 @@ object DefaultNetworkListener {
     private class Callback : ConnectivityManager.NetworkCallback() {
         private fun dispatch(update: () -> Boolean) {
             val deliver = Runnable {
-                if (registered === this && update()) listeners.values.forEach { it(current.network, current.name) }
+                if (registered === this && update()) {
+                    publishUnderlay()
+                    listeners.values.forEach { it(current.network, current.name) }
+                }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) deliver.run() else mainHandler.post(deliver)
         }

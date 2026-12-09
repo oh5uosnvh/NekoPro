@@ -23,7 +23,7 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatal("cannot read configured App fixture directory")
 	}
-	ctx := box.Context(context.Background(), nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(), nekoboxAndroidDNSTransportRegistry(nil), nekoboxAndroidServiceRegistry(), nekoboxAndroidCertificateProviderRegistry())
+	ctx := box.Context(context.Background(), nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(), nekoboxAndroidDNSTransportRegistry(nil), nekoboxAndroidServiceRegistry())
 	count := 0
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
@@ -71,8 +71,13 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 				t.Fatal("fixture has no outbounds")
 			}
 			// URL latency tests dial an outbound directly and intentionally have no listener.
-			// Connection/export fixtures must retain the actual Android TUN schema.
-			if !strings.HasSuffix(entry.Name(), "-test.json") {
+			// Validate the separately generated proxy-only fixture without relaxing
+			// the TUN requirement for any existing connection/export fixture.
+			if strings.HasPrefix(entry.Name(), "remote-route-rev24-proxy-sniff-") && !strings.HasSuffix(entry.Name(), "-test.json") {
+				if len(opts.Inbounds) != 1 || opts.Inbounds[0].Type != "mixed" || opts.Inbounds[0].Tag != "mixed-in" {
+					t.Fatal("proxy-only connection must have exactly its mixed listener")
+				}
+			} else if !strings.HasSuffix(entry.Name(), "-test.json") {
 				hasTUN := false
 				for _, inbound := range opts.Inbounds {
 					hasTUN = hasTUN || inbound.Type == "tun"

@@ -48,6 +48,8 @@ func UrlTestContext(ctx context.Context, client *http.Client, link string, stand
 		return 0, errors.New("unknown urltest standard")
 	}
 
+	// The release dialer reads this key. Derive from the caller's budget.
+	ctx = context.WithValue(ctx, "nb4a_no_concurrent_dial", true)
 	req, err := http.NewRequestWithContext(ctx, "GET", link, nil)
 	if err != nil {
 		return 0, err

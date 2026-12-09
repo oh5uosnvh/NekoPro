@@ -39,21 +39,22 @@ jobs:
           path: Nekobox-MG
           ssh-key: ${{ secrets.MG_DEPLOY_KEY }}
           persist-credentials: false
+      - name: Prepare pinned MG ports and fixtures
+        run: python3 tools/prepare-mg-protocols.py
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.7'
-          cache-dependency-path: |
-            mihomo/go.sum
-            sing-box/go.sum
-            NekoBox/libcore/go.sum
+          cache: false
+      - name: Verify pinned libneko and App compatibility overlay
+        run: bash tools/prepare-libneko.sh
       - name: Test libneko
         working-directory: libneko
         run: go test -race ./...
-      - name: Test mihomo XHTTP and outbound (Mieru MTU)
-        working-directory: mihomo
-        run: go test ./transport/xhttp/... ./adapter/outbound
-      - name: Prepare pinned TUN kernel
-        run: python3 tools/prepare-gvisor.py
+      - name: Test native XHTTP, VLESS SplitHTTP, MASQUE and Mieru outbounds
+        working-directory: sing-box
+        run: go test -tags='with_quic,with_utls,with_gvisor' ./protocol/xhttp ./protocol/vless_xhttp ./protocol/masque ./protocol/mieru
+      - name: Verify the tagged Android dependency graph has no legacy Mihomo runtime
+        run: python3 tools/check-starifly-runtime.py
       - name: Test sing-box
         working-directory: sing-box
         shell: bash
@@ -70,7 +71,9 @@ jobs:
           go test -ldflags='-checklinkname=0' -tags="$tags" "${packages[@]}"
       - name: Test pinned MG protocol fixtures
         working-directory: sing-box
-        run: go test github.com/anytls/sing-anytls github.com/sagernet/sing-shadowsocks2/shadowaead github.com/oh5uosnvh/fastup-mod/fastup github.com/oh5uosnvh/oppa-mod/oppa
+        run: |
+          go test github.com/anytls/sing-anytls github.com/sagernet/sing-shadowsocks2/shadowaead ./protocol/fastup ./protocol/oppa
+          go test -count=1 -v ../NekoBox/libcore/mg_wire_test.go
       - name: Test libcore
         working-directory: NekoBox/libcore
         run: go test -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,no_tailscale' ./...
@@ -90,6 +93,8 @@ jobs:
           path: Nekobox-MG
           ssh-key: ${{ secrets.MG_DEPLOY_KEY }}
           persist-credentials: false
+      - name: Prepare pinned MG ports and fixtures
+        run: python3 tools/prepare-mg-protocols.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -98,7 +103,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.7'
-          cache-dependency-path: NekoBox/libcore/go.sum
+          cache: false
       - name: Install Android NDK
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -127,7 +132,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
-      NEKOPRO_ARM64_CANDIDATE: ${{ github.ref == 'refs/heads/feat/cardstyle-73-arm64' || github.ref == 'refs/heads/feat/mg14-routing-candidate' }}
+      NEKOPRO_ARM64_CANDIDATE: ${{ github.ref == 'refs/heads/feat/cardstyle-73-arm64' || github.ref == 'refs/heads/feat/mg14-routing-candidate' || github.ref == 'refs/heads/feat/starifly-native-core' }}
     permissions:
       contents: write
       actions: read
@@ -141,6 +146,8 @@ jobs:
           path: Nekobox-MG
           ssh-key: ${{ secrets.MG_DEPLOY_KEY }}
           persist-credentials: false
+      - name: Prepare pinned MG ports and fixtures
+        run: python3 tools/prepare-mg-protocols.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -149,7 +156,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.7'
-          cache-dependency-path: NekoBox/libcore/go.sum
+          cache: false
       - name: Install Android NDK
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"

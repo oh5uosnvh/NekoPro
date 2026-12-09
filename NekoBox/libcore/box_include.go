@@ -2,14 +2,13 @@ package libcore
 
 import (
 	"context"
-	"github.com/oh5uosnvh/oppa-mod/oppa"
 	"github.com/sagernet/sing-box/protocol/fastup"
 	"github.com/sagernet/sing-box/protocol/ninja"
+	"github.com/sagernet/sing-box/protocol/oppa"
 	"github.com/sagernet/sing-box/protocol/x365"
 	"github.com/sagernet/sing-box/protocol/xhttp"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/adapter/certificate"
 	"github.com/sagernet/sing-box/adapter/endpoint"
 	"github.com/sagernet/sing-box/adapter/inbound"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -143,8 +142,4 @@ func nekoboxAndroidServiceRegistry() *service.Registry {
 	registry := service.NewRegistry()
 
 	return registry
-}
-
-func nekoboxAndroidCertificateProviderRegistry() *certificate.Registry {
-	return certificate.NewRegistry()
 }

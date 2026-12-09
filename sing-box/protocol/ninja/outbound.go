@@ -89,11 +89,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		if fp != "golang" {
 			tlsOptions.UTLS = &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fp}
 		}
-		cfg, err := tls.NewClientWithOptions(tls.ClientOptions{Context: ctx, Logger: logger, ServerAddress: options.Server, Options: tlsOptions, DomainResolver: options.DomainResolver})
+		d, err = tls.NewDialerFromOptions(ctx, router, d, options.Server, tlsOptions)
 		if err != nil {
 			return nil, err
 		}
-		d = tls.NewDialer(d, cfg)
 	}
 	o := &Outbound{Adapter: outbound.NewAdapterWithDialerOptions(TypeNinja, tag, []string{N.NetworkTCP}, options.DialerOptions), dialer: d, server: options.ServerOptions.Build(), config: &wire.Config{Method: method, Password: options.Password, NodePassword: options.NodePassword, Padding: wire.PaddingConfig{Mode: wire.PaddingMinRandom, Min: 64, Max: 256}}}
 	if options.Pass {

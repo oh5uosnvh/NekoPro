@@ -2,16 +2,12 @@ package fastup
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net"
 	"strconv"
 	"testing"
 	"time"
 
-	mg "github.com/oh5uosnvh/fastup-mod/fastup"
-	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
@@ -42,11 +38,7 @@ func testTrojanWire(t *testing.T, password, mpw string, modified bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := adapter.NewScope(context.Background(), log.NewNOPFactory().Logger())
-	defer scope.Close()
-	if err = scope.Start("fixture", ob.(adapter.Lifecycle), adapter.StartStateInitialize); err != nil {
-		t.Fatal(err)
-	}
+	defer ob.(io.Closer).Close()
 	got := make(chan []byte, 1)
 	go func() {
 		c, err := ln.Accept()
@@ -77,12 +69,11 @@ func testTrojanWire(t *testing.T, password, mpw string, modified bool) {
 			c.Close()
 		}
 	}()
-	effective := password
-	if modified {
-		effective = mg.DerivePassword("fixture-user", opts.Mpw)
+	// Golden wire headers for the four fixture cases, captured at the baseline.
+	expected := "d8cb7dd2c1c75d5e15a2c19a062a676bd4976affbd2bb2ea49c88e85\r\n"
+	if modified && mpw != "" {
+		expected = "57abf5d257928cf3e450765d851cd753da51d80c25e4f8e3f23a4bfb\r\n"
 	}
-	sum := sha256.Sum224([]byte(effective))
-	expected := hex.EncodeToString(sum[:]) + "\r\n"
 	if string(<-got) != expected {
 		t.Fatal("FastUP marker or password derivation mismatch")
 	}

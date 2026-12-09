@@ -11,12 +11,10 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import io.nekohasekai.sagernet.*
 import io.nekohasekai.sagernet.database.DataStore
-import io.nekohasekai.sagernet.fmt.FakeDnsRanges
 import io.nekohasekai.sagernet.fmt.LOCALHOST
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
-import io.nekohasekai.sagernet.utils.Subnet
 import android.net.VpnService as BaseVpnService
 
 class VpnService : BaseVpnService(),
@@ -102,48 +100,18 @@ class VpnService : BaseVpnService(),
         override fun getLocalizedMessage() = getString(R.string.reboot_required)
     }
 
-    fun startVpn(): Int = tunnel.handOff {
-        // address & route & MTU ...... use NB4A GUI config
+    fun startVpn(optionsJson: String, platformJson: String): Int = tunnel.handOff {
+        val options = AndroidTunOptions.parse(optionsJson, platformJson, DataStore.ipv6Mode)
         val builder = Builder().setConfigureIntent(SagerNet.configureIntent(this))
             .setSession(getString(R.string.app_name))
-            .setMtu(DataStore.mtu)
-        val ipv6Mode = DataStore.ipv6Mode
-
-        // address
-        if (ipv6Mode != IPv6Mode.ONLY) {
-            builder.addAddress(PRIVATE_VLAN4_CLIENT, 30)
-            builder.addDnsServer(PRIVATE_VLAN4_ROUTER)
-        }
-        if (ipv6Mode != IPv6Mode.DISABLE) {
-            builder.addAddress(PRIVATE_VLAN6_CLIENT, 126)
-            builder.addDnsServer(PRIVATE_VLAN6_ROUTER)
-        }
-
-        // route
-        if (DataStore.bypassLan) {
-            if (ipv6Mode != IPv6Mode.ONLY) {
-                resources.getStringArray(R.array.bypass_private_route).forEach {
-                    val subnet = Subnet.fromString(it)!!
-                    builder.addRoute(subnet.address.hostAddress!!, subnet.prefixSize)
-                }
-                builder.addRoute(PRIVATE_VLAN4_ROUTER, 32)
-            }
-            // https://issuetracker.google.com/issues/149636790
-            if (ipv6Mode != IPv6Mode.DISABLE) {
-                builder.addRoute("2000::", 3)
-                builder.addRoute(PRIVATE_VLAN6_ROUTER, 128)
-            }
-            FakeDnsRanges.lanBypassRoutes(ipv6Mode, DataStore.enableFakeDns).forEach { range ->
-                val (address, length) = range.split('/')
-                builder.addRoute(address, length.toInt())
-            }
-        } else {
-            if (ipv6Mode != IPv6Mode.ONLY) {
-                builder.addRoute("0.0.0.0", 0)
-            }
-            if (ipv6Mode != IPv6Mode.DISABLE) {
-                builder.addRoute("::", 0)
-            }
+            .setMtu(options.mtu)
+        options.addresses.forEach { builder.addAddress(it.address, it.length) }
+        options.dnsServers.forEach { builder.addDnsServer(it) }
+        options.routes(DataStore.bypassLan, DataStore.enableFakeDns) {
+            resources.getStringArray(R.array.bypass_private_route).asList()
+        }.forEach { route ->
+            val (address, length) = route.split('/')
+            builder.addRoute(address, length.toInt())
         }
 
         updateUnderlyingNetwork(builder)

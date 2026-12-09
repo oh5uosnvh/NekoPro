@@ -2,14 +2,11 @@ package libcore
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"libcore/device"
 	"log"
-	"net"
-	"net/http"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -19,17 +16,15 @@ import (
 
 	"github.com/matsuridayo/libneko/protect_server"
 	"github.com/matsuridayo/libneko/speedtest"
-	mihomoConstant "github.com/metacubex/mihomo/constant"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/experimental/libbox/platform"
 	"github.com/sagernet/sing-box/experimental/v2rayapi"
 	"github.com/sagernet/sing-box/protocol/group"
-	"github.com/sagernet/sing-box/protocol/mihomo_adapter"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
-	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/pause"
 )
@@ -38,8 +33,6 @@ const (
 	boxStateIdle    = 0
 	boxStateStarted = 1
 	boxStateClosed  = 2
-
-	protectSocketPath = "protect_path"
 )
 
 func init() {
@@ -83,7 +76,7 @@ func VersionBox() string {
 }
 
 func MihomoVersion() string {
-	return mihomoConstant.Version
+	return "not bundled"
 }
 
 func ResetAllConnections(system bool) {
@@ -98,7 +91,7 @@ func ResetAllConnections(system bool) {
 				log.Println("Reset all connections skipped (instance not running)")
 				return
 			}
-			instance.Box.Network().ResetNetwork(context.Background())
+			instance.Box.Network().ResetNetwork()
 			log.Println("Reset all connections done")
 		} else {
 			log.Println("Reset all connections skipped (no instance)")
@@ -132,10 +125,9 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	ctx = box.Context(ctx,
 		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
-		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{})
+	service.MustRegister[platform.Interface](ctx, &boxPlatformInterfaceWrapper{})
 
 	// parse options
 	options, err := decodeLegacyDNSConfig(ctx, config)
@@ -183,14 +175,9 @@ func NewTestSingBoxInstance(config string, localTransport LocalDNSTransport) (b 
 	ctx = box.Context(ctx,
 		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
-		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{})
-	// never let a temporary test instance take over the process-global
-	// mihomo protect/DNS hooks from the main instance
-	ctx = mihomo_adapter.ContextWithTestInstance(ctx)
-
+	service.MustRegister[platform.Interface](ctx, &boxPlatformInterfaceWrapper{})
 	options, err := decodeLegacyDNSConfig(ctx, config)
 	if err != nil {
 		cancel()
@@ -354,8 +341,7 @@ func UrlTestCancellable(i *BoxInstance, link string, timeout int32, cancellation
 		i = mainInstance
 		mainInstanceAccess.RUnlock()
 	}
-	var instance *box.Box
-	var connectionTracker adapter.ConnectionTracker
+	var manager adapter.OutboundManager
 	if i != nil {
 		// A stale service handle must not silently use a direct dialer or a closed outbound.
 		if !i.probeReady.Load() || i.Box == nil || i.lifetime == nil || i.lifetime.Err() != nil {
@@ -363,59 +349,14 @@ func UrlTestCancellable(i *BoxInstance, link string, timeout int32, cancellation
 		}
 		stop := context.AfterFunc(i.lifetime, cancel)
 		defer stop()
-		instance = i.Box
-		if svc := i.statsService.Load(); svc != nil {
-			connectionTracker = svc
+		manager = i.Box.Outbound()
+		if manager == nil {
+			return 0, errors.New("URL test: missing outbound manager")
 		}
 	}
-	client := createProxyHttpClient(ctx, instance, connectionTracker, timeoutDur)
+	client := createProxyHttpClient(ctx, manager, timeoutDur)
+	defer client.CloseIdleConnections()
 	return speedtest.UrlTestContext(ctx, client, link, speedtest.UrlTestStandard_RTT)
-}
-
-func createProxyHttpClient(probeCtx context.Context, instance *box.Box, tracker adapter.ConnectionTracker, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			// net/http can detach its dial from request cancellation for reuse.
-			// This transport is private to one probe, so also bind dials to its budget.
-			deadline, _ := probeCtx.Deadline()
-			ctx, cancel := context.WithDeadline(ctx, deadline)
-			defer cancel()
-			stop := context.AfterFunc(probeCtx, cancel)
-			defer stop()
-			if err := probeCtx.Err(); err != nil {
-				return nil, err
-			}
-			if instance == nil {
-				var d net.Dialer
-				return d.DialContext(ctx, network, addr)
-			}
-			destination := M.ParseSocksaddr(addr)
-			if proxyOut, ok := instance.Outbound().Outbound("proxy"); ok {
-				return proxyOut.DialContext(ctx, network, destination)
-			}
-			if proxyEndpoint, ok := instance.Endpoint().Get("proxy"); ok {
-				return proxyEndpoint.DialContext(ctx, network, destination)
-			}
-			detour := dialer.NewDetour(instance.Outbound(), instance.Outbound().Default().Tag(), true)
-			return detour.DialContext(ctx, network, destination)
-		},
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-		DisableKeepAlives:     false,
-		MaxIdleConns:          2,
-		IdleConnTimeout:       timeout,
-	}
-	if roots := currentRootCAs(); roots != nil {
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
-	}
-	client := &http.Client{
-		Transport: transport,
-	}
-	_ = tracker
-	return client
 }
 
 var (

@@ -246,7 +246,7 @@ func TestPlatformLocalDNSTransportBlocksZeroNetworkHandleWhenMainActive(t *testi
 	}
 }
 
-func TestBoxInstanceStartDoesNotNetworkPauseWithInterfaceMonitorStub(t *testing.T) {
+func TestBoxInstanceStartDoesNotPauseBeforeAnyUnderlayEvent(t *testing.T) {
 	b, err := NewSingBoxInstance(`{"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"direct"}]}`, nil)
 	if err != nil {
 		t.Fatalf("NewSingBoxInstance: %v", err)
@@ -256,6 +256,6 @@ func TestBoxInstanceStartDoesNotNetworkPauseWithInterfaceMonitorStub(t *testing.
 		t.Fatalf("Start: %v", err)
 	}
 	if b.pauseManager != nil && b.pauseManager.IsNetworkPaused() {
-		t.Fatal("pauseManager must not stay NetworkPaused when platform uses interfaceMonitorStub")
+		t.Fatal("pauseManager must not stay NetworkPaused before any underlay event")
 	}
 }

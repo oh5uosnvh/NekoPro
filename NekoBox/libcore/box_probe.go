@@ -18,7 +18,6 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/constant"
 	M "github.com/sagernet/sing/common/metadata"
-	N "github.com/sagernet/sing/common/network"
 )
 
 const (
@@ -46,17 +45,10 @@ func resolveStrictProxyDialer(instance *box.Box) (adapter.Outbound, error) {
 	if proxyOutbound, ok := instance.Outbound().Outbound("proxy"); ok {
 		return unwrapStrictProxyLeaf(instance, proxyOutbound)
 	}
-	if proxyEndpoint, ok := instance.Endpoint().Get("proxy"); ok {
-		return unwrapStrictProxyLeaf(instance, proxyEndpoint)
-	}
 	if defaultOutbound := instance.Outbound().Default(); defaultOutbound != nil {
 		return unwrapStrictProxyLeaf(instance, defaultOutbound)
 	}
 	return nil, errors.New("proxy outbound or endpoint not found")
-}
-
-type legacyNowGroup interface {
-	Now() string
 }
 
 func unwrapStrictProxyLeaf(instance *box.Box, root adapter.Outbound) (adapter.Outbound, error) {
@@ -79,28 +71,13 @@ func unwrapStrictProxyLeaf(instance *box.Box, root adapter.Outbound) (adapter.Ou
 		if !isGroup {
 			return current, nil
 		}
-		var (
-			next    adapter.Outbound
-			nextTag string
-		)
-		if nowGroup, ok := current.(legacyNowGroup); ok {
-			nextTag = nowGroup.Now()
-		} else if selected := groupOut.Selected(N.NetworkTCP); selected != nil {
-			next = selected
-			nextTag = selected.Tag()
-		}
-		if nextTag != "" && instance != nil {
-			if out, ok := instance.Outbound().Outbound(nextTag); ok {
-				current = out
-				continue
-			}
-			if ep, ok := instance.Endpoint().Get(nextTag); ok {
-				current = ep
-				continue
-			}
-		}
-		if next == nil {
+		nextTag := groupOut.Now()
+		if instance == nil || nextTag == "" {
 			return nil, fmt.Errorf("outbound group %q has no selected outbound", current.Tag())
+		}
+		next, found := instance.Outbound().Outbound(nextTag) // starifly includes endpoints
+		if !found {
+			return nil, fmt.Errorf("selected outbound %q not found", nextTag)
 		}
 		current = next
 	}
