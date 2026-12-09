@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.ImageView
 import android.widget.EditText
 import android.widget.TextView
@@ -14,6 +15,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.ui.LargeEditorSheet
 import io.nekohasekai.sagernet.ui.StunActivity
+import io.nekohasekai.sagernet.widget.motionEnabled
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
@@ -31,6 +34,110 @@ class IpQuerySheetInstrumentedTest {
     private fun waitUntil(check: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + 6000L
         while (!check()) { check(SystemClock.uptimeMillis() < end) { "Query UI did not reach expected state" }; SystemClock.sleep(25) }
+    }
+
+    @Test fun entryResultMovesAsExitReportExpands() = verifyEntryFrames(entryFirst = true)
+
+    @Test fun pendingEntryMovesBeforeItsResultArrives() = verifyEntryFrames(entryFirst = false)
+
+    private fun verifyEntryFrames(entryFirst: Boolean) {
+        val entryReady = CompletableDeferred<String?>()
+        var exitReady = CompletableDeferred<AddressReport?>()
+        val address = AddressReport("9.9.9.9", "US", "City", "AS1", "Long organization name ".repeat(5), "", "", "", null, "")
+        val source = object : QuerySource {
+            override val selfTitle = "落地 IP"
+            override suspend fun server() = entryReady.await()
+            override suspend fun report(ip: String?) = if (ip == null) exitReady.await() else address.copy(ip = ip)
+            override suspend fun addresses(host: String): List<String> = error("Unexpected lookup")
+            override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String = error("Unexpected request")
+        }
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var sheet: LargeEditorSheet
+            lateinit var exit: QueryExitSection
+            lateinit var entry: View
+            fun entryHasResult() = entry.tree().any { it.contentDescription == "复制 IP：1.1.1.1" }
+            val frames = mutableListOf<Int>()
+            var onFrame: (Int) -> Unit = {}
+            val listener = ViewTreeObserver.OnPreDrawListener { frames += entry.top; onFrame(entry.top); true }
+            var start = 0
+            scenario.onActivity {
+                org.junit.Assume.assumeTrue(it.motionEnabled())
+                sheet = IpQueryDialog.show(it) { source }
+                exit = sheet.window!!.decorView.tree().filterIsInstance<QueryExitSection>().single()
+                entry = (exit.parent as ViewGroup).getChildAt(1)
+                if (entryFirst) entryReady.complete("1.1.1.1")
+            }
+            try {
+                waitUntil {
+                    var ready = false
+                    scenario.onActivity { ready = entry.top > 0 && entryHasResult() == entryFirst }
+                    ready
+                }
+                scenario.onActivity {
+                    start = entry.top
+                    entry.viewTreeObserver.addOnPreDrawListener(listener)
+                    exitReady.complete(address)
+                }
+                waitUntil {
+                    var settled = false
+                    scenario.onActivity {
+                        val measuredCard = exit.getChildAt(0).measuredHeight
+                        settled = measuredCard > start && frames.lastOrNull() == measuredCard
+                    }
+                    settled
+                }
+                scenario.onActivity {
+                    val end = exit.getChildAt(0).measuredHeight
+                    assertEquals("First drawn frame teleported: $frames", start, frames.first())
+                    assertTrue("Expected multiple distinct intermediate positions: $frames",
+                        frames.distinct().count { it > start && it < end } >= 2)
+                    assertTrue("Entry reversed during expansion: $frames", frames.zipWithNext().all { (a, b) -> a <= b })
+                    assertEquals(end, entry.top)
+                    assertEquals(entryFirst, entryHasResult())
+                    if (!entryFirst) entryReady.complete("1.1.1.1")
+                }
+                waitUntil {
+                    var ready = false
+                    scenario.onActivity { ready = entryHasResult() && entry.top == exit.getChildAt(0).measuredHeight }
+                    ready
+                }
+                if (entryFirst) {
+                    val taller = address.copy(org = address.org.repeat(3))
+                    var turn = -1
+                    var oldEnd = 0
+                    scenario.onActivity {
+                        oldEnd = entry.top
+                        frames.clear()
+                        exitReady = CompletableDeferred()
+                        onFrame = { top ->
+                            if (turn < 0 && top in (start + 1) until oldEnd) {
+                                turn = frames.lastIndex
+                                exitReady.complete(taller)
+                            }
+                        }
+                        val detect = sheet.window!!.decorView.tree().single { it.contentDescription == "检测" }
+                        detect.performClick()
+                    }
+                    waitUntil {
+                        var done = false
+                        scenario.onActivity {
+                            val end = exit.getChildAt(0).measuredHeight
+                            done = turn >= 0 && end > oldEnd && frames.lastOrNull() == end
+                        }
+                        done
+                    }
+                    scenario.onActivity {
+                        val up = frames.drop(turn)
+                        assertEquals(oldEnd, frames.first())
+                        assertEquals("The new result must start at the last drawn height: $up", up.first(), up[1])
+                        assertTrue("Expected smooth reversal: $up", up.zipWithNext().all { (a, b) -> b >= a })
+                        assertTrue(up.distinct().size > 2)
+                    }
+                }
+            } finally {
+                scenario.onActivity { entry.viewTreeObserver.removeOnPreDrawListener(listener); sheet.dismiss() }
+            }
+        }
     }
 
     @Test fun reportUsesUnifiedLookupAndKeepsCopyTargetsAndRouteCache() {

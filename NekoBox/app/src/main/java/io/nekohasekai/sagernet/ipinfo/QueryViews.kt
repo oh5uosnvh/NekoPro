@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ipinfo
 
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -38,17 +39,20 @@ private fun Context.ipLabel(ip: String, code: String) = queryText("${IpOwner.cou
 }
 
 /** Swaps old pixels out without delaying result binding or allowing stale callbacks to replace the new view. */
-internal class QuerySection(ctx: Context) : FrameLayout(ctx) {
+internal open class QuerySection(ctx: Context) : FrameLayout(ctx) {
     private var outgoing: View? = null
     private fun finish() {
         outgoing?.let { it.animate().cancel(); overlay.remove(it) }; outgoing = null
         getChildAt(0)?.let { it.animate().cancel(); ContentMotion.apply(it, 1f) }
     }
-    fun render(next: View) {
+    fun clear() {
         finish()
+        removeAllViews()
+    }
+    fun render(next: View) {
         val old = getChildAt(0)
         val animate = old != null && old.width > 0 && old.height > 0 && canAnimateContent()
-        removeAllViews(); addView(next, LayoutParams(-1, -2))
+        clear(); addView(next, LayoutParams(-1, -2))
         if (!animate || old == null) return
         // Keep only the outgoing view in the overlay, not in the touch/accessibility tree.
         // Unlike a bitmap ghost this also works for a full-width card on high-density phones.
@@ -66,6 +70,48 @@ internal class QuerySection(ctx: Context) : FrameLayout(ctx) {
         render(context.column().apply { addCard(context.card().apply {
             addView(context.queryText(title, 15f)); addView(context.queryText(note, 13f))
         }) })
+    }
+}
+
+/** Measure the exit card at its real width, then lay the entry directly below its animated height. */
+internal class QueryExitSection(context: Context) : QuerySection(context) {
+    private var targetHeight = -1
+    private var heightMotion: ValueAnimator? = null
+
+    fun resetHeightMotion() {
+        heightMotion?.cancel()
+        heightMotion = null
+        targetHeight = -1
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val naturalHeight = measuredHeight
+        if (targetHeight != naturalHeight) {
+            val animate = targetHeight >= 0 && height > 0 && height != naturalHeight && canAnimateContent()
+            heightMotion?.cancel()
+            heightMotion = null
+            targetHeight = naturalHeight
+            if (animate) {
+                // Retarget from the last laid-out frame, including when a refresh reverses direction.
+                heightMotion = ValueAnimator.ofInt(height, naturalHeight).apply {
+                    duration = ContentMotion.EXIT_MS + ContentMotion.ENTER_MS
+                    interpolator = ContentMotion.easing
+                    addUpdateListener { requestLayout() }
+                }
+                heightMotion?.start()
+            }
+        }
+        heightMotion?.let { motion ->
+            if (motion.isRunning) setMeasuredDimension(measuredWidthAndState, motion.animatedValue as Int)
+            else heightMotion = null
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        resetHeightMotion()
+        super.onDetachedFromWindow()
     }
 }
 

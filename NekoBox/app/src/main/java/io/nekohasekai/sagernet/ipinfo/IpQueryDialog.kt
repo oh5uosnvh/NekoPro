@@ -49,18 +49,18 @@ internal object IpQueryDialog {
         val scroll = ScrollView(this).apply { addView(report) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = editorDp(8) })
         val returnToNode = QueryAction(this, primary)
-        val exit = QuerySection(this); val entry = QuerySection(this); val search = QuerySection(this)
+        val exit = QueryExitSection(this); val entry = QuerySection(this); val search = QuerySection(this)
         var net = source()
         var results = cache.forRoute(net.route)
         fun arrangeReport() {
             val manual = searched != null
-            report.removeAllViews()
-            if (manual) {
+            val sections = if (manual) {
                 returnToNode.display(if (net.hasEntry) "返回当前节点" else "返回当前网络")
-                report.addView(returnToNode); report.addView(search)
-            } else {
-                report.addView(exit); if (net.hasEntry) report.addView(entry)
-            }
+                listOf(returnToNode, search)
+            } else if (net.hasEntry) listOf(exit, entry) else listOf(exit)
+            if (report.childCount == sections.size && sections.indices.all { report.getChildAt(it) === sections[it] }) return
+            report.removeAllViews()
+            sections.forEach { report.addView(it) }
         }
         lateinit var tasks: QueryTasks<String>
         tasks = QueryTasks(scope, { detect.display("检测", tasks.isBusy) })
@@ -133,7 +133,8 @@ internal object IpQueryDialog {
             results = cache.forRoute(next.route)
             searched = null
             edit.setText("")
-            listOf(search, exit, entry).forEach { it.removeAllViews() }
+            exit.resetHeightMotion()
+            listOf(search, exit, entry).forEach { it.clear() }
             scroll.scrollTo(0, 0)
             return true
         }
@@ -156,6 +157,7 @@ internal object IpQueryDialog {
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
+                    exit.resetHeightMotion()
                     refreshOnResume = tasks.isBusy
                     tasks.cancelAll()
                 }
