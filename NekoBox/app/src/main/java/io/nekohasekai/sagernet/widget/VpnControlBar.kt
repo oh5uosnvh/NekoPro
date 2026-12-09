@@ -227,7 +227,8 @@ class VpnControlBar @JvmOverloads constructor(
         })
         val statusText = context.getString(when {
             failed -> R.string.vpn_bar_failed
-            starting -> R.string.vpn_bar_connecting
+            // The breathing dot indicates startup; don't claim a connection before it is ready.
+            starting -> R.string.vpn_bar_idle
             next.connected && proxyOnly -> R.string.service_mode_proxy
             next.connected -> R.string.vpn_bar_connected
             next == BaseService.State.Stopping -> R.string.vpn_bar_stopping
