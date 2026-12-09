@@ -40,6 +40,40 @@ class IpQuerySheetInstrumentedTest {
 
     @Test fun pendingEntryMovesBeforeItsResultArrives() = verifyEntryFrames(entryFirst = false)
 
+    // Capture properties from the same pre-draw, not from separate, idle-synced UI reads.
+    private data class Frame(val y: Float, val cardHeight: Int, val exitHeight: Int, val ip: String?,
+        val alpha: Float, val sx: Float, val sy: Float, val oldAlpha: Float, val oldScale: Float)
+
+    private fun assertSwap(frames: List<Frame>, start: Float, end: Float, ip: String?) {
+        val dir = if (end > start) 1 else -1
+        assertTrue("No frames for $start → $end", frames.isNotEmpty())
+        assertEquals("Jump on first bound draw: $frames", start, frames.first().y, .02f)
+        assertEquals(end, frames.last().y, .02f)
+        assertTrue("Unbound card or animated/reserved layout height: $frames", frames.all {
+            it.ip == ip && it.cardHeight == end.toInt() && it.exitHeight == it.cardHeight
+        })
+        val steps = frames.zipWithNext()
+        assertTrue("Reversed or faded backwards: $frames", steps.all { (a, b) ->
+            (b.y - a.y) * dir >= -.02f && b.alpha >= a.alpha && b.sx >= a.sx && b.sy >= a.sy
+        })
+        val moving = steps.filter { (a, b) -> (b.y - a.y) * dir > .02f }
+        assertTrue("Entry moved before the bound card started appearing: $frames",
+            moving.firstOrNull()?.second?.let { it.alpha > 0f } == true)
+        assertTrue("Need two draws with simultaneous travel, fade-in and two-axis growth: $frames",
+            moving.count { (a, b) -> b.alpha > a.alpha && b.alpha < 1f && b.sx > a.sx &&
+                b.sy > a.sy && b.sx < 1f && b.sy < 1f } >= 2)
+        assertTrue("Outgoing content did not fade/shrink during travel: $frames", moving.any { (a, b) ->
+            b.oldAlpha < a.oldAlpha && b.oldScale < a.oldScale
+        })
+        frames.last().let { assertEquals(1f, it.alpha, 0f); assertEquals(1f, it.sx, 0f); assertEquals(1f, it.sy, 0f) }
+    }
+
+    private fun <T> onMain(action: () -> T): T {
+        var result: Result<T>? = null
+        ins.runOnMainSync { result = runCatching(action) }
+        return result!!.getOrThrow()
+    }
+
     private fun verifyEntryFrames(entryFirst: Boolean) {
         val entryReady = CompletableDeferred<String?>()
         var exitReady = CompletableDeferred<AddressReport?>()
@@ -52,101 +86,115 @@ class IpQuerySheetInstrumentedTest {
             override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String = error("Unexpected request")
         }
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
-            lateinit var sheet: LargeEditorSheet
-            lateinit var exit: QueryExitSection
-            lateinit var entry: View
-            fun entryHasResult() = entry.tree().any { it.contentDescription == "复制 IP：1.1.1.1" }
-            val frames = mutableListOf<Int>()
-            var onFrame: (Int) -> Unit = {}
-            val listener = ViewTreeObserver.OnPreDrawListener { frames += entry.top; onFrame(entry.top); true }
-            var start = 0
-            scenario.onActivity {
-                org.junit.Assume.assumeTrue(it.motionEnabled())
-                sheet = IpQueryDialog.show(it) { source }
-                exit = sheet.window!!.decorView.tree().filterIsInstance<QueryExitSection>().single()
-                entry = (exit.parent as ViewGroup).getChildAt(1)
-                if (entryFirst) entryReady.complete("1.1.1.1")
+            lateinit var activity: StunActivity
+            scenario.onActivity { activity = it }
+            // Never wait for the busy ring to go idle while there is a gated request.
+            org.junit.Assume.assumeTrue(onMain { activity.motionEnabled() })
+            val sheet = onMain { IpQueryDialog.show(activity) { source } }
+            val root = onMain { sheet.window!!.decorView }
+            val exit = onMain { root.tree().filterIsInstance<QueryExitSection>().single() }
+            val entry = onMain { (exit.parent as ViewGroup).getChildAt(1) }
+            fun entryLabel() = entry.tree().firstOrNull { it.contentDescription == "复制 IP：1.1.1.1" }
+            fun entryFullyVisible() = entryLabel()?.let { label ->
+                label.isShown && generateSequence(label) { it.parent as? View }.takeWhile { it !== entry }
+                    .all { it.alpha == 1f && it.scaleX == 1f && it.scaleY == 1f }
+            } == true
+            val frames = mutableListOf<Frame>()
+            var old = onMain { exit.getChildAt(0) }
+            var afterDraw: (Frame) -> Unit = {}
+            val listener = ViewTreeObserver.OnPreDrawListener {
+                val card = exit.getChildAt(0)
+                val ip = card.tree().firstOrNull { it.contentDescription?.startsWith("复制 IP：") == true }
+                    ?.contentDescription?.toString()?.substringAfter("复制 IP：")
+                val f = Frame(entry.y, card.height, exit.height, ip, card.alpha, card.scaleX, card.scaleY, old.alpha, old.scaleY)
+                frames += f; afterDraw(f)
+                root.postInvalidateOnAnimation()
+                true
+            }
+            fun awaitPhase(name: String, ready: () -> Boolean) {
+                val end = SystemClock.uptimeMillis() + 6_000L
+                while (!onMain(ready)) {
+                    check(SystemClock.uptimeMillis() < end) { "$name (entryFirst=$entryFirst): ${onMain { frames.takeLast(20) }}" }
+                    SystemClock.sleep(12)
+                }
+            }
+            fun settled(ip: String?) = frames.lastOrNull()?.let {
+                it.ip == ip && it.cardHeight > 0 && it.y == it.cardHeight.toFloat() && it.alpha == 1f && it.sx == 1f && it.sy == 1f
+            } == true
+            fun refresh() {
+                old = exit.getChildAt(0); frames.clear(); exitReady = CompletableDeferred()
+                check(root.tree().single { it.contentDescription == "检测" }.performClick())
             }
             try {
-                // onActivity() waits for the whole UI to go idle. The busy ring keeps drawing
-                // until *we* release the fixture (or its 23/90 s production deadline fires).
-                // Read geometry and release results on main without waiting for idle.
-                fun <T> onMain(action: () -> T): T {
-                    var result: Result<T>? = null
-                    ins.runOnMainSync { result = runCatching(action) }
-                    return result!!.getOrThrow()
+                onMain { root.viewTreeObserver.addOnPreDrawListener(listener); root.invalidate() }
+                awaitPhase("compact pending exit") { frames.size >= 3 && settled(null) }
+                val start = onMain {
+                    val note = old.tree().filterIsInstance<TextView>().single { it.text == "查询中…" }
+                    val bounds = android.graphics.Rect().also { note.getDrawingRect(it) }
+                    (entry.parent as ViewGroup).offsetDescendantRectToMyCoords(note, bounds)
+                    // Allow the card's bottom padding and margin, but no result-sized placeholder.
+                    assertTrue("Empty space below pending note: ${entry.y - bounds.bottom}px",
+                        entry.y - bounds.bottom in 0f..(24 * activity.resources.displayMetrics.density))
+                    if (entryFirst) check(entryReady.complete("1.1.1.1"))
+                    entry.y
                 }
-                fun awaitPhase(phase: String, ready: () -> Boolean) {
-                    val end = SystemClock.uptimeMillis() + 6_000L
-                    while (!onMain(ready)) {
-                        check(SystemClock.uptimeMillis() < end) {
-                            onMain { "$phase (entryFirst=$entryFirst): entry=${entry.top}, " +
-                                "card=${exit.getChildAt(0)?.measuredHeight}, frames=${frames.takeLast(40)}" }
-                        }
-                        SystemClock.sleep(25)
+                awaitPhase("entry order before exit") {
+                    if (entryFirst) entryFullyVisible() else entryLabel() == null
+                }
+                onMain {
+                    assertTrue("Moved before exit arrived: $frames", frames.all { it.y == start && it.ip == null })
+                    frames.clear(); check(exitReady.complete(address))
+                }
+                awaitPhase("expanded exit") { settled(address.ip) }
+                val expanded = onMain {
+                    val end = entry.y
+                    assertTrue(end > start); assertSwap(frames.toList(), start, end, address.ip)
+                    assertEquals(entryFirst, entryLabel() != null)
+                    if (!entryFirst) check(entryReady.complete("1.1.1.1"))
+                    end
+                }
+                awaitPhase("entry bound and detection enabled") {
+                    entryFullyVisible() && entry.y == expanded && root.tree().any { it.contentDescription == "检测" && it.isEnabled }
+                }
+                if (!entryFirst) {
+                    onMain { refresh() }
+                    awaitPhase("completed collapse") { settled(null) }
+                    onMain { assertSwap(frames.toList(), expanded, start, null) }
+                } else {
+                    val taller = address.copy(ip = "8.8.8.8", org = List(3) { address.org }.joinToString("\n"))
+                    var triggered = false
+                    var beforeNewLayout = Float.NaN
+                    // The old animator may tick again between the trigger draw and the next
+                    // traversal. Sample immediately before the sibling's layout, not a vsync ago.
+                    val beforeEntry = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        if (triggered && beforeNewLayout.isNaN() && exit.height > expanded) beforeNewLayout = entry.y
                     }
-                }
-                awaitPhase("pending exit") {
-                    entry.top > 0 && entryHasResult() == entryFirst &&
-                        exit.tree().filterIsInstance<TextView>().any { it.text == "查询中…" }
-                }
-                onMain {
-                    start = entry.top
-                    entry.viewTreeObserver.addOnPreDrawListener(listener)
-                    check(exitReady.complete(address))
-                }
-                awaitPhase("expanded exit") {
-                    val measuredCard = exit.getChildAt(0).measuredHeight
-                    measuredCard > start && frames.lastOrNull() == measuredCard &&
-                        exit.tree().any { it.contentDescription == "复制 IP：${address.ip}" }
-                }
-                onMain {
-                    val end = exit.getChildAt(0).measuredHeight
-                    assertEquals("First drawn frame teleported: $frames", start, frames.first())
-                    assertTrue("Expected multiple distinct intermediate positions: $frames",
-                        frames.distinct().count { it > start && it < end } >= 2)
-                    assertTrue("Entry reversed during expansion: $frames", frames.zipWithNext().all { (a, b) -> a <= b })
-                    assertEquals(end, entry.top)
-                    assertEquals(entryFirst, entryHasResult())
-                    if (!entryFirst) entryReady.complete("1.1.1.1")
-                }
-                awaitPhase("entry result bound") {
-                    entryHasResult() && entry.top == exit.getChildAt(0).measuredHeight
-                }
-                if (entryFirst) {
-                    // Explicit lines make the new target taller even on a wide display.
-                    val taller = address.copy(org = List(3) { address.org }.joinToString("\n"))
-                    var turn = -1
-                    var oldEnd = 0
                     onMain {
-                        oldEnd = entry.top
-                        frames.clear()
-                        exitReady = CompletableDeferred()
-                        onFrame = { top ->
-                            if (turn < 0 && top in (start + 1) until oldEnd) {
-                                turn = frames.lastIndex
-                                exitReady.complete(taller)
+                        exit.addOnLayoutChangeListener(beforeEntry)
+                        afterDraw = { f ->
+                            if (!triggered && f.ip == null && f.y > start + 1 && f.y < expanded - 1) {
+                                triggered = true
+                                root.post { old = exit.getChildAt(0); exitReady.complete(taller) }
                             }
                         }
-                        val detect = sheet.window!!.decorView.tree().single { it.contentDescription == "检测" }
-                        detect.performClick()
+                        refresh()
                     }
-                    awaitPhase("retargeted exit") {
-                        val end = exit.getChildAt(0).measuredHeight
-                        turn >= 0 && end > oldEnd && frames.lastOrNull() == end
-                    }
-                    onMain {
-                        val up = frames.drop(turn)
-                        assertEquals(oldEnd, frames.first())
-                        assertEquals("The new result must start at the last drawn height: $up", up.first(), up[1])
-                        assertTrue("Expected smooth reversal: $up", up.zipWithNext().all { (a, b) -> b >= a })
-                        assertTrue("Expected multiple distinct intermediate positions after retarget: $up",
-                            up.distinct().count { it > up.first() && it < up.last() } >= 2)
-                        assertEquals(exit.getChildAt(0).measuredHeight, entry.top)
-                    }
+                    try {
+                        awaitPhase("reversal completed") { settled(taller.ip) }
+                        onMain {
+                            val up = frames.indexOfFirst { it.ip == taller.ip }
+                            val down = frames.take(up)
+                            assertEquals(expanded, down.first().y, .02f)
+                            assertTrue("No continuous collapse before reversal: $down", down.all { it.ip == null && it.y > start } &&
+                                down.zipWithNext().all { (a, b) -> b.y <= a.y } && down.last().y < expanded)
+                            assertTrue("Reached a stale endpoint before reversal: $beforeNewLayout", beforeNewLayout > start && beforeNewLayout < expanded)
+                            assertTrue(entry.y > expanded)
+                            assertSwap(frames.drop(up), beforeNewLayout, entry.y, taller.ip)
+                        }
+                    } finally { onMain { exit.removeOnLayoutChangeListener(beforeEntry) } }
                 }
             } finally {
-                ins.runOnMainSync { entry.viewTreeObserver.removeOnPreDrawListener(listener); sheet.dismiss() }
+                onMain { root.viewTreeObserver.removeOnPreDrawListener(listener); sheet.dismiss() }
             }
         }
     }
