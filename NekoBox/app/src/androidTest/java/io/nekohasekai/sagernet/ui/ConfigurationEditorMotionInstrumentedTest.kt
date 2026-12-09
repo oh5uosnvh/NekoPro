@@ -166,7 +166,18 @@ class ConfigurationEditorMotionInstrumentedTest {
                         await("$destination fully revealed") {
                             editor?.takeIf { it.hasWindowFocus() && open.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) }
                         }
-                        instrumentation.runOnMainSync { open.assertComplete() }
+                        instrumentation.runOnMainSync {
+                            open.assertComplete()
+                            if (editor is RouteSettingsActivity) {
+                                val page = editor!!.supportFragmentManager.fragments
+                                    .filterIsInstance<RouteSettingsActivity.MyPreferenceFragmentCompat>().single()
+                                val list = page.listView
+                                assertTrue(list.adapter is io.nekohasekai.sagernet.widget.SettingsCardAdapter)
+                                assertTrue((0 until list.itemDecorationCount).any {
+                                    list.getItemDecorationAt(it) is io.nekohasekai.sagernet.widget.SettingsCardDecoration
+                                })
+                            }
+                        }
                         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                         await("return from $destination to its launching page") {
                             main.takeIf { it.hasWindowFocus() && back.sawIncoming && !ConfigurationEditorMotion.blocksTouch(it) &&
