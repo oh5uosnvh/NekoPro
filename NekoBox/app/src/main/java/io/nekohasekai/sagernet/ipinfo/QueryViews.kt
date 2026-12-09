@@ -6,6 +6,8 @@ import android.content.Context
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
+import android.view.ViewPropertyAnimator
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.*
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.widget.useCardSurface
@@ -37,6 +39,9 @@ private fun Context.ipLabel(ip: String, code: String) = queryText("${IpOwner.cou
     }
 }
 
+private val exitLayoutEasing = AccelerateDecelerateInterpolator()
+private fun ViewPropertyAnimator.exitLayoutTiming() = setDuration(375L).setInterpolator(exitLayoutEasing)
+
 /** Swaps old pixels out without delaying result binding or allowing stale callbacks to replace the new view. */
 internal open class QuerySection(ctx: Context, private val parallelSwap: Boolean = false) : FrameLayout(ctx) {
     private var outgoing: View? = null
@@ -51,18 +56,23 @@ internal open class QuerySection(ctx: Context, private val parallelSwap: Boolean
     fun render(next: View) {
         val old = getChildAt(0)
         val animate = old != null && old.width > 0 && old.height > 0 && canAnimateContent()
+        // A refresh can replace a partially revealed exit. Keep its current appearance in the overlay.
+        val oldAlpha = old?.alpha ?: 1f
         clear(); addView(next, LayoutParams(-1, -2))
         if (!animate || old == null) return
         // Keep only the outgoing view in the overlay, not in the touch/accessibility tree.
         // Unlike a bitmap ghost this also works for a full-width card on high-density phones.
         outgoing = old; overlay.add(old)
+        if (parallelSwap) ContentMotion.apply(old, oldAlpha)
         ContentMotion.apply(next, 0f)
         fun enter() {
-            next.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ContentMotion.ENTER_MS)
-                .setInterpolator(ContentMotion.easing).start()
+            val reveal = next.animate().alpha(1f).scaleX(1f).scaleY(1f)
+            if (parallelSwap) reveal.exitLayoutTiming()
+            else reveal.setDuration(ContentMotion.ENTER_MS).setInterpolator(ContentMotion.easing)
+            reveal.start()
         }
         if (parallelSwap) enter()
-        old.animate().alpha(0f).scaleX(.85f).scaleY(.85f).setDuration(ContentMotion.EXIT_MS).withEndAction {
+        old.animate().alpha(0f).scaleX(old.scaleX * .85f).scaleY(old.scaleY * .85f).setDuration(ContentMotion.EXIT_MS).withEndAction {
             if (outgoing === old) {
                 overlay.remove(old); outgoing = null
                 if (!parallelSwap) enter()
@@ -98,8 +108,7 @@ internal class QueryEntrySection(context: Context) : QuerySection(context) {
         val previousY = oldTop + translationY
         animate().cancel()
         translationY = if (canAnimateContent()) previousY - top else 0f
-        if (translationY != 0f) animate().translationY(0f).setDuration(ContentMotion.ENTER_MS)
-            .setInterpolator(ContentMotion.easing).start()
+        if (translationY != 0f) animate().translationY(0f).exitLayoutTiming().start()
     }
 
     override fun onDetachedFromWindow() { resetMove(); super.onDetachedFromWindow() }

@@ -3,6 +3,7 @@ package io.nekohasekai.sagernet.ipinfo
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -41,10 +42,10 @@ class IpQuerySheetInstrumentedTest {
     @Test fun pendingEntryMovesBeforeItsResultArrives() = verifyEntryFrames(entryFirst = false)
 
     // Capture properties from the same pre-draw, not from separate, idle-synced UI reads.
-    private data class Frame(val y: Float, val cardHeight: Int, val exitHeight: Int, val ip: String?,
+    private data class Frame(val timeMs: Long, val y: Float, val cardHeight: Int, val exitHeight: Int, val ip: String?,
         val alpha: Float, val sx: Float, val sy: Float, val oldAlpha: Float, val oldScale: Float)
 
-    private fun assertSwap(frames: List<Frame>, start: Float, end: Float, ip: String?) {
+    private fun assertSwap(frames: List<Frame>, start: Float, end: Float, ip: String?, durationScale: Float) {
         val dir = if (end > start) 1 else -1
         assertTrue("No frames for $start → $end", frames.isNotEmpty())
         assertEquals("Jump on first bound draw: $frames", start, frames.first().y, .02f)
@@ -62,6 +63,13 @@ class IpQuerySheetInstrumentedTest {
         assertTrue("Need two draws with simultaneous travel, fade-in and two-axis growth: $frames",
             moving.count { (a, b) -> b.alpha > a.alpha && b.alpha < 1f && b.sx > a.sx &&
                 b.sy > a.sy && b.sx < 1f && b.sy < 1f } >= 2)
+        // At 1x the former 150 ms reveal could pass the draw-count checks above.
+        // Require visible progress together well after that, excluding a settled/near-invisible tail.
+        assertTrue("Reveal or entry travel finished too quickly: $frames", moving.any { (a, b) ->
+            b.timeMs - frames.first().timeMs >= 210f * durationScale &&
+                (b.y - start) / (end - start) in 0.1f..0.95f && b.alpha in 0.1f..0.95f &&
+                b.alpha > a.alpha && b.sx > a.sx && b.sy > a.sy && b.sx < .99f && b.sy < .99f
+        })
         assertTrue("Outgoing content did not fade/shrink during travel: $frames", moving.any { (a, b) ->
             b.oldAlpha < a.oldAlpha && b.oldScale < a.oldScale
         })
@@ -90,6 +98,7 @@ class IpQuerySheetInstrumentedTest {
             scenario.onActivity { activity = it }
             // Never wait for the busy ring to go idle while there is a gated request.
             org.junit.Assume.assumeTrue(onMain { activity.motionEnabled() })
+            val durationScale = Settings.Global.getFloat(activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
             val sheet = onMain { IpQueryDialog.show(activity) { source } }
             val root = onMain { sheet.window!!.decorView }
             val exit = onMain { root.tree().filterIsInstance<QueryExitSection>().single() }
@@ -106,7 +115,7 @@ class IpQuerySheetInstrumentedTest {
                 val card = exit.getChildAt(0)
                 val ip = card.tree().firstOrNull { it.contentDescription?.startsWith("复制 IP：") == true }
                     ?.contentDescription?.toString()?.substringAfter("复制 IP：")
-                val f = Frame(entry.y, card.height, exit.height, ip, card.alpha, card.scaleX, card.scaleY, old.alpha, old.scaleY)
+                val f = Frame(root.drawingTime, entry.y, card.height, exit.height, ip, card.alpha, card.scaleX, card.scaleY, old.alpha, old.scaleY)
                 frames += f; afterDraw(f)
                 root.postInvalidateOnAnimation()
                 true
@@ -148,7 +157,7 @@ class IpQuerySheetInstrumentedTest {
                 awaitPhase("expanded exit") { settled(address.ip) }
                 val expanded = onMain {
                     val end = entry.y
-                    assertTrue(end > start); assertSwap(frames.toList(), start, end, address.ip)
+                    assertTrue(end > start); assertSwap(frames.toList(), start, end, address.ip, durationScale)
                     assertEquals(entryFirst, entryLabel() != null)
                     if (!entryFirst) check(entryReady.complete("1.1.1.1"))
                     end
@@ -159,7 +168,7 @@ class IpQuerySheetInstrumentedTest {
                 if (!entryFirst) {
                     onMain { refresh() }
                     awaitPhase("completed collapse") { settled(null) }
-                    onMain { assertSwap(frames.toList(), expanded, start, null) }
+                    onMain { assertSwap(frames.toList(), expanded, start, null, durationScale) }
                 } else {
                     val taller = address.copy(ip = "8.8.8.8", org = List(3) { address.org }.joinToString("\n"))
                     var triggered = false
@@ -189,7 +198,7 @@ class IpQuerySheetInstrumentedTest {
                                 down.zipWithNext().all { (a, b) -> b.y <= a.y } && down.last().y < expanded)
                             assertTrue("Reached a stale endpoint before reversal: $beforeNewLayout", beforeNewLayout > start && beforeNewLayout < expanded)
                             assertTrue(entry.y > expanded)
-                            assertSwap(frames.drop(up), beforeNewLayout, entry.y, taller.ip)
+                            assertSwap(frames.drop(up), beforeNewLayout, entry.y, taller.ip, durationScale)
                         }
                     } finally { onMain { exit.removeOnLayoutChangeListener(beforeEntry) } }
                 }
