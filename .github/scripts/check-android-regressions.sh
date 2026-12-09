@@ -58,6 +58,7 @@ extra+=,io.nekohasekai.sagernet.ui.CardSwipeDeletionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.GroupCardClipboardExportInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SubscriptionUserAgentInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.BatchGroupImportInstrumentedTest
+extra+=,io.nekohasekai.sagernet.group.NodeFileSelectionInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.AppRouteTrafficInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.RecentTaskVisibilityInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.SelectionSwitchInstrumentedTest
