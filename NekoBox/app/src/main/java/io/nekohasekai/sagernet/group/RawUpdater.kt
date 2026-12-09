@@ -292,7 +292,7 @@ object RawUpdater : GroupUpdater() {
         return count
     }
 
-    private fun checkSnapshotRevision(groupId: Long, stored: StoredSubscriptionConfig?, expected: Long?) {
+    internal fun checkSnapshotRevision(groupId: Long, stored: StoredSubscriptionConfig?, expected: Long?) {
         check(stored != null || !SubscriptionConfigStore.hasSourceFiles(groupId)) { "Unreadable configuration source" }
         check(expected == null || (stored?.updatedAtMs ?: 0L) == expected) {
             "The group configuration changed while this draft was open"

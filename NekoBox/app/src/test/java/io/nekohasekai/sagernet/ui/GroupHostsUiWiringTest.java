@@ -64,7 +64,7 @@ public class GroupHostsUiWiringTest {
         assertFalse(swap.contains("showTab("));
         assertFalse(swap.contains("markSaved("));
         assertFalse(swap.contains("onSaved"));
-        assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)"));
+        assertTrue(helper.contains("GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts, baseline)"));
         assertFalse(helper.contains("reloadService()"));
         assertTrue(helper.contains("hostsLoad?.cancel()"));
         assertTrue(helper.contains("val source = if (fromEditor) editorSource else LocalGroupDnsSource.fromSnapshot"));
@@ -132,6 +132,9 @@ public class GroupHostsUiWiringTest {
         assertTrue(editor.contains("LocalGroupDnsSource.parse(document.content.toString())"));
         assertTrue(editor.contains("binding.btnExtractDns.isVisible = available"));
         assertTrue(editor.contains("localDnsOverride = dnsChange"));
+        assertTrue(editor.contains("GroupDnsManagement.RecoveredBaseline(snapshotAtMs, it)"));
+        assertTrue(editor.contains("revision?.let { recoveredSubscriptionRevision = it }"));
+        assertTrue(editor.contains("expectedRecoveredRevision = recoveredSubscriptionRevision"));
         assertFalse(editor.contains("fetchSubscriptionConfigText"));
         assertFalse(editor.contains("readImportedHosts"));
         assertFalse(source("src/main/res/menu/subscription_config_menu.xml").contains("action_fetch_remote_config"));

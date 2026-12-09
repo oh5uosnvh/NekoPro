@@ -67,12 +67,12 @@ object PrivateDnsDialogHelper {
             fun canShow() = fragment.viewLifecycleOwnerLiveData.value === owner && !activity.isFinishing && !activity.isDestroyed
             if (!canShow()) return@launch
             if (selected != null) {
-                presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = { _, _ -> onSaved?.invoke() })
+                presentManagerDialog(activity, selected, hosts, autoInspectDns = false, onSaved = { _, _, _ -> onSaved?.invoke() })
                 return@launch
             }
             showGroupChoices(activity, owner) { group ->
                 if (canShow()) showGroupEditor(activity, group.id, hosts, autoInspectDns = false,
-                    onSaved = { _, _ -> onSaved?.invoke() }, requireEligible = true)
+                    onSaved = { _, _, _ -> onSaved?.invoke() }, requireEligible = true)
             }
         }
     }
@@ -184,7 +184,7 @@ object PrivateDnsDialogHelper {
         groupId: Long,
         autoInspectDns: Boolean = false,
         onSaved: (() -> Unit)? = null,
-    ) = showGroupEditor(activity, groupId, false, autoInspectDns, { _, _ -> onSaved?.invoke() })
+    ) = showGroupEditor(activity, groupId, false, autoInspectDns, { _, _, _ -> onSaved?.invoke() })
 
     internal fun showManagerForReview(activity: AppCompatActivity, groupId: Long, isCurrent: () -> Boolean) =
         showGroupEditor(activity, groupId, false, false, null, isCurrent = isCurrent)
@@ -193,18 +193,20 @@ object PrivateDnsDialogHelper {
         activity: AppCompatActivity,
         groupId: Long,
         editorSource: LocalGroupDnsSource?,
-        onSaved: (Boolean, Boolean) -> Unit,
-    ) = showGroupEditor(activity, groupId, false, true, onSaved, editorSource, fromEditor = true)
+        baseline: GroupDnsManagement.RecoveredBaseline?,
+        onSaved: (Boolean, Boolean, Long?) -> Unit,
+    ) = showGroupEditor(activity, groupId, false, true, onSaved, editorSource, fromEditor = true, baseline = baseline)
 
     private fun showGroupEditor(
         activity: AppCompatActivity,
         groupId: Long,
         hosts: Boolean,
         autoInspectDns: Boolean,
-        onSaved: ((Boolean, Boolean) -> Unit)?,
+        onSaved: ((Boolean, Boolean, Long?) -> Unit)?,
         editorSource: LocalGroupDnsSource? = null,
         fromEditor: Boolean = false,
         requireEligible: Boolean = false,
+        baseline: GroupDnsManagement.RecoveredBaseline? = null,
         isCurrent: (() -> Boolean)? = null,
     ) {
         activity.lifecycleScope.launch {
@@ -213,7 +215,7 @@ object PrivateDnsDialogHelper {
                 loadTarget(group, editorSource, fromEditor, includeHosts = hosts, requireEligible = requireEligible)
             } ?: return@launch
             if (activity.isFinishing || activity.isDestroyed || isCurrent?.invoke() == false) return@launch
-            presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved)
+            presentManagerDialog(activity, target, hosts, autoInspectDns, onSaved, baseline)
         }
     }
 
@@ -461,7 +463,8 @@ object PrivateDnsDialogHelper {
         editorTarget: EditorTarget,
         showHosts: Boolean,
         autoInspectDns: Boolean,
-        onSaved: ((Boolean, Boolean) -> Unit)?,
+        onSaved: ((Boolean, Boolean, Long?) -> Unit)?,
+        baseline: GroupDnsManagement.RecoveredBaseline? = null,
     ) {
         val target = editorTarget.target
         val group = target.group
@@ -737,10 +740,10 @@ object PrivateDnsDialogHelper {
             val overrideHosts = draft.hosts.overrideChange
             val enabled = draft.enabledChange
             runChange(R.string.group_dns_manager_save_failed, {
-                GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts)
-            }, {
+                GroupDnsManagement.save(group.id, overrideDoh, enabled, overrideHosts, baseline)
+            }, { revision ->
                 dialog.dismiss()
-                onSaved?.invoke(overrideDoh != null, overrideHosts != null)
+                onSaved?.invoke(overrideDoh != null, overrideHosts != null, revision)
             })
         }
 

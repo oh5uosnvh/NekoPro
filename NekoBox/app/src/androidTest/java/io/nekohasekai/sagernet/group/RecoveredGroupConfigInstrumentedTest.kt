@@ -115,6 +115,71 @@ class RecoveredGroupConfigInstrumentedTest {
         assertEquals(listOf(lossy, kept), saved.ownedProfileIds)
     }
 
+    private suspend fun openManagerBaseline(groupId: Long): GroupDnsManagement.RecoveredBaseline {
+        val draft = requireNotNull(RawUpdater.loadEditableGroupConfig(groupId))
+        return GroupDnsManagement.RecoveredBaseline(draft.stored?.updatedAtMs ?: 0L, requireNotNull(draft.recoveredRevision))
+    }
+
+    @Test fun recoveredEditorCanSaveYamlAfterItsOwnHostsRewrite() = withGroup { group ->
+        group.rewriteHosts = true
+        groups.updateGroup(group)
+        val id = add(group.id, "local")
+        val baseline = openManagerBaseline(group.id)
+        val dns = "https://resolver.example/dns-query"
+        val hosts = "local.example: 192.0.2.1"
+        val revision = requireNotNull(GroupDnsManagement.save(group.id, dns, true, hosts, baseline))
+        assertNotEquals(baseline.revision, revision)
+        assertEquals("192.0.2.1", profiles.getById(id)?.requireBean()?.serverAddress)
+
+        val yaml = "proxies: [{type: socks5, name: edited, server: local.example, port: 1080}]\n"
+        assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(group, yaml,
+            expectedSnapshotAtMs = baseline.snapshotAtMs, expectedRecoveredRevision = revision))
+        assertEquals(yaml, SubscriptionConfigStore.read(group.id)?.content)
+        assertEquals("edited", profiles.getById(id)?.displayName())
+        assertEquals(dns, groups.getById(group.id)?.dohOverride)
+        assertEquals(hosts, groups.getById(group.id)?.hostsOverride)
+    }
+
+    @Test fun managerCannotAdoptAnExternalNodeChange() = withGroup { group ->
+        val original = add(group.id, "local")
+        val baseline = openManagerBaseline(group.id)
+        val added = add(group.id, "external")
+        val failure = runCatching {
+            GroupDnsManagement.save(group.id, null, null, "local.example: 192.0.2.1", baseline)
+        }.exceptionOrNull()
+        assertEquals("The group profiles changed while this draft was open", failure?.message)
+        assertNull(groups.getById(group.id)?.hostsOverride)
+        assertEquals(listOf(original, added), profiles.getIdsByGroup(group.id))
+    }
+
+    @Test fun managerCannotAdoptAnExternalSourceChange() = withGroup { group ->
+        add(group.id, "local")
+        val baseline = openManagerBaseline(group.id)
+        val external = "socks5://external.example:1080#external\n"
+        SubscriptionConfigStore.save(group.id, external, SubscriptionConfigStore.IMPORT_USER_AGENT)
+        val failure = runCatching {
+            GroupDnsManagement.save(group.id, "https://resolver.example/dns-query", null, null, baseline)
+        }.exceptionOrNull()
+        assertEquals("The group configuration changed while this draft was open", failure?.message)
+        assertNull(groups.getById(group.id)?.dohOverride)
+        assertEquals(external, SubscriptionConfigStore.read(group.id)?.content)
+    }
+
+    @Test fun managerTokenDoesNotCoverLaterExternalEdits() = withGroup { group ->
+        add(group.id, "local")
+        val baseline = openManagerBaseline(group.id)
+        val revision = requireNotNull(GroupDnsManagement.save(group.id, null, false, null, baseline))
+        val added = add(group.id, "external")
+        val yaml = "proxies: [{type: socks5, name: edited, server: local.example, port: 1080}]\n"
+        val failure = runCatching {
+            RawUpdater.applyEditedSubscriptionConfig(group, yaml,
+                expectedSnapshotAtMs = baseline.snapshotAtMs, expectedRecoveredRevision = revision)
+        }.exceptionOrNull()
+        assertEquals("The group profiles changed while this draft was open", failure?.message)
+        assertNotNull(profiles.getById(added))
+        assertFalse(SubscriptionConfigStore.exists(group.id))
+    }
+
     @Test fun rejectsStaleRecoveredAndStoredDrafts() = withGroup { group ->
         val original = add(group.id, "original")
         val draft = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))

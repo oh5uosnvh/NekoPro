@@ -815,7 +815,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
             }
             if (version == documentVersion && !isFinishing && !isDestroyed) {
                 PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, source,
-                    onSaved = ::reloadDnsOverrides)
+                    baseline = recoveredSubscriptionRevision?.let { GroupDnsManagement.RecoveredBaseline(snapshotAtMs, it) },
+                ) { dnsChanged, hostsChanged, revision ->
+                    revision?.let { recoveredSubscriptionRevision = it }
+                    reloadDnsOverrides(dnsChanged, hostsChanged)
+                }
             }
         }
     }

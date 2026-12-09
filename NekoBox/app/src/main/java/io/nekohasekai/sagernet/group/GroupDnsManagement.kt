@@ -143,9 +143,13 @@ object GroupDnsManagement {
 
     internal fun draftHosts(source: String): Map<String, List<String>> = GroupHosts.fromDraft(source)
 
+    internal data class RecoveredBaseline(val snapshotAtMs: Long, val revision: Long)
+
     /** Null leaves a field untouched; an empty override explicitly disables inheritance. */
-    internal suspend fun save(groupId: Long, doh: String?, dohEnabled: Boolean?, hosts: String?) {
-        if (doh == null && dohEnabled == null && hosts == null) return
+    internal suspend fun save(
+        groupId: Long, doh: String?, dohEnabled: Boolean?, hosts: String?, baseline: RecoveredBaseline? = null,
+    ): Long? {
+        if (doh == null && dohEnabled == null && hosts == null) return baseline?.revision
         val parsed = withContext(Dispatchers.IO) {
             validateDoh(doh)
             hosts?.let {
@@ -156,7 +160,12 @@ object GroupDnsManagement {
                 }
             }
         }
-        update(groupId, runtimeState = { runtimeState(it, dns = doh != null || dohEnabled != null, hosts = hosts != null) }) { group ->
+        return update(groupId, runtimeState = { runtimeState(it, dns = doh != null || dohEnabled != null, hosts = hosts != null) }) { group ->
+            fun revision() = RecoveredGroupConfig.revision(group, SagerDatabase.proxyDao.getByGroup(groupId))
+            if (baseline != null) {
+                RawUpdater.checkSnapshotRevision(groupId, SubscriptionConfigStore.read(groupId), baseline.snapshotAtMs)
+                check(revision() == baseline.revision) { "The group profiles changed while this draft was open" }
+            }
             if (doh != null) {
                 group.dohOverride = doh.trim()
                 if (doh.isBlank()) group.saveManualNodeDns("")
@@ -166,6 +175,8 @@ object GroupDnsManagement {
                 group.hostsOverride = hosts.trim()
                 if (group.rewriteHosts) rewriteProfiles(group, checkNotNull(parsed))
             }
+            // Hosts may have rewritten profile beans. Fingerprint those rows before releasing the transaction.
+            baseline?.let { revision() }
         }
     }
 
