@@ -49,8 +49,8 @@ internal object RegionalDns {
                     .addQueryParameter("name", host)
                     .addQueryParameter("type", if (type == 1) "A" else "AAAA")
                     .addQueryParameter("edns_client_subnet", subnet).build()
-                source.fetch(url.toString(), follow = false, limit = 32 * 1024L)
-                    ?.takeIf { it.code == 200 }?.let { answer(it.body, host, type, subnet) }
+                source.getJson(url.toString(), limit = 32 * 1024L, followRedirects = false)
+                    ?.let { answer(it, host, type, subnet) }
             }
         }
         val jobs = if (!simulated) emptyList() else views.values.flatMap { subnet ->

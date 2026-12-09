@@ -10,11 +10,8 @@ import android.view.animation.Animation
 import android.view.animation.LinearInterpolator
 import android.view.animation.RotateAnimation
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.*
 import io.nekohasekai.sagernet.widget.ContentSwap
-import io.nekohasekai.sagernet.widget.canAnimateContent
 import io.nekohasekai.sagernet.widget.motionEnabled
 
 /** Separate the 48dp touch target from the smaller painted capsule. */
@@ -66,37 +63,4 @@ private class DottedRing(context: Context, accent: Int) : View(context) {
         })
     }
     override fun onDetachedFromWindow() { clearAnimation(); super.onDetachedFromWindow() }
-}
-
-/** Move one real indicator using the laid-out tab bounds (also correct in RTL). */
-internal class QueryTabs(ctx: Context, private val accent: Int, select: (QueryPage) -> Unit) : FrameLayout(ctx) {
-    private val pill = View(ctx).apply { background = editorShape(accent, ctx.editorDp(28).toFloat()) }
-    private val labels = LinearLayout(ctx)
-    private var page = QueryPage.REPORT
-    init {
-        background = ctx.editorCapsule(); addView(pill, LayoutParams(1, -1, Gravity.LEFT)); addView(labels, LayoutParams(-1, -1))
-        val titles = listOf(R.string.ip_query_tab_report, R.string.ip_query_tab_ai, R.string.ip_query_tab_streaming)
-        QueryPage.values().forEach { p -> labels.addView(ctx.queryText(ctx.getString(titles[p.ordinal]), 15f).apply {
-            gravity = Gravity.CENTER; isFocusable = true; setOnClickListener { select(p) }
-            addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ ->
-                if (p == page && (l != ol || r != or)) position(false)
-            }
-        }, LinearLayout.LayoutParams(0, -1, 1f)) }
-        setPage(page)
-    }
-    fun setPage(next: QueryPage) {
-        val changed = next != page; page = next
-        QueryPage.values().forEach { p -> (labels.getChildAt(p.ordinal) as android.widget.TextView).apply {
-            isSelected = p == next; setTextColor(if (isSelected) Color.WHITE else context.editorColor(R.color.surge_text_primary))
-        } }
-        position(changed)
-    }
-    private fun position(animate: Boolean) {
-        val target = labels.getChildAt(page.ordinal) ?: return
-        if (target.width == 0) return
-        if (pill.layoutParams.width != target.width) pill.layoutParams = pill.layoutParams.apply { width = target.width }
-        pill.animate().cancel()
-        if (animate && canAnimateContent()) pill.animate().translationX(target.left.toFloat()).setDuration(210).start()
-        else pill.translationX = target.left.toFloat()
-    }
 }

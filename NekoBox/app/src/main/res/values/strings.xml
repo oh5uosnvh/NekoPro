@@ -737,9 +737,6 @@
     <string name="ip_query_refresh">重新检测</string>
     <string name="ip_query_search">查询地址</string>
     <string name="ip_query_search_hint">输入 IP 或域名</string>
-    <string name="ip_query_tab_report">报告</string>
-    <string name="ip_query_tab_ai">AI</string>
-    <string name="ip_query_tab_streaming">流媒体</string>
     <string name="ip_query_region">地区</string>
     <string name="ip_query_asn">ASN</string>
     <string name="ip_query_org">组织</string>

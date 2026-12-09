@@ -1,9 +1,38 @@
 package io.nekohasekai.sagernet.ipinfo
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
 class AddressReportTest {
+    @Test fun selfOnlyContactsTheExitReportProvider() = runTest {
+        val urls = mutableListOf<String>()
+        val report = lookupAddressReport(null) { url, _ -> urls += url; """{"ip":"9.9.9.9"}""" }
+        assertEquals("9.9.9.9", report?.ip)
+        assertNull(lookupAddressReport(null) { url, _ -> urls += url; null })
+        assertEquals(listOf("https://ipx.al/json", "https://ipx.al/json"), urls)
+    }
+
+    @Test fun targetOnlyContactsAttributionProvidersAndNeverSendsPrivateAddresses() = runTest {
+        val urls = mutableListOf<String>()
+        for (ip in listOf("bad target", "192.168.1.1", "::1")) {
+            assertNull(lookupAddressReport(ip) { url, _ -> urls += url; null })
+        }
+        assertTrue(urls.isEmpty())
+        val report = lookupAddressReport("8.8.8.8") { url, _ ->
+            urls += url
+            when (url) {
+                "https://ipx.al/8.8.8.8/json" -> """{"ip":"9.9.9.9"}""" // Reject a wrong echo.
+                "https://api.ipapi.is/?q=8.8.8.8" -> null
+                "https://ipwho.is/8.8.8.8" -> """{"success":true,"ip":"8.8.8.8","country_code":"US"}"""
+                else -> error("Unexpected request: $url")
+            }
+        }
+        assertEquals(listOf("https://ipx.al/8.8.8.8/json", "https://api.ipapi.is/?q=8.8.8.8", "https://ipwho.is/8.8.8.8"), urls)
+        assertEquals("8.8.8.8", report?.ip)
+        assertEquals("US", report?.country)
+    }
+
     @Test fun onlyExplicitSelfUsesSelfPath() {
         assertEquals("https://ipx.al/json", ReportAddress.url(null))
         assertEquals("https://ipx.al/8.8.8.8/json", ReportAddress.url("8.8.8.8"))

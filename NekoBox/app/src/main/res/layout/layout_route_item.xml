@@ -125,10 +125,10 @@
 
             </LinearLayout>
 
-            <androidx.appcompat.widget.SwitchCompat
+            <io.nekohasekai.sagernet.widget.ReferenceSwitch
                 android:layout_marginBottom="2dp"
                 android:id="@+id/enable"
-                android:layout_width="wrap_content"
+                android:layout_width="48dp"
                 android:layout_height="wrap_content" />
 
         </LinearLayout>

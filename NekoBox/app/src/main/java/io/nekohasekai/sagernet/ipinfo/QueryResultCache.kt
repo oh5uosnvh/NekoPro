@@ -24,7 +24,6 @@ internal class QueryResultCache {
     class Results {
         var exit: ReportSection? = null
         var entry: ReportSection? = null
-        val services = mutableMapOf<QueryService, ProbeResult>()
     }
     private var current: QueryRoute? = null
     private var results = Results()

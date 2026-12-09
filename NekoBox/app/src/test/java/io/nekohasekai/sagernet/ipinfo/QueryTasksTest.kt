@@ -11,10 +11,10 @@ class QueryTasksTest {
         val tasks = QueryTasks<String>(this, {})
         val done = mutableListOf<String>()
         fun start(key: String, wait: Long, mark: String) = tasks.run(key, { fail() }) { delay(wait); done += mark }
-        start("ai", 30, "old"); start("stream", 2, "stream"); runCurrent()
-        start("ai", 8, "new"); runCurrent(); advanceTimeBy(3); runCurrent()
-        assertTrue(tasks.busy("ai")); assertFalse(tasks.busy("stream")); assertEquals(listOf("stream"), done)
-        advanceUntilIdle(); assertFalse(tasks.busy("ai")); assertEquals(listOf("stream", "new"), done)
+        start("entry", 30, "old"); start("exit", 2, "exit"); runCurrent()
+        start("entry", 8, "new"); runCurrent(); advanceTimeBy(3); runCurrent()
+        assertTrue(tasks.isBusy); assertTrue(tasks.busy("entry")); assertFalse(tasks.busy("exit")); assertEquals(listOf("exit"), done)
+        advanceUntilIdle(); assertFalse(tasks.isBusy); assertFalse(tasks.busy("entry")); assertEquals(listOf("exit", "new"), done)
     }
     @Test fun deadlineIsTenSecondsNotPerSequentialRequest() = runTest {
         val tasks = QueryTasks<String>(this, {}); var failed = false

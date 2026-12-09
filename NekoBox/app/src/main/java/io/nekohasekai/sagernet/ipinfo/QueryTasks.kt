@@ -6,6 +6,7 @@ import kotlinx.coroutines.*
 internal class QueryTasks<K>(private val scope: CoroutineScope, private val changed: () -> Unit,
     private val timeoutMs: Long = 10_000L) {
     private val jobs = mutableMapOf<K, Job>()
+    val isBusy get() = jobs.isNotEmpty()
     fun busy(key: K) = key in jobs
     fun cancel(key: K) { jobs.remove(key)?.let { it.cancel(); changed() } }
     fun cancelAll() { jobs.keys.toList().forEach(::cancel) }

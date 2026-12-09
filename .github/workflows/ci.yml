@@ -209,7 +209,16 @@ jobs:
         working-directory: NekoBox/libcore
         env:
           NEKOPRO_FIXTURE_DIR: ${{ runner.temp }}/nekopro-config-fixtures
-        run: go test -count=1 -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,no_tailscale' -run '^TestAppGeneratedPrivateConfigs$' -v .
+        shell: bash
+        run: |
+          set -euo pipefail
+          apks=(../app/build/outputs/apk/oss/release/*arm64-v8a.apk)
+          test "${#apks[@]}" -eq 1 && test -f "${apks[0]}"
+          export NEKOPRO_PACKAGED_GEO_DIR=$(mktemp -d)
+          for db in geoip geosite; do
+            unzip -p "${apks[0]}" "assets/sing-box/$db.db.xz" | xz -dc > "$NEKOPRO_PACKAGED_GEO_DIR/$db.db"
+          done
+          go test -count=1 -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,no_tailscale' -run '^Test(AppGeneratedPrivateConfigs|ReleaseAPKSmartRouteConstruction)$' -v .
       - name: Verify APK signatures, 16 KB ELF alignment, and generate checksums
         id: verify_apks
         working-directory: NekoBox/app/build/outputs/apk/oss/release

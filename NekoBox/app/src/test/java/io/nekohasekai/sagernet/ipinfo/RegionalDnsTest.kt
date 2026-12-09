@@ -2,7 +2,6 @@ package io.nekohasekai.sagernet.ipinfo
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,17 +13,18 @@ class RegionalDnsTest {
         override suspend fun server(): String? = error("Unexpected node lookup")
         override suspend fun addresses(host: String): List<String> { local += host; return listOf("8.8.8.8") }
         override suspend fun report(ip: String?): AddressReport? { reports += ip; return null }
-        override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? {
+        override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? {
             requests += url
             val uri = url.toHttpUrl(); val name = uri.queryParameter("name")!!; val subnet = uri.queryParameter("edns_client_subnet")!!
             val type = if (uri.queryParameter("type") == "A") 1 else 28
             val answers = if (type == 1) """[{"type":1,"name":"$name.","data":"8.8.8.8"},{"type":1,"name":"$name.","data":"1.1.1.1"}]""" else "[]"
-            return ProbeReply(200, uri, Headers.Builder().build(), """{"TC":false,"Status":0,"Question":{"name":"$name.","type":$type},"edns_client_subnet":"$subnet","Answer":$answers}""")
+            return """{"TC":false,"Status":0,"Question":{"name":"$name.","type":$type},"edns_client_subnet":"$subnet","Answer":$answers}"""
         }
     }
     @Test fun nineViewsMergeAllAnswersAndOnlyAttributeEachIpOnce() = runTest {
         val source = Source(); val lookup = QueryReportLookup()
         lookup.run(source, "bgp.example.net", true, {}, { _, _ -> })
+        assertEquals(setOf("https://dns.alidns.com/resolve"), source.requests.map { it.substringBefore('?') }.toSet())
         assertEquals(18, source.requests.distinct().size); assertEquals(listOf("bgp.example.net"), source.local)
         assertEquals(setOf("1.1.1.1", "8.8.8.8"), source.reports.toSet()); assertEquals(2, source.reports.size)
         val section = lookup.snapshot()
@@ -67,7 +67,7 @@ class RegionalDnsTest {
     }
     @Test fun simulatedTimeoutKeepsLocalResultAndSummarizesPartialFailure() = runTest {
         val source = object : Source() {
-            override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? { delay(60_000); return null }
+            override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? { delay(60_000); return null }
         }
         val result = RegionalDns.resolve("bgp.example.net", source)
         assertEquals(listOf(ReportRow("8.8.8.8")), result.rows)

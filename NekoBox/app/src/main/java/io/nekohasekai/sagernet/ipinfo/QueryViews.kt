@@ -1,16 +1,11 @@
 package io.nekohasekai.sagernet.ipinfo
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
-import android.view.animation.LinearInterpolator
 import android.widget.*
 import com.google.android.material.snackbar.Snackbar
 import io.nekohasekai.sagernet.widget.useCardSurface
@@ -40,91 +35,6 @@ private fun Context.ipLabel(ip: String, code: String) = queryText("${IpOwner.cou
         (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("IP", ip))
         Snackbar.make(it, "已复制", 1000).useCardSurface().show()
     }
-}
-
-/** Scale each card around its own centre. Child views keep their independent refresh/sort animations. */
-internal open class QueryCardColumn(ctx: Context) : LinearLayout(ctx) {
-    init { orientation = VERTICAL }
-
-    var pageFraction = 1f
-        set(value) {
-            field = value
-            alpha = value
-            invalidate()
-        }
-
-    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
-        if (pageFraction == 1f) return super.drawChild(canvas, child, drawingTime)
-        val saved = canvas.save()
-        val scale = ContentMotion.scale(pageFraction)
-        canvas.scale(scale, scale, (child.left + child.right) / 2f, (child.top + child.bottom) / 2f)
-        return try { super.drawChild(canvas, child, drawingTime) } finally { canvas.restoreToCount(saved) }
-    }
-}
-
-/** Only the selected scroll view is interactive. The overlay retains the old scroll position during exit. */
-internal class QueryPageHost(ctx: Context) : FrameLayout(ctx) {
-    private var motion: ValueAnimator? = null
-    private var outgoing: ScrollView? = null
-    private val ScrollView.cards get() = getChildAt(0) as QueryCardColumn
-    private val current get() = getChildAt(0) as? ScrollView
-
-    fun finishMotion() {
-        motion?.removeAllListeners()
-        motion?.cancel()
-        motion = null
-        clearOutgoing()
-        current?.cards?.pageFraction = 1f
-    }
-
-    private fun clearOutgoing() {
-        outgoing?.let { overlay.remove(it); it.cards.pageFraction = 1f }
-        outgoing = null
-    }
-
-    fun showPage(next: ScrollView) {
-        val old = current
-        if (old === next) return
-        val from = old?.cards?.pageFraction ?: 0f
-        val animate = old != null && canAnimateContent()
-        finishMotion()
-        removeAllViews()
-        addView(next, LayoutParams(-1, -1))
-        next.scrollTo(0, 0)
-        if (!animate || old == null) return
-
-        val exitMs = if (old.width > 0 && old.height > 0) (ContentMotion.EXIT_MS * from).toLong() else 0L
-        if (exitMs > 0L) {
-            outgoing = old
-            overlay.add(old)
-            old.cards.pageFraction = from
-        }
-        next.cards.pageFraction = 0f
-        val totalMs = exitMs + ContentMotion.ENTER_MS
-        motion = ValueAnimator.ofFloat(0f, totalMs.toFloat()).apply {
-            duration = totalMs
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                val time = it.animatedValue as Float
-                if (time < exitMs) {
-                    old.cards.pageFraction = from * (1f - ContentMotion.easing.getInterpolation(time / exitMs))
-                } else {
-                    clearOutgoing()
-                    next.cards.pageFraction = ContentMotion.easing.getInterpolation((time - exitMs) / ContentMotion.ENTER_MS)
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    next.cards.pageFraction = 1f
-                    clearOutgoing()
-                    motion = null
-                }
-            })
-        }
-        motion?.start()
-    }
-
-    override fun onDetachedFromWindow() { finishMotion(); super.onDetachedFromWindow() }
 }
 
 /** Swaps old pixels out without delaying result binding or allowing stale callbacks to replace the new view. */

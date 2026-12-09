@@ -60,6 +60,7 @@ extra+=,io.nekohasekai.sagernet.ui.SubscriptionUserAgentInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.BatchGroupImportInstrumentedTest
 extra+=,io.nekohasekai.sagernet.group.AppRouteTrafficInstrumentedTest
 extra+=,io.nekohasekai.sagernet.ui.RecentTaskVisibilityInstrumentedTest
+extra+=,io.nekohasekai.sagernet.ui.SelectionSwitchInstrumentedTest
 bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=$?
 if (( instrumentation_status != 0 )); then
   evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"

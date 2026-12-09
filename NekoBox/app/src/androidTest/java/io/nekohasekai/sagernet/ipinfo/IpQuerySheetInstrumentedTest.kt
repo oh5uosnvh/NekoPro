@@ -8,15 +8,13 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.EditText
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.ui.LargeEditorSheet
 import io.nekohasekai.sagernet.ui.StunActivity
-import io.nekohasekai.sagernet.widget.canAnimateContent
 import kotlinx.coroutines.CompletableDeferred
-import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,7 +31,8 @@ class IpQuerySheetInstrumentedTest {
 
     @Test fun reportUsesUnifiedLookupAndKeepsCopyTargetsAndRouteCache() {
         val queries = mutableListOf<String?>(); val resolved = mutableListOf<String>()
-        var activeRoute = QueryRoute(21, 1, System.nanoTime()); var servers = 0; var probes = 0
+        var activeRoute = QueryRoute(21, 1, System.nanoTime()); var servers = 0
+        val extraRequests = mutableListOf<String>()
         fun fixture() = object : QuerySource {
             override val route = activeRoute.copy()
             override val selfTitle = if (hasEntry) "落地 IP" else "当前网络出口 IP（未连接）"
@@ -44,7 +43,10 @@ class IpQuerySheetInstrumentedTest {
                 val cc = if (ip == "8.8.8.8") "CN" else "US"
                 return AddressReport.parse("""{"ip":"${ip ?: "9.9.9.9"}","location":{"country":"$cc"}}""", ip)
             }
-            override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? { probes++; return null }
+            override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? {
+                extraRequests += url
+                return null
+            }
         }
         lateinit var sheet: LargeEditorSheet
         fun views() = sheet.window!!.decorView.tree()
@@ -55,13 +57,15 @@ class IpQuerySheetInstrumentedTest {
             scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture() } }; ins.waitForIdleSync()
             try {
                 scenario.onActivity {
-                    assertTrue(label("报告").isSelected); assertTrue(resolved.isEmpty())
+                    assertTrue(resolved.isEmpty())
                     val field = views().filterIsInstance<EditText>().single { it.isShown }
                     val icon = (field.parent as ViewGroup).tree().filterIsInstance<ImageView>().single()
                     assertNull(icon.background); assertNotNull(icon.colorFilter)
+                    assertFalse(views().filterIsInstance<TextView>().any { it.text.toString() in setOf("报告", "AI", "流媒体") })
                     val oldLabels = listOf("本地", "三网", "配置拨测", "第三方测点")
                     assertFalse(views().filterIsInstance<TextView>().any { label -> oldLabels.any { it in label.text } })
-                    assertTrue(queries.containsAll(listOf(null, "1.1.1.1")))
+                    assertEquals(2, queries.size)
+                    assertEquals(setOf(null, "1.1.1.1"), queries.toSet())
                     assertTrue((label("落地 IP").parent as ViewGroup).tree().contains(addr("9.9.9.9")))
                     assertTrue((label("入口 IP").parent as ViewGroup).tree().contains(addr("1.1.1.1")))
                     addr("1.1.1.1").performClick()
@@ -73,21 +77,24 @@ class IpQuerySheetInstrumentedTest {
                     val manualCard = label("搜索结果").parent as ViewGroup
                     assertTrue(addr("8.8.8.8") in manualCard.tree()); assertFalse(manualCard.tree().filterIsInstance<TextView>().any { it.text == "黑名单" })
                     assertFalse(views().filterIsInstance<TextView>().any { it.text in listOf("落地 IP", "入口 IP", "黑名单") })
+                    views().single { it.contentDescription == "检测" }.performClick()
+                }; ins.waitForIdleSync()
+                scenario.onActivity {
+                    assertEquals(listOf("manual.example", "manual.example"), resolved)
+                    assertEquals(2, queries.count { it == "8.8.8.8" })
                     manual("2001:4860:4860::8888")
                 }; ins.waitForIdleSync()
                 scenario.onActivity {
-                    assertTrue(addr("2001:4860:4860::8888").isShown); assertEquals(1, resolved.size)
+                    assertTrue(addr("2001:4860:4860::8888").isShown); assertEquals(2, resolved.size)
                     assertEquals(1, servers); assertEquals(1, queries.count { it == null })
                     views().single { it.contentDescription == "返回当前节点" }.performClick()
                     assertTrue(addr("1.1.1.1").isShown); assertFalse(views().filterIsInstance<TextView>().any { it.text == "搜索结果" })
-                    label("AI").performClick(); label("流媒体").performClick()
                 }; ins.waitForIdleSync()
                 scenario.onActivity {
-                    val measured = probes; assertTrue(measured > 0); val reports = queries.toList()
+                    val reports = queries.toList()
                     sheet.dismiss(); sheet = IpQueryDialog.show(it) { fixture() }
                     assertTrue(addr("9.9.9.9").isShown); assertTrue(addr("1.1.1.1").isShown)
-                    label("AI").performClick(); label("流媒体").performClick(); label("报告").performClick()
-                    assertEquals(measured, probes); assertEquals(reports, queries); assertEquals(1, servers)
+                    assertEquals(reports, queries); assertEquals(1, servers)
                     views().single { it.contentDescription == "检测" }.performClick()
                 }; ins.waitForIdleSync()
                 scenario.onActivity {
@@ -103,66 +110,55 @@ class IpQuerySheetInstrumentedTest {
                     assertFalse(views().filterIsInstance<TextView>().any { it.text == "入口 IP" })
                     assertEquals(3, servers); assertEquals(4, queries.count { it == null })
                     manual("8.8.8.8"); manual("")
+                    assertTrue("Unexpected requests: $extraRequests", extraRequests.isEmpty())
                     assertTrue(label("当前网络出口 IP（未连接）").isShown); assertEquals(3, servers)
                 }
             } finally { scenario.onActivity { sheet.dismiss() } }
         }
     }
-    @Test fun topDetectRechecksWholeTabAndCompletedRowsMoveAvailableFirst() {
-        val gate = CompletableDeferred<Unit>(); val probes = mutableListOf<String>()
+
+    @Test fun interruptedReportResumesOnceAndCompletedReportStaysBound() {
+        val gate = CompletableDeferred<Unit>()
+        var reports = 0
         val fixture = object : QuerySource {
             override val selfTitle = "当前网络出口 IP（未连接）"
-            override suspend fun server(): String? = null
-            override suspend fun addresses(host: String) = emptyList<String>()
-            override suspend fun report(ip: String?): AddressReport? = null
-            override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? {
-                probes += url; gate.await()
-                return if (url.contains("api.x.ai")) ProbeReply(200, url.toHttpUrl(), Headers.Builder().build(), "ip=1.1.1.1\nloc=JP") else null
+            override val hasEntry = false
+            override suspend fun server(): String = error("Unexpected entry query")
+            override suspend fun addresses(host: String): List<String> = error("Unexpected DNS lookup")
+            override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String = error("Unexpected request: $url")
+            override suspend fun report(ip: String?): AddressReport {
+                assertNull(ip)
+                reports++
+                gate.await()
+                return AddressReport("9.9.9.9", "US", "", "", "", "", "", "", null, "")
             }
         }
         lateinit var sheet: LargeEditorSheet
-        fun views() = sheet.window!!.decorView.tree()
-        fun label(t: String) = views().filterIsInstance<TextView>().single { it.text.toString() == t }
+        fun action() = sheet.window!!.decorView.tree().filterIsInstance<QueryAction>().single()
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
-            scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture } }; ins.waitForIdleSync()
+            scenario.onActivity { sheet = IpQueryDialog.show(it) { fixture } }
             try {
-                // The busy ring deliberately animates until the fixture is released. Waiting for
-                // UI idleness here can outlast the 10s query deadline and observe the idle button.
                 scenario.onActivity {
-                    val host = views().filterIsInstance<QueryPageHost>().single()
-                    val report = host.tree().filterIsInstance<QueryCardColumn>().single()
-                    val animating = host.canAnimateContent()
-                    label("AI").performClick()
-                    val ai = host.tree().filterIsInstance<QueryCardColumn>().single()
-                    assertEquals(if (animating) 0f else 1f, ai.pageFraction, 0f)
-                    assertFalse(report in host.tree())
-                    label("流媒体").performClick()
-                    label("报告").performClick()
-                    label("AI").performClick()
-                    assertEquals(1, host.childCount)
-                    assertSame(ai, host.tree().filterIsInstance<QueryCardColumn>().single())
-                    assertTrue(label("AI").isSelected)
-                    val busy = views().filterIsInstance<QueryAction>().singleOrNull { it.contentDescription == "检测中" }
-                    assertTrue("Pending AI probes must show one disabled busy action", busy != null && busy.isShown && !busy.isEnabled)
-                    assertFalse(views().any { it.contentDescription?.contains("重新检测") == true })
+                    assertEquals(1, reports)
+                    assertEquals("检测中", action().contentDescription)
+                    assertFalse(action().isEnabled)
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity {
+                    assertEquals(2, reports)
                     gate.complete(Unit)
                 }
                 waitUntil {
-                    var sorted = false; scenario.onActivity {
-                        val labels = views().filterIsInstance<TextView>().map { it.text.toString() }
-                        val cards = views().filterIsInstance<QueryCardColumn>().single()
-                        sorted = cards.pageFraction == 1f && labels.indexOf("Grok") in 0 until labels.indexOf("ChatGPT")
-                    }; sorted
+                    var ready = false
+                    scenario.onActivity { ready = action().isEnabled && action().contentDescription == "检测" }
+                    ready
                 }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
                 scenario.onActivity {
-                    val labels = views().filterIsInstance<TextView>().map { it.text.toString() }
-                    assertTrue(labels.any { "可用" in it && "JP" in it }); assertTrue(labels.any { "本次检测失败" in it })
-                    assertFalse(labels.any { "未确定" in it }); probes.clear()
-                    views().single { it.contentDescription == "检测" }.performClick()
-                }; ins.waitForIdleSync()
-                scenario.onActivity {
-                    assertTrue(probes.any { "api.x.ai" in it }); assertTrue(probes.any { "chatgpt.com" in it })
-                    label("报告").performClick(); assertFalse(views().filterIsInstance<TextView>().any { it.text == "Grok" })
+                    assertEquals(2, reports)
+                    assertTrue(sheet.window!!.decorView.tree().any { it.contentDescription == "复制 IP：9.9.9.9" })
                 }
             } finally { scenario.onActivity { sheet.dismiss() } }
         }

@@ -117,13 +117,14 @@ class AppManagerActivity : ThemedActivity() {
         }
 
         fun bindSelection() {
-            binding.itemcheck.isChecked = isProxiedApp(item)
+            binding.bindAppSelection(item.packageName, isProxiedApp(item))
         }
 
         override fun onClick(v: View?) {
             if (bindingAdapterPosition == RecyclerView.NO_POSITION) return
             val uid = item.uid
             if (!proxiedUids.add(uid)) proxiedUids.remove(uid)
+            bindSelection()
             persistSelection()
             appsAdapter.notifyUidChanged(uid)
         }

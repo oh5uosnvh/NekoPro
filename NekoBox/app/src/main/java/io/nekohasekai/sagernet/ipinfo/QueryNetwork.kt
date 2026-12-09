@@ -16,7 +16,7 @@ import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.EmptyCoroutineContext
 
-internal interface QuerySource : ProbeTransport {
+internal interface QuerySource {
     val selfTitle: String
     // Unkeyed (e.g. injected) sources are sheet-local by default.
     val route: QueryRoute? get() = null
@@ -24,9 +24,10 @@ internal interface QuerySource : ProbeTransport {
     suspend fun server(): String?
     suspend fun addresses(host: String): List<String>
     suspend fun report(ip: String?): AddressReport?
+    suspend fun getJson(url: String, limit: Long, followRedirects: Boolean = true): String?
 }
 
-/** Per-query route snapshot. Never silently retry a connected probe over direct. */
+/** Per-query route snapshot. Never silently retry a connected query over direct. */
 internal class QueryNetwork : QuerySource {
     private val connected = DataStore.serviceState.connected
     private val profileId = if (connected) DataStore.currentProfile else 0L
@@ -68,46 +69,19 @@ internal class QueryNetwork : QuerySource {
         return addresses.orEmpty().mapNotNull { it.hostAddress?.let(ReportAddress::literal) }.filter(IpInfoStore::isUsableEntryIp).distinct()
     }
 
-    override suspend fun report(ip: String?): AddressReport? {
-        val expected = ip?.let(ReportAddress::literal)
-        if ((ip != null && expected == null) || (expected != null && !IpInfoStore.isPublicRoutableIp(expected))) return null
-        val url = ReportAddress.url(expected) ?: return null
-        val response = fetch(url, limit = 256 * 1024L)
-        if (response?.code == 200) {
-            AddressReport.parsePublic(response.body, expected)?.let { return it }
-        }
-
-        // Use the same routed client: connected attribution never silently falls back to direct.
-        if (expected == null) return null
-        val providers = listOf(
-            "https://api.ipapi.is/?q=$expected" to { body: String -> IpInfoStore.parseIpApiIsOwner(body.encodeToByteArray(), expected) },
-            "https://ipwho.is/$expected" to { body: String -> IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) },
-        )
-        for ((providerUrl, parse) in providers) {
-            val reply = fetch(providerUrl, limit = 64 * 1024L) ?: continue
-            if (reply.code != 200) continue
-            val owner = parse(reply.body) ?: continue
-            if (!IpInfoStore.isPublicRoutableIp(owner.ip) || !IpInfoStore.sameIp(owner.ip, expected)) continue
-            return AddressReport(owner.ip, owner.countryCode.uppercase(), "", owner.asn,
-                owner.organization, "", "", "", null, "")
-        }
-        return null
+    override suspend fun report(ip: String?): AddressReport? = lookupAddressReport(ip) { url, limit ->
+        getJson(url, limit)
     }
 
-    override suspend fun fetch(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =
-        execute(Request.Builder().url(url).header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
-            .header("Accept-Language", "en-US,en;q=0.9").apply { if (head) head() }.build(), follow, limit)
-
-    override suspend fun fetchService(url: String, follow: Boolean, head: Boolean, limit: Long): ProbeReply? =
-        execute(serviceRequest(url, head), follow, limit)
-
-    private suspend fun execute(request: Request, follow: Boolean, limit: Long): ProbeReply? {
+    override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? {
         val http = client ?: return null
-        val call = (if (follow) http else http.newBuilder().followRedirects(false).build()).newCall(request)
+        val request = Request.Builder().url(url).header("User-Agent", IpInfoStore.PROBE_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9").build()
+        val call = (if (followRedirects) http else http.newBuilder().followRedirects(false).build()).newCall(request)
         return awaitLatencyCallback(call::cancel) { done -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)
             override fun onResponse(call: Call, response: Response) = response.use {
-                done(runCatching { ProbeReply(it.code, it.request.url, it.headers, if (limit > 0) it.peekBody(limit).string() else "") }.getOrNull())
+                done(if (it.code == 200) runCatching { it.peekBody(limit).string() }.getOrNull() else null)
             }
         }) }
     }

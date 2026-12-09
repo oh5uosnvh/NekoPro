@@ -78,21 +78,21 @@ class AppListActivity : ThemedActivity() {
             binding.itemicon.setImageDrawable(app.icon)
             binding.title.text = app.name
             binding.desc.text = "${app.packageName} (${app.uid})"
-            handlePayload(listOf(SWITCH))
+            bindSelection()
         }
 
-        fun handlePayload(payloads: List<String>) {
-            if (payloads.contains(SWITCH)) {
-                val selected = isProxiedApp(item)
-                binding.itemcheck.isChecked = selected
-            }
+        fun bindSelection() {
+            binding.bindAppSelection(item.packageName, isProxiedApp(item))
         }
 
         override fun onClick(v: View?) {
-            if (isProxiedApp(item)) proxiedUids.delete(item.uid) else proxiedUids[item.uid] = true
+            if (bindingAdapterPosition == RecyclerView.NO_POSITION) return
+            val uid = item.uid
+            if (isProxiedApp(item)) proxiedUids.delete(uid) else proxiedUids[uid] = true
+            bindSelection()
             DataStore.routePackages = apps.filter { isProxiedApp(it) }
                 .joinToString("\n") { it.packageName }
-            appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
+            appsAdapter.notifyUidChanged(uid)
         }
     }
 
@@ -112,13 +112,14 @@ class AppListActivity : ThemedActivity() {
         override fun onBindViewHolder(holder: AppViewHolder, position: Int) =
             holder.bind(filteredApps[position])
 
-        override fun onBindViewHolder(holder: AppViewHolder, position: Int, payloads: List<Any>) {
-            if (payloads.isNotEmpty()) {
-                @Suppress("UNCHECKED_CAST") holder.handlePayload(payloads as List<String>)
-                return
+        fun notifyUidChanged(uid: Int) {
+            filteredApps.forEachIndexed { index, app ->
+                if (app.uid == uid) notifyItemChanged(index, SWITCH)
             }
+        }
 
-            onBindViewHolder(holder, position)
+        override fun onBindViewHolder(holder: AppViewHolder, position: Int, payloads: List<Any>) {
+            if (SWITCH in payloads) holder.bindSelection() else onBindViewHolder(holder, position)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppViewHolder =

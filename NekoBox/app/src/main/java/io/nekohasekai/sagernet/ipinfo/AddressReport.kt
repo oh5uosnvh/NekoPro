@@ -58,3 +58,28 @@ internal data class AddressReport(
         }.getOrNull()
     }
 }
+
+/** All attribution providers use the same caller-supplied route. */
+internal suspend fun lookupAddressReport(ip: String?, get: suspend (String, Long) -> String?): AddressReport? {
+    val expected = ip?.let(ReportAddress::literal)
+    if ((ip != null && expected == null) || (expected != null && !IpInfoStore.isPublicRoutableIp(expected))) return null
+    val url = ReportAddress.url(expected) ?: return null
+    get(url, 256 * 1024L)?.let { body ->
+        AddressReport.parsePublic(body, expected)?.let { return it }
+    }
+
+    // Use the same routed client: connected attribution never silently falls back to direct.
+    if (expected == null) return null
+    val providers = listOf(
+        "https://api.ipapi.is/?q=$expected" to { body: String -> IpInfoStore.parseIpApiIsOwner(body.encodeToByteArray(), expected) },
+        "https://ipwho.is/$expected" to { body: String -> IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) },
+    )
+    for ((providerUrl, parse) in providers) {
+        val body = get(providerUrl, 64 * 1024L) ?: continue
+        val owner = parse(body) ?: continue
+        if (!IpInfoStore.isPublicRoutableIp(owner.ip) || !IpInfoStore.sameIp(owner.ip, expected)) continue
+        return AddressReport(owner.ip, owner.countryCode.uppercase(), "", owner.asn,
+            owner.organization, "", "", "", null, "")
+    }
+    return null
+}

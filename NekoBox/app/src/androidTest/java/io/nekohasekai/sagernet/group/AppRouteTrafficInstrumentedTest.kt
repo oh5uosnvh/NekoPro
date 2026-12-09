@@ -229,6 +229,26 @@ class AppRouteTrafficInstrumentedTest {
         } }
     }
 
+    @Test fun globalThenSmartVpnStartsWithChinaDomainAndIpRules() {
+        Node("default").use { a -> Node("smart").use { b ->
+            withVpnFixture(a) { group, created ->
+                val nodes = importNodes(group, a, b)
+                DataStore.selectedProxy = nodes.first()
+                val rules = SagerDatabase.rulesDao
+                created += rules.createRule(RuleEntity(domains = "geosite:cn", outbound = -1, enabled = true))
+                created += rules.createRule(RuleEntity(ip = "geoip:cn", outbound = -1, enabled = true))
+                created += rules.createRule(RuleEntity(port = "18081", outbound = nodes.last(), enabled = true))
+                DataStore.routeMode = 1
+                withRunningVpn { awaitMarker(18081, a.marker) }
+                DataStore.routeMode = 0
+                withRunningVpn {
+                    awaitMarker(18080, a.marker)
+                    awaitMarker(18081, b.marker)
+                }
+            }
+        } }
+    }
+
     @Test fun currentNodeRecoversFreshAppTrafficAndControlBarUrlTest() {
         Node("A-${UUID.randomUUID()}").use { a -> withVpnFixture(a) { group, _ ->
             val id = importNodes(group, a).single()

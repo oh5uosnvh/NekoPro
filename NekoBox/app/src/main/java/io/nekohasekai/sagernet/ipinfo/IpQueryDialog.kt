@@ -42,22 +42,14 @@ internal object IpQueryDialog {
             }, editorDp(24), editorDp(24))
             addView(edit, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = editorDp(5) }); addView(go, editorDp(50), editorDp(42))
         }, -1, editorDp(48))
-        var page = QueryPage.REPORT
         var searched: String? = null
         var foreground = true
-        val visited = mutableSetOf<QueryPage>()
-        lateinit var select: (QueryPage) -> Unit
-        val tabs = QueryTabs(this, primary) { select(it) }
-        root.addView(tabs, LinearLayout.LayoutParams(-1, editorDp(44)).apply { setMargins(0, editorDp(10), 0, editorDp(8)) })
-        val body = QueryPageHost(this)
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
-        val report = QueryCardColumn(this)
+        var refreshOnResume = false
+        val report = column()
+        val scroll = ScrollView(this).apply { addView(report) }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = editorDp(8) })
         val returnToNode = QueryAction(this, primary)
         val exit = QuerySection(this); val entry = QuerySection(this); val search = QuerySection(this)
-        val lists = QueryPage.values().filter { it != QueryPage.REPORT }.associateWith { QueryServiceList(this, it) }
-        val pages = QueryPage.values().associateWith { tab ->
-            ScrollView(this).apply { addView(lists[tab] ?: report) }
-        }
         var net = source()
         var results = cache.forRoute(net.route)
         fun arrangeReport() {
@@ -71,11 +63,7 @@ internal object IpQueryDialog {
             }
         }
         lateinit var tasks: QueryTasks<String>
-        fun updateDetect() {
-            val keys = lists[page]?.services?.map { it.name } ?: if (searched == null) listOf("exit", "entry") else listOf("search")
-            detect.display("检测", keys.any(tasks::busy))
-        }
-        tasks = QueryTasks(scope, ::updateDetect)
+        tasks = QueryTasks(scope, { detect.display("检测", tasks.isBusy) })
         fun render(container: QuerySection, title: String, section: ReportSection, compact: Boolean = false,
             manual: Boolean = false, pending: Boolean = false): Map<String, (AddressReport?) -> Unit> {
             val card = QueryReportCard(this@with, title, section.detail)
@@ -108,22 +96,14 @@ internal object IpQueryDialog {
                 if (completed.rows.isNotEmpty()) save(completed)
             }
         }
-        fun refreshPage(force: Boolean) {
-            val target = net; val data = results; val list = lists[page]
-            if (list != null) {
-                list.begin()
-                if (force) list.services.forEach(data.services::remove)
-                list.services.forEach { service ->
-                    val cached = data.services[service]
-                    if (cached != null) list.bind(service, cached, animate = false) else {
-                        fun finish(r: ProbeResult) { data.services[service] = r; list.bind(service, r) }
-                        tasks.run(service.name, { finish(ProbeResult(ProbeStatus.UNKNOWN)) }) {
-                            val r = ServiceProbe.check(service, target); currentCoroutineContext().ensureActive(); finish(r)
-                        }
-                    }
-                }
+        fun refreshReport(force: Boolean = false) {
+            if (!foreground) {
+                refreshOnResume = true
                 return
             }
+            refreshOnResume = false
+            val target = net
+            val data = results
             arrangeReport()
             val value = searched
             if (value != null) { lookup(target, true, { ReportAddress.host(value) }) {}; return }
@@ -147,52 +127,48 @@ internal object IpQueryDialog {
         fun syncRoute(): Boolean {
             val next = source()
             if (next.route == net.route && next.hasEntry == net.hasEntry) return false
-            body.finishMotion()
-            tasks.cancelAll(); net = next; results = cache.forRoute(next.route); visited.clear()
-            searched = null; edit.setText(""); report.removeAllViews()
+            tasks.cancelAll()
+            net = next
+            results = cache.forRoute(next.route)
+            searched = null
+            edit.setText("")
             listOf(search, exit, entry).forEach { it.removeAllViews() }
-            arrangeReport(); return true
-        }
-        select = { next ->
-            syncRoute()
-            page = next
-            body.showPage(pages.getValue(next))
-            tabs.setPage(next); updateDetect()
-            if (foreground && visited.add(next)) refreshPage(false)
+            scroll.scrollTo(0, 0)
+            return true
         }
         fun submit(value: String?) {
             syncRoute()
-            tasks.cancel("entry"); tasks.cancel("exit"); tasks.cancel("search")
-            searched = value; if (value == null) edit.setText("")
-            visited.remove(QueryPage.REPORT); select(QueryPage.REPORT)
-            ViewCompat.getWindowInsetsController(edit)?.hide(WindowInsetsCompat.Type.ime()); pages.getValue(QueryPage.REPORT).scrollTo(0, 0)
+            tasks.cancelAll()
+            searched = value
+            if (value == null) edit.setText("")
+            refreshReport()
+            ViewCompat.getWindowInsetsController(edit)?.hide(WindowInsetsCompat.Type.ime())
+            scroll.scrollTo(0, 0)
         }
         returnToNode.setOnClickListener { submit(null) }
         go.setOnClickListener { submit(edit.text.toString().trim().ifEmpty { null }) }
         edit.setOnEditorActionListener { _, id, _ ->
             if (id == EditorInfo.IME_ACTION_SEARCH) { go.performClick(); true } else false
         }
-        detect.setOnClickListener { if (syncRoute()) select(page) else refreshPage(true) }
+        detect.setOnClickListener { val changedRoute = syncRoute(); refreshReport(force = !changedRoute) }
         val visibility = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
-                    // Completed pages stay bound. Resume only pages interrupted by leaving the app.
-                    if (tasks.busy("exit") || tasks.busy("entry") || tasks.busy("search")) visited.remove(QueryPage.REPORT)
-                    lists.forEach { (tab, list) -> if (list.services.any { tasks.busy(it.name) }) visited.remove(tab) }
+                    refreshOnResume = tasks.isBusy
                     tasks.cancelAll()
                 }
                 Lifecycle.Event.ON_START -> if (!foreground) {
                     foreground = true
-                    select(page)
+                    if (syncRoute() || refreshOnResume) refreshReport()
                 }
                 else -> Unit
             }
         }
         activity.lifecycle.addObserver(visibility)
         sheet.setOnDismissListener { activity.lifecycle.removeObserver(visibility); scope.cancel() }
-        sheet.show(); select(QueryPage.REPORT)
-        scope.launch { QueryRouteChanges.revisions.collect { if (syncRoute()) select(page) } }
+        sheet.show(); refreshReport()
+        scope.launch { QueryRouteChanges.revisions.collect { if (syncRoute()) refreshReport() } }
         sheet
     }
 }
