@@ -96,10 +96,18 @@ case "$GITHUB_REF" in
   refs/heads/feat/*|refs/heads/main|refs/tags/v*)
     # Debug and release now have the same application ID and different signing keys.
     # Remove only the disposable debug fixture before exercising both signed apps.
-    if adb -s "$ANDROID_SERIAL" uninstall mod.nb4a.mg; then
-      bash .github/scripts/check-android-upgrade.sh "$2" || upgrade_status=$?
+    # The connected-test runner may already have removed its target. An adb error
+    # is not evidence of absence; require an actual successful package listing.
+    pkg=mod.nb4a.mg
+    if installed=$(adb -s "$ANDROID_SERIAL" shell pm list packages --user 0 "$pkg"); then
+      if grep -Fxq "package:$pkg" <<< "${installed//$'\r'/}"; then
+        adb -s "$ANDROID_SERIAL" uninstall "$pkg" || upgrade_status=$?
+      fi
     else
       upgrade_status=1
+    fi
+    if (( upgrade_status == 0 )); then
+      bash .github/scripts/check-android-upgrade.sh "$2" || upgrade_status=$?
     fi
     ;;
 esac
