@@ -71,6 +71,24 @@ class GroupNameOrderTest {
         assertEquals(listOf(3L, 2L, 4L, 1L), GroupNameOrder.replaceVisibleSlots(listOf(1L, 2L, 3L, 4L), listOf(3L, 4L, 1L)))
     }
 
+    @Test fun sameNameGroupsStayAdjacentInsideTheirOriginalCategories() {
+        val names = listOf("Luckin 加速器", "盼盼加速", "Luckin 加速器", "168vip专线网络", "瞬云-TikTok直播专线", "168vip专线网络")
+        val ids = names.indices.toList()
+        val first = GroupClassification.namedClusters(ids, names::get)
+        val refined = GroupClassification.refineSections(first, names::get)
+        assertEquals(first.map { it.label to it.members.toSet() }, refined.map { it.label to it.members.toSet() })
+        assertEquals(listOf(0, 2, 1, 3, 5, 4), GroupClassification.stableClusterOrder(ids, refined))
+    }
+
+    @Test fun querySectionsStackNumberedVariantsWithoutCrossingBoundaries() {
+        val names = listOf("before", "A 加速 02", "B 加速", "Ａ-加速01", "A加速02", "A 专线01", "after")
+        val ids = names.indices.toList()
+        val first = GroupNameOrder.searchClusters(ids, "加速|专线", names::get)
+        val refined = GroupClassification.refineSections(first, names::get)
+        assertEquals(listOf(0, 1, 4, 3, 2, 5, 6), GroupNameOrder.stackMatches(ids, refined))
+        assertEquals(refined, GroupClassification.refineSections(refined, names::get))
+    }
+
     @Test fun sixRetainedCardsHaveIndividualFiftyMillisecondStartOffsets() {
         assertEquals(listOf(0L, 50L, 100L, 150L, 200L, 250L), (0..5).map(GroupNameOrder::retainedMoveDelay))
     }

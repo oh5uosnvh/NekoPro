@@ -170,6 +170,23 @@ internal object GroupClassification {
         return result
     }
 
+    private val sequenceSuffix = Regex("""(?:[\s_#.-]*(?:v|no\.?)?[0-9]{1,4})$""")
+
+    /** Refine only the membership already chosen by the first pass. A linked map at each
+     * level keeps families and exact spellings in first-seen order, and never drops IDs. */
+    fun <T> refineSections(sections: List<GroupNameOrder.Cluster<T>>, name: (T) -> String): List<GroupNameOrder.Cluster<T>> =
+        sections.map { section ->
+            val stacks = linkedMapOf<String, LinkedHashMap<String, MutableList<T>>>()
+            for (row in section.members) {
+                val label = Normalizer.normalize(name(row).trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+                val exact = compact(label).ifEmpty { label }
+                val stem = compact(label.replace(sequenceSuffix, ""))
+                val family = if (stem.count(Char::isLetter) >= 2) stem else exact
+                stacks.getOrPut(family) { linkedMapOf() }.getOrPut(exact) { arrayListOf() }.add(row)
+            }
+            section.copy(members = stacks.values.flatMap { it.values.flatten() })
+        }
+
     /** Return a stable order with repeated, directly-related families contiguous. */
     fun <T> stableClusterOrder(source: List<T>, clusters: List<GroupNameOrder.Cluster<T>>): List<T> {
         if (source.size < 2) return source.toList()

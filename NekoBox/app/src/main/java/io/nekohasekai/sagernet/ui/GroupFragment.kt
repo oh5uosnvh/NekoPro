@@ -764,11 +764,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 val (families, ordered) = withContext(Dispatchers.Default) {
                     val byName: (Pair<Long, String>) -> String = { it.second }
                     if (query.isBlank()) {
-                        val automatic = GroupClassification.namedClusters(candidates, byName)
+                        val automatic = GroupClassification.refineSections(GroupClassification.namedClusters(candidates, byName), byName)
                         automatic to GroupClassification.stableClusterOrder(candidates, automatic)
                     } else {
                         val context = currentCoroutineContext()
-                        val sections = GroupNameOrder.searchClusters(candidates, query, byName, context::ensureActive)
+                        val sections = GroupClassification.refineSections(
+                            GroupNameOrder.searchClusters(candidates, query, byName, context::ensureActive), byName)
                         sections to GroupNameOrder.stackMatches(candidates, sections)
                     }
                 }
