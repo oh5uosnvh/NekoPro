@@ -95,6 +95,8 @@ require (
 	lukechampine.com/blake3 v1.3.0 // indirect
 )
 
+replace github.com/sagernet/gvisor v0.0.0-20250325023245-7a9c0f5725fb => ../../.build-deps/gvisor
+
 replace github.com/matsuridayo/libneko => ../../libneko
 
 replace github.com/sagernet/sing-box => ../../sing-box

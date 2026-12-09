@@ -4,6 +4,7 @@ set -euo pipefail
 source ./env_java.sh || true
 source ../buildScript/init/env_ndk.sh
 
+python3 ../../tools/prepare-gvisor.py
 bash ../../tools/prepare-libneko.sh
 python3 ../../tools/check-starifly-runtime.py
 

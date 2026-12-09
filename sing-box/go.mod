@@ -150,6 +150,8 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
+replace github.com/sagernet/gvisor v0.0.0-20250325023245-7a9c0f5725fb => ../.build-deps/gvisor
+
 replace github.com/anytls/sing-anytls => ../Nekobox-MG/Neko-shanlian
 
 replace github.com/sagernet/sing-shadowsocks2 => ../Nekobox-MG/Neko-viewTurbo

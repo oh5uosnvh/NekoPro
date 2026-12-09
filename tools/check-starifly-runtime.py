@@ -29,4 +29,11 @@ for mod, want in {'github.com/sagernet/sing-vmess':'github.com/starifly/sing-vme
     actual = output(['list','-mod=readonly','-m','-f',fmt,mod])
     if actual != want:
         raise SystemExit(f'{mod}: expected {want}, resolved {actual}')
-print('PASS: tagged Android core uses the rev24 TUN and VMess pins; no Mihomo outbound adapter, hub or tunnel')
+gvisor = 'github.com/sagernet/gvisor'
+gv_version = 'v0.0.0-20250325023245-7a9c0f5725fb'
+if gvisor + '/pkg/tcpip/transport/tcp' not in packages:
+    raise SystemExit('Android build does not link the gVisor TCP forwarder')
+actual = output(['list', '-mod=readonly', '-m', '-f', '{{.Version}} {{.Dir}}', gvisor])
+if actual != f'{gv_version} {root / ".build-deps/gvisor"}':
+    raise SystemExit(f'Android gVisor pin or overlay mismatch: {actual}')
+print('PASS: tagged Android core uses rev24 TUN, VMess and patched gVisor ' + gv_version + '; no legacy Mihomo runtime')
