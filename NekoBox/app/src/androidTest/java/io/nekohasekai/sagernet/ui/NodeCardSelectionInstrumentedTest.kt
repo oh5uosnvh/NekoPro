@@ -56,6 +56,7 @@ class NodeCardSelectionInstrumentedTest {
                     DataStore.selectedProxy = ids[1]
                     check(ids[0], false, false, false)
                     check(ids[1], true, true, false)
+                    DataStore.currentProfile = ids[1] // committed by :bg before the real callback
                     host.cbSelectorUpdate(ids[1])
                     check(ids[0], false, true, true)
                     check(ids[1], true, false, false)

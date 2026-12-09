@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** One core generation. All state is confined to the service's main dispatcher. */
 internal class NetworkRecovery<N : Any>(
@@ -13,6 +15,13 @@ internal class NetworkRecovery<N : Any>(
     private val wakeResetEnabled: () -> Boolean,
     private val reset: suspend () -> Unit,
 ) {
+    private val stable = MutableStateFlow(false)
+    val probeReady: StateFlow<Boolean> get() = stable
+    private var resetting = false
+    private fun publishReadiness() {
+        stable.value = running && ready && !closed && !idle && !resetting && !networkPending && !wakePending
+    }
+
     private var previous: N? = null
     private var previousName: String? = null
     private var lost = false
@@ -28,7 +37,7 @@ internal class NetworkRecovery<N : Any>(
     fun network(network: N?, name: String?) {
         ready = network != null && !name.isNullOrEmpty()
         if (network == null) lost = previous != null
-        if (!ready) return // onAvailable may precede LinkProperties; this is not onLost.
+        if (!ready) { publishReadiness(); return } // onAvailable may precede LinkProperties; this is not onLost.
         val changed = previous != null && (lost || previous != network || previousName != name)
         previous = network
         previousName = name
@@ -37,10 +46,12 @@ internal class NetworkRecovery<N : Any>(
             networkPending = true
             schedule()
         } else if ((networkPending || wakePending) && job == null) schedule()
+        publishReadiness()
     }
 
     fun started() {
         running = true
+        publishReadiness()
         if (networkPending || wakePending) schedule()
     }
 
@@ -53,6 +64,7 @@ internal class NetworkRecovery<N : Any>(
             if (wakeResetEnabled()) wakePending = true
             if (networkPending || wakePending) schedule()
         }
+        publishReadiness()
     }
 
     private var cooldownUntil = 0L
@@ -69,17 +81,20 @@ internal class NetworkRecovery<N : Any>(
                     wakePending = false
                     if (enabled) {
                         cooldownUntil = now() + 3_000
-                        reset()
+                        resetting = true
+                        try { reset() } finally { resetting = false }
                     }
                 }
             } finally {
                 job = null
+                publishReadiness()
             }
         }
     }
 
     fun stop(): Job? {
         closed = true
+        publishReadiness()
         return job?.also { it.cancel() }
     }
 }

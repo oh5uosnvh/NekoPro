@@ -61,9 +61,14 @@ object DataStore : OnPreferenceDataStoreChangeListener {
         get() = storedCurrentProfile
         set(value) {
             storedCurrentProfile = value
-            if (lastNotifiedProfile.getAndSet(value) != value && serviceState.connected)
-                io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+            notifyCurrentProfile(value)
         }
+
+    // A :bg callback is a notification about a committed row, not a new selection command.
+    fun notifyCurrentProfile(id: Long) {
+        if (lastNotifiedProfile.getAndSet(id) != id && serviceState.connected)
+            io.nekohasekai.sagernet.ipinfo.QueryRouteChanges.changed()
+    }
 
     var selectedProxy by configurationStore.long(Key.PROFILE_ID)
     var selectedGroup by configurationStore.long(Key.PROFILE_GROUP) { currentGroupId() } // "ungrouped" group id = 1

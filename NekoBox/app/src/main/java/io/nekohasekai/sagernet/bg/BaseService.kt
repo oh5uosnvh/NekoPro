@@ -14,6 +14,7 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ILatencyProbe
 import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
+import io.nekohasekai.sagernet.bg.proto.LatencyBudget
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
@@ -21,6 +22,7 @@ import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.plugin.PluginManager
 import io.nekohasekai.sagernet.utils.DefaultNetworkListener
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import libcore.Libcore
@@ -115,6 +117,7 @@ class BaseService {
         var stoppingJob: Job? = null
         private val serviceJob = SupervisorJob()
         val serviceScope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
+        internal val controlRoute = ControlProbeRoute()
         var generation = 0L
         @Volatile
         var pendingRestart = false
@@ -208,22 +211,39 @@ class BaseService {
             return body?.takeIf { current() && session.generation == generation }
         }
 
-        override fun createLatencyProbe(): ILatencyProbe {
+        override fun getControlProbeSession(): Long {
+            val active = data ?: return 0
+            return active.controlRoute.session(DataStore.selectedProxy, active.state.connected,
+                active.serviceMode != Key.MODE_VPN || active.vpnEstablished)
+        }
+
+        override fun createLatencyProbe(session: Long): ILatencyProbe {
             val data = data ?: error("core not started")
             val proxy = data.proxy
-            if (data.state != State.Connected || (data.serviceMode == Key.MODE_VPN && !data.vpnEstablished) ||
+            if (session == 0L || session != getControlProbeSession() ||
                 proxy == null || !proxy.isInitialized()
             ) {
                 error("core not started")
             }
+            val ready = data.recovery?.probeReady ?: error("core not started")
             val box = proxy.box
             val url = DataStore.connectionTestUrlForGroup(proxy.profile.groupId)
             val timeout = DataStore.connectionTestTimeoutMs
             val cancellation = Libcore.newLatencyCancellation()
             return object : ILatencyProbe.Stub() {
-                override fun cancel() = cancellation.cancel()
+                private val waitJob = Job()
+                override fun cancel() {
+                    waitJob.cancel()
+                    cancellation.cancel()
+                }
                 override fun measure(): Int = try {
-                    Libcore.urlTestCancellable(box, url, timeout, cancellation)
+                    check(session == getControlProbeSession()) { "Control probe superseded" }
+                    val budget = LatencyBudget(timeout, SystemClock::elapsedRealtime)
+                    // The Android NOT_VPN LinkProperties event can follow native Start/TUN handoff.
+                    // Wait for publication to the core, within (not in addition to) the user's budget.
+                    runBlocking(waitJob) { withTimeout(budget.remainingMs().toLong()) { ready.first { it } } }
+                    check(session == getControlProbeSession()) { "Control probe superseded" }
+                    Libcore.urlTestCancellable(box, url, budget.remainingMs(), cancellation)
                 } catch (e: Exception) {
                     error(Protocols.genFriendlyMsg(e.readableMessage))
                 }
@@ -335,6 +355,7 @@ class BaseService {
             data.notification = null
             this as Service
 
+            data.controlRoute.begin(0L)
             data.changeState(State.Stopping)
             data.generation++
 
@@ -482,6 +503,7 @@ class BaseService {
             }
 
             // Publish the captured startup target before Connecting becomes visible to the UI.
+            val startupRoute = data.controlRoute.begin(profile.id)
             DataStore.currentProfile = profile.id
             data.changeState(State.Connecting)
             val startGeneration = ++data.generation
@@ -517,6 +539,7 @@ class BaseService {
                         return@launch
                     }
                     verifyStartup()
+                    data.controlRoute.confirm(startupRoute) // A native selector callback may own a newer ticket.
                     data.changeState(State.Connected)
                     if (Build.VERSION.SDK_INT >= 23) data.updateIdleState()
                     data.recovery?.started()

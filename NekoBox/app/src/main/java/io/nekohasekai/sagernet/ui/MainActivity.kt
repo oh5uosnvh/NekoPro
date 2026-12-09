@@ -100,6 +100,7 @@ class MainActivity : ThemedActivity(),
     private var pendingConfigurationGroupId = 0L
     private var pageNavigationResumed = false
     private var renderedServiceState = BaseService.State.Idle
+    private val controlRuns = ControlLatencyRun<ISagerNetService>()
     private var controlLatencyTest: Job? = null
     private var vpnStartPending = false
     internal val duplicateGroupSession by lazy { androidx.lifecycle.ViewModelProvider(this)[DuplicateGroupSession::class.java] }
@@ -793,33 +794,42 @@ class MainActivity : ThemedActivity(),
         if (state != previousState) retainedConfigurationFragment()?.refreshNodeSelection()
 
         if (state != previousState || msg != null) vpnStartPending = false
-        if (!state.connected) {
-            controlLatencyTest?.cancel()
-            controlLatencyTest = null
-        }
         renderVpnControl(state, failed = !state.started && msg != null, pendingStart = vpnStartPending)
         (activeToolbarFragment() as? WebviewFragment)
             ?.onProxyServiceStateChanged(state)
         if (state == BaseService.State.Connected && previousState != BaseService.State.Connected) {
             retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
-            testControlLatency()
         }
+        testControlLatency()
         if (msg != null) snackbar(getString(R.string.vpn_error, msg)).show()
     }
 
+    private fun controlSession(service: ISagerNetService?): Long = try {
+        if (renderedServiceState.connected && DataStore.serviceState.connected) service?.controlProbeSession ?: 0L else 0L
+    } catch (_: RemoteException) { 0L }
+
     private fun testControlLatency(isManual: Boolean = false) {
-        if (!renderedServiceState.connected || !DataStore.serviceState.connected || controlLatencyTest?.isActive == true) return
-        val service = connection.service ?: return
+        val service = connection.service
+        val old = controlRuns.current
+        val request = controlRuns.observe(service, controlSession(service), isManual)
+        if (controlRuns.current === old) return // duplicate notification or tap during this probe
+        controlLatencyTest?.cancel()
+        controlLatencyTest = null
+        if (request == null) {
+            binding.vpnControlBar.renderLatency(null)
+            return
+        }
         binding.vpnControlBar.renderLatency(null, checking = true)
         controlLatencyTest = lifecycleScope.launch {
+            fun current(): Boolean = controlRuns.finish(request, connection.service, controlSession(connection.service))
             try {
-                val probe = withContext(Dispatchers.IO) { service.createLatencyProbe() }
+                val probe = withContext(Dispatchers.IO) { request.service.createLatencyProbe(request.session) }
                 val elapsed = latencyBlocking({ runCatching { probe.cancel() }; Unit }) { probe.measure() }
-                if (connection.service === service && DataStore.serviceState.connected) binding.vpnControlBar.renderLatency(elapsed)
+                if (current()) binding.vpnControlBar.renderLatency(elapsed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (connection.service === service && DataStore.serviceState.connected) {
+                if (current()) {
                     binding.vpnControlBar.renderLatency(null, failed = true)
                     if (isManual) snackbar(getString(R.string.connection_test_error, e.readableMessage)).show()
                 }
@@ -902,20 +912,12 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun cbSelectorUpdate(id: Long) {
-        val old = DataStore.selectedProxy
-        DataStore.selectedProxy = id
-        DataStore.currentProfile = id
-        runOnUiThread {
-            if (DataStore.serviceState.connected) {
-                retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
-                if (old != id) {
-                    controlLatencyTest?.cancel()
-                    controlLatencyTest = null
-                    testControlLatency()
-                }
-            }
-        }
-        // The preference listeners already update selection and action locks on bound cards.
+        // The service committed these rows before notification. A delayed callback must not
+        // overwrite a newer selection, and a persisted ID is not a probe/session identity.
+        DataStore.notifyCurrentProfile(DataStore.currentProfile)
+        retainedConfigurationFragment()?.refreshNodeSelection()
+        if (DataStore.serviceState.connected) retainedConfigurationFragment()?.onActiveNodeConnectedRefreshIp()
+        testControlLatency()
     }
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
@@ -923,6 +925,7 @@ class MainActivity : ThemedActivity(),
             Key.HIDE_FROM_RECENT_APPS -> runOnUiThread {
                 if (!isDestroyed && !isFinishing) applyRecentTaskExclusion(DataStore.hideFromRecentApps)
             }
+            Key.PROFILE_ID -> runOnUiThread { testControlLatency() }
             Key.SERVICE_MODE -> onBinderDied()
             Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                 if (DataStore.serviceState.canStop) {

@@ -12,7 +12,9 @@ import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
-import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.nekohasekai.sagernet.utils.PackageCache
 import libcore.BoxPlatformInterface
 import libcore.Libcore
@@ -85,29 +87,25 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
             Logs.d("other selector: $selectorTag")
             return
         }
+        val service = DataStore.baseService ?: return
+        val data = service.data
+        val proxy = data.proxy ?: return
+        if (!proxy.isInitialized()) return
+        val id = proxy.config.profileTagMap.entries.firstOrNull { it.value == tag }?.key ?: return
+        val ticket = data.controlRoute.begin(id)
+        val selectionAtSwitch = DataStore.selectedProxy
         Libcore.resetAllConnections(true)
-        DataStore.baseService?.apply {
-            runOnDefaultDispatcher {
-                val proxy = data.proxy ?: return@runOnDefaultDispatcher
-                if (!proxy.isInitialized()) return@runOnDefaultDispatcher
-                val id = proxy.config.profileTagMap
-                    .filterValues { it == tag }.keys.firstOrNull() ?: -1
-                val ent = SagerDatabase.proxyDao.getById(id) ?: return@runOnDefaultDispatcher
-                // WHY: Persist active profile directly in `:bg` so SwitchActivity and Clash API
-                // outbound switches stay consistent even when MainActivity is unbound.
-                DataStore.selectedProxy = id
-                DataStore.currentProfile = id
-                // traffic & title
-                proxy.apply {
-                    looper?.selectMain(id)
-                    displayProfileName = ServiceNotification.genTitle(ent)
-                    data.notification?.postNotificationTitle(displayProfileName)
-                }
-                // post binder
-                data.binder.broadcast { b ->
-                    b.cbSelectorUpdate(id)
-                }
-            }
+        data.serviceScope.launch {
+            val ent = withContext(Dispatchers.IO) { SagerDatabase.proxyDao.getById(id) } ?: return@launch
+            // A later selection (including A -> B -> A), stop or replacement core owns the route now.
+            if (DataStore.baseService !== service || data.proxy !== proxy || !data.controlRoute.isLatest(ticket)) return@launch
+            // An app-initiated switch already persisted its choice; never undo the next tap.
+            if (selectionAtSwitch != id && DataStore.selectedProxy == selectionAtSwitch) DataStore.selectedProxy = id
+            DataStore.currentProfile = id
+            proxy.looper?.selectMain(id)
+            proxy.displayProfileName = ServiceNotification.genTitle(ent)
+            if (data.controlRoute.confirm(ticket)) data.binder.broadcast { it.cbSelectorUpdate(id) }
+            data.notification?.postNotificationTitle(proxy.displayProfileName)
         }
     }
 

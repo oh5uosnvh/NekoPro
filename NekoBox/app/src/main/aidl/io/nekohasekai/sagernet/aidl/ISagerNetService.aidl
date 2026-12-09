@@ -10,7 +10,9 @@ interface ISagerNetService {
   void registerCallback(in ISagerNetServiceCallback cb, int id);
   oneway void unregisterCallback(in ISagerNetServiceCallback cb);
 
-  ILatencyProbe createLatencyProbe();
+  // Zero while a selection/rebuild is pending; positive serials are scoped to this binder.
+  long getControlProbeSession();
+  ILatencyProbe createLatencyProbe(long session);
 
   // Mode of this bound service, not the current settings value.
   String getServiceMode();

@@ -41,18 +41,18 @@ object DefaultNetworkListener {
             }
         }
         listeners[key] = listener
-        publishUnderlay()
-        listener(current.network, current.name)
+        listener(current.network, publishUnderlay())
     }
 
     // Publish only the NOT_VPN network selected by ConnectivityManager. Without a valid
     // interface index, report loss instead of guessing the first up interface (possibly tun0).
-    private fun publishUnderlay() {
+    private fun publishUnderlay(): String? {
         val name = current.name.takeIf { current.network != null }.orEmpty()
         val index = if (name.isEmpty()) 0 else try {
             java.net.NetworkInterface.getByName(name)?.index ?: 0
         } catch (_: java.net.SocketException) { 0 }
         libcore.Libcore.updateDefaultInterface(if (index > 0) name else "", index.coerceAtLeast(0))
+        return name.takeIf { index > 0 }
     }
 
     /** Called on the main thread before core teardown, never from the IO close worker. */
@@ -75,8 +75,8 @@ object DefaultNetworkListener {
         private fun dispatch(update: () -> Boolean) {
             val deliver = Runnable {
                 if (registered === this && update()) {
-                    publishUnderlay()
-                    listeners.values.forEach { it(current.network, current.name) }
+                    val publishedName = publishUnderlay()
+                    listeners.values.forEach { it(current.network, publishedName) }
                 }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) deliver.run() else mainHandler.post(deliver)

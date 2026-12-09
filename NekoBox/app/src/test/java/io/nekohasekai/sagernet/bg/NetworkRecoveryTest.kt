@@ -84,6 +84,20 @@ class NetworkRecoveryTest {
         d.available(105, "wlan0"); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
     }
 
+    @Test fun firstProbeWaitsForPublishedUnderlayAndCompletionOfStartupReset() = runTest {
+        val d = Device(this, resetDuration = 1000)
+        val ready = d.recovery.probeReady
+        d.available(101); assertFalse(ready.value)
+        d.link(101, "wlan0"); d.available(102, "rmnet0"); d.recovery.started()
+        assertFalse(ready.value); advanceTimeBy(501)
+        assertEquals(1, d.resets.size); assertFalse("reset in flight", ready.value)
+        advanceUntilIdle(); assertTrue(ready.value)
+        d.lost(102); assertFalse(ready.value)
+        d.available(103); assertFalse(ready.value)
+        d.link(103, "wlan0"); advanceUntilIdle(); assertTrue(ready.value)
+        d.recovery.stop(); assertFalse(ready.value)
+    }
+
     @Test fun handoverDuringStartupWaitsForRunningCore() = runTest {
         val d = Device(this); d.available(101, "wlan0"); d.available(102, "rmnet0")
         advanceUntilIdle(); assertTrue(d.resets.isEmpty()); d.recovery.started(); advanceUntilIdle()

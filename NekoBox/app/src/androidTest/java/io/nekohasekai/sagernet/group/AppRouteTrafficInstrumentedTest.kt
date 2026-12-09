@@ -249,6 +249,51 @@ class AppRouteTrafficInstrumentedTest {
         } }
     }
 
+    @Test fun firstAutomaticUrlTestAfterSelectorSwitch() = switchAutomatic(selector = true)
+    @Test fun firstAutomaticUrlTestAfterFullRebuild() = switchAutomatic(selector = false)
+
+    private fun switchAutomatic(selector: Boolean) {
+        Node("A").use { a -> Node("B", a.path).use { b -> withVpnFixture(a) { group, _ ->
+            val groups = SagerDatabase.groupDao
+            groups.updateGroup(requireNotNull(groups.getById(group)).apply { isSelector = selector })
+            val (first, second) = importNodes(group, a, b)
+            DataStore.selectedProxy = first
+            withRunningVpn { scenario ->
+                awaitControl(scenario, true) { a.replies.get() == 2 }
+                val oldSession = controlSession(scenario)
+                fun switch(id: Long) {
+                    DataStore.selectedProxy = id // same order and reload reason as a node-card tap
+                    SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(id))
+                }
+                // A failed first probe must not be hidden by an automatic retry, nor may the
+                // old A readout satisfy the assertion while B's measured GET is outstanding.
+                ReplyGate().use { held ->
+                    b.gate = held
+                    switch(second)
+                    assertTrue("B never received its first measured GET", held.arrived.await(15, TimeUnit.SECONDS))
+                    scenario.onActivity { assertFalse("Old success on B", it.findViewById<TextView>(R.id.vpn_bar_delay).isShown) }
+                }
+                awaitControl(scenario, true) { b.replies.get() == 2 }
+                checkSameNode(second, scenario)
+                val secondSession = controlSession(scenario)
+                assertNotEquals(oldSession, secondSession)
+                assertEquals(2, a.replies.get())
+                a.cut(); switch(first)
+                awaitControl(scenario, false) { a.rejectedTest.get() > 0 }
+                checkSameNode(first, scenario)
+                assertNotEquals(oldSession, controlSession(scenario))
+                assertEquals(2, b.replies.get())
+            }
+        } } }
+    }
+
+    private fun controlSession(scenario: ActivityScenario<MainActivity>): Long {
+        var session = 0L
+        scenario.onActivity { session = checkNotNull(it.connection.service).controlProbeSession }
+        assertTrue(session > 0L)
+        return session
+    }
+
     @Test fun currentNodeRecoversFreshAppTrafficAndControlBarUrlTest() {
         Node("A-${UUID.randomUUID()}").use { a -> withVpnFixture(a) { group, _ ->
             val id = importNodes(group, a).single()
@@ -395,7 +440,7 @@ class AppRouteTrafficInstrumentedTest {
                         val beforeCancel = a.replies.get()
                         ReplyGate(replyAfterRelease = false).use { held ->
                             a.gate = held
-                            val probe = service.createLatencyProbe()
+                            val probe = service.createLatencyProbe(service.controlProbeSession)
                             val executor = Executors.newSingleThreadExecutor()
                             try {
                                 val failed = executor.submit<Boolean> { runCatching { probe.measure() }.isFailure }
