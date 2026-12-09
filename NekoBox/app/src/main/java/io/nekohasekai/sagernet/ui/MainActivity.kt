@@ -816,10 +816,10 @@ class MainActivity : ThemedActivity(),
         if (controlRuns.current === old) return // duplicate notification or tap during this probe
         controlLatencyTest?.cancel()
         controlLatencyTest = null
-        if (request == null) {
-            binding.vpnControlBar.renderLatency(null)
-            return
+        if (request == null || old?.service !== request.service || old.session != request.session) {
+            binding.vpnControlBar.clearLatency()
         }
+        if (request == null) return
         binding.vpnControlBar.renderLatency(null, checking = true)
         controlLatencyTest = lifecycleScope.launch {
             val result = try {

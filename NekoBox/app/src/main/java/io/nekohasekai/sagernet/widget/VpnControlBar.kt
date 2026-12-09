@@ -306,7 +306,14 @@ class VpnControlBar @JvmOverloads constructor(
         }
     }
 
-    private fun updateLatencyText(ms: Int?, failure: ControlProbeFailure?) {
+    internal fun clearLatency() {
+        // A retiring result must not survive a route change as pending text or an exit bitmap.
+        latencySwap.finish()
+        stopLatencyIndicator()
+        updateLatencyText(null, null, animate = false)
+    }
+
+    private fun updateLatencyText(ms: Int?, failure: ControlProbeFailure?, animate: Boolean = true) {
         val band = vpnLatencyBand(ms)
         val readout = if (failure != null) context.getString(failure.label)
         else context.getString(R.string.vpn_bar_latency, if (band == 0) "--" else ms.toString())
@@ -318,7 +325,7 @@ class VpnControlBar @JvmOverloads constructor(
         })
         val checking = latencyIndicator.visibility == VISIBLE
         if (!checking && latency.text == readout && latency.currentTextColor == readoutColor) return
-        latencySwap.change(if (checking) latencyIndicator else latency, latency, animate = latency.text.isNotEmpty()) {
+        latencySwap.change(if (checking) latencyIndicator else latency, latency, animate = animate && latency.text.isNotEmpty()) {
             stopLatencyIndicator()
             if (latency.text != readout) {
                 latency.text = readout

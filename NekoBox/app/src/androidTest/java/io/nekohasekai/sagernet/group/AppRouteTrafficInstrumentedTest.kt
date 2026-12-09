@@ -29,6 +29,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -267,11 +268,34 @@ class AppRouteTrafficInstrumentedTest {
                 }
                 // A failed first probe must not be hidden by an automatic retry, nor may the
                 // old A readout satisfy the assertion while B's measured GET is outstanding.
-                ReplyGate().use { held ->
-                    b.gate = held
-                    switch(second)
-                    assertTrue("B never received its first measured GET", held.arrived.await(15, TimeUnit.SECONDS))
-                    scenario.onActivity { assertFalse("Old success on B", it.findViewById<TextView>(R.id.vpn_bar_delay).isShown) }
+                lateinit var delay: TextView
+                lateinit var indicator: View
+                scenario.onActivity {
+                    delay = it.findViewById(R.id.vpn_bar_delay)
+                    indicator = it.findViewById(R.id.vpn_bar_delay_indicator)
+                }
+                val store = DataStore.configurationStore
+                val savedTimeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
+                try {
+                    // The service reads its budget when it creates B's probe. Allow time for the UI sample.
+                    DataStore.connectionTestTimeoutMs = 60_000
+                    ReplyGate().use { held ->
+                        b.gate = held
+                        switch(second)
+                        assertTrue("B never received its first measured GET", held.arrived.await(15, TimeUnit.SECONDS))
+                        // onActivity waits for idle before posting. Sample the main thread directly while B is held.
+                        val sample = FutureTask<Unit> {
+                            assertEquals("Only B's warm-up may have replied", 1, b.replies.get())
+                            val text = delay.text.toString()
+                            assertEquals("Retired latency text during B's probe (shown=${delay.isShown})",
+                                delay.context.getString(R.string.vpn_bar_latency, "--"), text)
+                            assertTrue("B must still be checking (text=$text)", indicator.isShown && !delay.isShown)
+                        }
+                        assertTrue(delay.post(sample))
+                        sample.get(5, TimeUnit.SECONDS) // well inside both the 55s gate and the probe budget
+                    }
+                } finally {
+                    store.putString(Key.CONNECTION_TEST_TIMEOUT, savedTimeout)
                 }
                 awaitControl(scenario, true) { b.replies.get() == 2 }
                 checkSameNode(second, scenario)
