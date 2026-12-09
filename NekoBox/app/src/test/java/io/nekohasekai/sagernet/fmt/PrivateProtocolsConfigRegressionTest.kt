@@ -353,6 +353,35 @@ class PrivateProtocolsConfigRegressionTest {
     }
 
     @Test
+    fun markedClashRealityStreamOneUsesNativeFramingEvenForSavedProfiles() = runBlocking<Unit> {
+        val id = "00112233-4455-4677-8899-aabbccddeeff"
+        val yaml = """
+            proxies:
+              - {name: marked-stream-one, type: vless, server: node.invalid, port: 443,
+                 uuid: '$id#x365', tls: true, servername: tls.invalid, client-fingerprint: chrome,
+                 reality-opts: {public-key: '${"A".repeat(43)}', short-id: '0123456789abcdef'},
+                 network: xhttp, xhttp-opts: {host: tls.invalid, path: /test, mode: stream-one}}
+        """.trimIndent()
+        val marked = RawUpdater.parseSubscription(yaml)!!.single() as io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+        assertEquals(0, marked.packetEncoding)
+        marked.packetEncoding = 2 // A node saved by a previous build.
+        val restored = marked.clone()
+        for (testing in listOf(false, true)) {
+            val out = outbound(finalJson(restored, testing))
+            assertEquals("$id#x365", out["uuid"].asString)
+            assertEquals("vless", out["type"].asString)
+            assertEquals("", out["packet_encoding"]?.asString.orEmpty())
+            assertEquals("stream-one", out.getAsJsonObject("transport")["mode"].asString)
+            assertTrue(out.getAsJsonObject("tls").getAsJsonObject("reality")["enabled"].asBoolean)
+        }
+        val plain = RawUpdater.parseSubscription(yaml.replace("$id#x365", id))!!.single()
+        val out = outbound(finalJson(plain, true))
+        assertEquals(id, out["uuid"].asString)
+        assertEquals("vless_xhttp", out["type"].asString)
+        assertEquals("xudp", out["packet_encoding"].asString)
+    }
+
+    @Test
     fun heysocksUsesGatewayAndStripsOnlyLengthPrefixedAuth() = runBlocking<Unit> {
         val token = "ab".repeat(49)
         val yaml = """

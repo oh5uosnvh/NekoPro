@@ -43,6 +43,17 @@ func TestAppGeneratedPrivateConfigs(t *testing.T) {
 				if out.Type == "fastup" || out.Type == "x365" {
 					t.Fatal("legacy protocol name leaked into decoded App output")
 				}
+				// Decoding alone accepts XUDP; the marked adapter rejects it at creation.
+				if v, ok := out.Options.(*option.VLESSOutboundOptions); ok && strings.HasSuffix(strings.ToLower(v.UUID), "#x365") && v.Flow == "" && v.Encryption == "" {
+					instance, err := NewTestSingBoxInstance(string(raw), nil)
+					if err != nil {
+						t.Fatalf("construct marked VLESS graph: %v", err)
+					}
+					if err := instance.Close(); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
 			}
 			// Assert raw App output too: decoder compatibility must not hide an App regression.
 			var rawGraph struct {
