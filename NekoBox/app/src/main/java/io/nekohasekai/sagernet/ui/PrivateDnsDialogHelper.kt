@@ -243,7 +243,7 @@ object PrivateDnsDialogHelper {
         val profile = source?.dnsCandidates(addresses)
         val override = group.dohOverride ?: group.manualNodeDns()
         val readHosts = {
-            val inherited = GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))
+            val inherited = GroupDnsManagement.inheritedHosts(group, source?.sidebands ?: GroupYamlSidebands.Empty)
             val hosts = group.hostsOverride ?: hostsText(inherited)
             val candidates = if (source == null || inherited.isEmpty()) emptyMap() else {
                 GroupHosts.nodeRelevantHosts(inherited, addresses)

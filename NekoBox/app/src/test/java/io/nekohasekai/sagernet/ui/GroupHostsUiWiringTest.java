@@ -55,7 +55,7 @@ public class GroupHostsUiWiringTest {
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_candidates_title"));
         assertTrue(helper.contains("candidateSheet(activity, R.string.group_dns_manager_hosts_candidates"));
         assertTrue(helper.contains("selection.canConfirm(allowEmpty = manager)"));
-        assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group, GroupYamlSidebands.read(source?.text))"));
+        assertTrue(helper.contains("GroupDnsManagement.inheritedHosts(group, source?.sidebands ?: GroupYamlSidebands.Empty)"));
         assertTrue(helper.contains("var mapped = group.rewriteHosts"));
         assertTrue(helper.contains("val controlMotion = ContentSwap(tabControl)"));
         assertTrue(helper.contains("if (changedTab) controlMotion.change(outgoing, incoming, animate = activity.pageMotionEnabled()"));
@@ -129,7 +129,7 @@ public class GroupHostsUiWiringTest {
         assertFalse(editorLayout.contains("btn_jump_dns"));
         assertFalse(editorLayout.contains("btn_preview_dns_snippet"));
         assertTrue(editor.contains("PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, source"));
-        assertTrue(editor.contains("LocalGroupDnsSource.parse(document.content.toString())"));
+        assertTrue(editor.contains("LocalGroupDnsSource.forEditor(format, document.yamlContext)"));
         assertTrue(editor.contains("binding.btnExtractDns.isVisible = available"));
         assertTrue(editor.contains("localDnsOverride = dnsChange"));
         assertTrue(editor.contains("GroupDnsManagement.RecoveredBaseline(snapshotAtMs, it)"));

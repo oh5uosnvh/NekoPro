@@ -7,10 +7,10 @@ import com.google.gson.stream.JsonToken
 import io.nekohasekai.sagernet.group.ClashDnsCandidates
 import io.nekohasekai.sagernet.group.GroupDnsPolicy
 import io.nekohasekai.sagernet.group.GroupHosts
-import io.nekohasekai.sagernet.group.GroupYamlDocument
 import io.nekohasekai.sagernet.group.GroupYamlSidebands
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.StoredSubscriptionConfig
+import io.nekohasekai.sagernet.group.SubscriptionEditorFormat.Format
 import java.io.StringReader
 import org.yaml.snakeyaml.DumperOptions
 import org.yaml.snakeyaml.LoaderOptions
@@ -31,9 +31,9 @@ internal fun GroupDnsPolicy.localDnsCandidates(): ClashDnsCandidates.Profile? {
     return ClashDnsCandidates.Profile(rows, emptyList(), hasDns = true, truncated = false,
         smart = rows.mapNotNull { it.selectable }.distinct(), privatePolicy = GroupDnsPolicy(rules = selectableRules))
 }
-/** Local Clash/Mihomo document. JSON, URI lists, Surge and DNS/Hosts-only fragments are excluded. */
+/** Local Clash/Mihomo document, or the settings-only sidecar of an open links editor. */
 internal class LocalGroupDnsSource private constructor(val text: String, val inlineNodes: List<String>,
-                                                       private val dns: Map<*, *>?, private val sidebands: GroupYamlSidebands) {
+                                                       private val dns: Map<*, *>?, val sidebands: GroupYamlSidebands) {
     fun matchingHosts(nodeAddresses: () -> Collection<String>): Boolean {
         val mappings = sidebands.hostsProjection(forRuntime = true)
         return mappings.isNotEmpty() && GroupHosts.nodeRelevantHosts(mappings, nodeAddresses()).isNotEmpty()
@@ -54,10 +54,20 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
         fun fromSnapshot(snapshot: StoredSubscriptionConfig?): LocalGroupDnsSource? =
             snapshot?.let { parse(it.editorYaml) ?: parse(it.content) }
 
-        fun parse(source: String?): LocalGroupDnsSource? {
+        // A links editor owns two separate buffers. Never inspect node URIs as YAML,
+        // and never consult another snapshot when its retained settings are absent.
+        fun forEditor(format: Format, retained: String?, visibleText: () -> String): LocalGroupDnsSource? = when (format) {
+            Format.LINKS -> parse(retained, allowFragment = true)
+            Format.YAML -> parse(visibleText())
+            Format.JSON -> null
+        }
+
+        fun parse(source: String?): LocalGroupDnsSource? = parse(source, allowFragment = false)
+
+        private fun parse(source: String?, allowFragment: Boolean): LocalGroupDnsSource? {
             val text = source?.removePrefix("\uFEFF") ?: return null
             if (text.length > SubscriptionConfigFileStore.MAX_CONFIG_BYTES ||
-                !("proxies" in text || "proxy-providers" in text)) return null
+                !allowFragment && !("proxies" in text || "proxy-providers" in text)) return null
             if (text.firstOrNull { !it.isWhitespace() } == '{' && isJsonObject(text)) return null
             val options = LoaderOptions().apply {
                 isAllowDuplicateKeys = false
@@ -80,10 +90,11 @@ internal class LocalGroupDnsSource private constructor(val text: String, val inl
             val hasProxy = rows.any { row -> (row["type"] as? String)?.isNotBlank() == true ||
                 (row["server"] as? String)?.isNotBlank() == true }
             val hasProvider = providers?.values?.any { it is Map<*, *> && it.isNotEmpty() } == true
-            if (!hasProxy && !hasProvider) return null
+            val sidebands = GroupYamlSidebands.fromDocument(text, root, allowFragment)
+            if (!hasProxy && !hasProvider && !(allowFragment && root.keys.all { it == "dns" || it == "hosts" } &&
+                    (sidebands.dns != null || sidebands.hosts != null))) return null
             val addresses = rows.mapNotNull { (it["server"] as? String)?.takeIf(String::isNotBlank) }
-            val dns = (root["dns"] as? Map<*, *>)?.takeUnless { GroupYamlDocument.hasTemplateDns(text, it) }
-            return LocalGroupDnsSource(source, addresses, dns, GroupYamlSidebands.fromDocument(text, root))
+            return LocalGroupDnsSource(source, addresses, sidebands.dns, sidebands)
         }
 
         private fun isJsonObject(text: String): Boolean = try {

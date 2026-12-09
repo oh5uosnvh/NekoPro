@@ -281,7 +281,10 @@ internal object SubscriptionEditorFormat {
             val normalized = openLinks(draft.text, draft.yamlContext)
             if (normalized.format == Format.YAML) prepare(normalized, sidebandOverrides) else {
                 val nodes = readLinks(normalized.text)
-                normalized.copy(yamlContext = draft.yamlContext?.let { writeYaml(nodes, it, sidebandOverrides = sidebandOverrides) })
+                normalized.copy(yamlContext = draft.yamlContext?.let {
+                    writeYaml(nodes, it, sidebandOverrides = sidebandOverrides, keepSettingsOnly = true)
+                        .takeUnless { yaml -> yaml.trim() == "{}" }
+                })
             }
         }
     }
@@ -379,13 +382,16 @@ internal object SubscriptionEditorFormat {
 
     private suspend fun writeYaml(
         nodes: List<AbstractBean>, retained: String?, readTemplate: (() -> String)? = null,
-        sidebandOverrides: Map<String, Any?> = emptyMap(),
+        sidebandOverrides: Map<String, Any?> = emptyMap(), keepSettingsOnly: Boolean = false,
     ): String {
         val retainedRoot = retained?.let {
             bounded(it)
             yaml().load<Any?>(it.removePrefix("\uFEFF")) as? Map<*, *> ?: error("Expected retained YAML mapping")
         }
         val fragment = retainedRoot?.takeIf { it.isNotEmpty() && it.keys.all { key -> key == "dns" || key == "hosts" } }
+        // A settings-only sidecar owns no nodes. Saving the link face must not turn it
+        // into a second node document (some link types have no portable YAML row).
+        if (keepSettingsOnly && fragment != null) return bounded(GroupYamlDocument.overlaySidebands(checkNotNull(retained), sidebandOverrides))
         val previous = if (retained != null && fragment == null) readYaml(retained) else null
         if (retained != null && previous != null && previous.nodes.size == nodes.size &&
             previous.nodes.indices.all { sameNode(previous.nodes[it], nodes[it]) }

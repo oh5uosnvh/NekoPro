@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.group
 
+import io.nekohasekai.sagernet.ui.GroupConfigSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonParser
 import io.nekohasekai.sagernet.GroupType
@@ -140,6 +141,32 @@ class RecoveredGroupConfigInstrumentedTest {
         assertEquals(hosts, groups.getById(group.id)?.hostsOverride)
     }
 
+    @Test fun recoveredLinksKeepManagerSettingsWithoutSavingTheNodeDraft() = withGroup { group ->
+        add(group.id, "local")
+        val original = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
+        val edited = original.draft.copy(text = original.draft.text.replace("#local", "#edited"))
+        assertNotEquals(original.draft.text, edited.text)
+        val baseline = GroupDnsManagement.RecoveredBaseline(0, requireNotNull(original.recoveredRevision))
+        val dns = "https://resolver.example.test/dns-query"
+        val hosts = "local.example: 192.0.2.53"
+        val revision = GroupDnsManagement.save(group.id, dns, true, hosts, baseline)
+        assertFalse(SubscriptionConfigStore.exists(group.id))
+        val fresh = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
+        assertEquals(original.draft, fresh.draft)
+        assertEquals(revision, fresh.recoveredRevision)
+        val overlays = GroupDnsManagement.editorYamlOverrides(fresh.group, fresh.stored, fresh.draft)
+        val prepared = SubscriptionEditorFormat.prepare(SubscriptionEditorFormat.overlay(edited, overlays))
+        assertEquals(edited.text, prepared.text)
+        assertTrue(requireNotNull(prepared.yamlContext).contains(dns))
+        assertTrue(GroupConfigSource.isDnsFragment(requireNotNull(prepared.yamlContext)))
+        RawUpdater.applyEditedSubscriptionConfig(group, prepared.text, editorYaml = prepared.yamlContext,
+            expectedSnapshotAtMs = 0, expectedRecoveredRevision = requireNotNull(revision))
+        val reopened = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
+        assertEquals(prepared, reopened.draft)
+        assertEquals(dns, reopened.group.dohOverride)
+        assertEquals(hosts, reopened.group.hostsOverride)
+    }
+
     @Test fun managerCannotAdoptAnExternalNodeChange() = withGroup { group ->
         val original = add(group.id, "local")
         val baseline = openManagerBaseline(group.id)
@@ -269,23 +296,24 @@ class RecoveredGroupConfigInstrumentedTest {
         assertEquals(listOf(id), profiles.getIdsByGroup(group.id))
     }
 
-    @Test fun retainedYamlWinsOverLinksButLegacyFragmentIsReadOnly() = withGroup { group ->
+    @Test fun retainedYamlStaysBehindLinksAndLegacyFragmentIsReadOnly() = withGroup { group ->
         val id = add(group.id, "local")
         val links = "socks5://local.example:1080#local\n"
         val yaml = "# Original retained document\nproxies: [{type: socks5, name: local, server: local.example, port: 1080}]\n"
         SubscriptionConfigStore.save(group.id, links, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT,
             ownedProfileIds = listOf(id), editorYaml = yaml)
         val stored = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
-        assertEquals(SubscriptionEditorFormat.Format.YAML, stored.draft.format)
-        assertEquals(yaml, stored.draft.text)
-        assertEquals(yaml, stored.sourceText)
+        assertEquals(SubscriptionEditorFormat.Format.LINKS, stored.draft.format)
+        assertEquals(yaml, stored.draft.yamlContext)
+        assertEquals(links, stored.draft.text)
         assertEquals(links, stored.stored?.content)
         assertNull(stored.recoveredRevision)
 
         SubscriptionConfigStore.save(group.id, links, SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT,
             ownedProfileIds = listOf(id), editorYaml = yaml.replace("name: local", "name: stale"))
         val repaired = requireNotNull(RawUpdater.loadEditableGroupConfig(group.id))
-        assertEquals("local", RawUpdater.validateEditableConfig(repaired.draft.text).single().name)
+        assertEquals(links, repaired.draft.text)
+        assertEquals("local", RawUpdater.validateEditableConfig(requireNotNull(repaired.draft.yamlContext)).single().name)
 
         val fragment = "dns: {nameserver-policy: {local.example: tcp://192.0.2.53}}\n"
         SubscriptionConfigStore.save(group.id, fragment, SubscriptionConfigStore.IMPORT_USER_AGENT)

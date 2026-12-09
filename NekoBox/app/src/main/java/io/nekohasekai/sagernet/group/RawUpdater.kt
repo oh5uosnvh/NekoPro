@@ -188,13 +188,12 @@ object RawUpdater : GroupUpdater() {
                 // The primary link document owns the node list. A stale sidecar may supply
                 // YAML options, never extra nodes. Keep a matching original YAML verbatim.
                 val links = retained?.let { SubscriptionEditorFormat.storedLinks(stored.content) }
-                val view = if (links == null) yaml else {
+                val draft = if (links == null) SubscriptionEditorFormat.Draft(yaml, SubscriptionEditorFormat.Format.YAML) else {
                     val opened = SubscriptionEditorFormat.open(links, retained)
-                    if (opened.format == SubscriptionEditorFormat.Format.YAML) opened.text
-                    else checkNotNull(SubscriptionEditorFormat.prepare(opened).yamlContext)
+                    if (opened.format == SubscriptionEditorFormat.Format.YAML) opened
+                    else SubscriptionEditorFormat.prepare(opened)
                 }
-                return EditableGroupConfig(group, stored,
-                    SubscriptionEditorFormat.Draft(view, SubscriptionEditorFormat.Format.YAML))
+                return EditableGroupConfig(group, stored, draft)
             }
         }
         val profiles = SagerDatabase.proxyDao.getByGroup(groupId)
@@ -248,7 +247,7 @@ object RawUpdater : GroupUpdater() {
         currentCoroutineContext().ensureActive()
         val parsedProxies = validateEditableConfig(editedText, preserveJsonGraph = proxyGroup.type == GroupType.BASIC)
         // A restored sidecar can be older than the link document. Do not publish two
-        // different node lists in a single snapshot (the editor opens the retained YAML).
+        // different node lists in a single snapshot.
         if (editorYaml != null && !GroupConfigSource.isDnsFragment(editorYaml)) {
             val retained = validateEditableConfig(editorYaml)
             check(retained.size == parsedProxies.size && retained.indices.all {
@@ -326,7 +325,7 @@ object RawUpdater : GroupUpdater() {
                     // A read-only legacy source can never gain ownership by editing its text.
                     stored?.ownedProfileIds.orEmpty()
                 }
-                val sidebands = GroupYamlSidebands.read(editorYaml ?: source)
+                val sidebands = GroupYamlSidebands.read(editorYaml ?: source, allowFragment = editorYaml != null)
                 GroupDnsManagement.rememberEditorDns(group, localDnsOverride)
                 GroupDnsManagement.rememberSidebands(group, sidebands, stored, editor = true)
                 SagerDatabase.groupDao.updateGroup(group)
@@ -526,7 +525,7 @@ object RawUpdater : GroupUpdater() {
         updateContext.ensureActive()
         val savedManualDns = proxyGroup.manualNodeDns()
         val previousSource = SubscriptionConfigStore.read(proxyGroup.id)
-        val parsedSidebands = downloadedSidebands ?: GroupYamlSidebands.read(editorYaml ?: rawSource?.first)
+        val parsedSidebands = downloadedSidebands ?: GroupYamlSidebands.read(editorYaml ?: rawSource?.first, allowFragment = editorYaml != null)
         val sidebands = if (rawSource?.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
             parsedSidebands.withoutOverrides(proxyGroup.dohOverride ?: savedManualDns, proxyGroup.hostsOverride)
         else parsedSidebands

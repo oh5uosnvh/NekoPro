@@ -45,6 +45,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,7 +74,7 @@ class SubscriptionConfigPerformanceTest {
                     lateinit var toolbar: Toolbar
                     lateinit var dnsButton: View
                     frame(scenario, "$label: local document ready (editable=$editable)", {
-                        !dnsButton.isShown && editor.isEditable == editable &&
+                        dnsButton.isShown == editable && editor.isEditable == editable &&
                             toolbar.findViewById<View>(R.id.action_apply) != null &&
                             (expected.isEmpty() || editor.text.toString().contains(expected))
                     }) { activity ->
@@ -239,8 +240,7 @@ class SubscriptionConfigPerformanceTest {
                         assertEquals(3, visibleIds.size)
                         val action = menu.findItem(R.id.action_config_convert)
                         val detect = activity.findViewById<View>(R.id.btn_extract_dns)
-                        assertEquals(!toYaml, detect.isShown)
-                        assertEquals(!toYaml, detect.isEnabled)
+                        assertTrue(detect.isShown && detect.isEnabled)
                         assertEquals(app.getString(title), action.title.toString())
                         assertTrue(action.isEnabled && activity.onOptionsItemSelected(action))
                     }
@@ -278,9 +278,9 @@ class SubscriptionConfigPerformanceTest {
             }
             ActivityScenario.launch<SubscriptionConfigActivity>(intent).use { scenario ->
                 lateinit var editor: CodeEditor
-                val retainedYaml = checkNotNull(SubscriptionConfigStore.read(id)?.editorYaml)
-                frame(scenario, "reopen actual retained YAML instead of the link view", {
-                    editor.isEditable && editor.text.toString() == retainedYaml
+                assertNotNull(SubscriptionConfigStore.read(id)?.editorYaml)
+                frame(scenario, "reopen links with retained settings off-screen", {
+                    editor.isEditable && editor.text.toString() == expected
                 }) {
                     editor = it.findViewById(R.id.editor)
                 }

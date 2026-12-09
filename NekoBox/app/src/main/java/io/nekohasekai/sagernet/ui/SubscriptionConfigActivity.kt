@@ -758,7 +758,7 @@ class SubscriptionConfigActivity : ThemedActivity() {
                 val (draft, document) = withContext(Dispatchers.Default) {
                     val effective = try {
                         val overlays = withContext(Dispatchers.IO) {
-                            GroupDnsManagement.editorYamlOverrides(local.group, local.stored)
+                            GroupDnsManagement.editorYamlOverrides(local.group, local.stored, local.draft)
                         }
                         SubscriptionEditorFormat.overlay(local.draft, overlays)
                     } catch (e: CancellationException) {
@@ -800,7 +800,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
     }
 
     private fun updateDnsAction() {
-        val available = ready && jsonProfileId == null && conversionSourceFormat() == Format.YAML
+        val available = ready && jsonProfileId == null && when (conversionSourceFormat()) {
+            Format.YAML -> true
+            Format.LINKS -> canSaveGroup
+            Format.JSON -> false
+        }
         binding.btnExtractDns.isVisible = available
         binding.btnExtractDns.isEnabled = available && !isBusy
     }
@@ -808,10 +812,11 @@ class SubscriptionConfigActivity : ThemedActivity() {
     private fun openDnsManager() {
         if (!binding.btnExtractDns.isEnabled || !binding.btnExtractDns.isVisible) return
         val document = currentEditorDocument()
+        val format = conversionSourceFormat()
         val version = documentVersion
         lifecycleScope.launch {
             val source = withContext(Dispatchers.Default) {
-                LocalGroupDnsSource.parse(document.content.toString())
+                LocalGroupDnsSource.forEditor(format, document.yamlContext) { document.content.toString() }
             }
             if (version == documentVersion && !isFinishing && !isDestroyed) {
                 PrivateDnsDialogHelper.showManagerForEditor(this@SubscriptionConfigActivity, groupId, source,

@@ -72,10 +72,13 @@ object GroupDnsManagement {
         imported(group, stored).yamlOverrides(group.dohOverride ?: group.manualNodeDns(), group.hostsOverride)
 
     /** An actual YAML snapshot supplies its own source; only persisted choices may overlay it. */
-    internal fun editorYamlOverrides(group: ProxyGroup, stored: StoredSubscriptionConfig?): Map<String, Any?> {
+    internal fun editorYamlOverrides(
+        group: ProxyGroup, stored: StoredSubscriptionConfig?, draft: SubscriptionEditorFormat.Draft,
+    ): Map<String, Any?> {
         val explicit = group.dohOverride ?: group.manualNodeDns()
         val overrides = yamlOverrides(group, stored)
-        return if (explicit == null && stored != null) overrides - "dns" else overrides
+        val hasYamlSource = draft.format == SubscriptionEditorFormat.Format.YAML || draft.yamlContext != null
+        return if (explicit == null && stored != null && hasYamlSource) overrides - "dns" else overrides
     }
 
     /** Stage the local editor choice in the same transaction as the saved source and nodes. */
