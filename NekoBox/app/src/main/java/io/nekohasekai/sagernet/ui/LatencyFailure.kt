@@ -5,7 +5,15 @@ internal enum class LatencyFailure {
 
     companion object {
         private val reset = Regex("\\b(?:econnreset|connection (?:was )?reset)\\b", RegexOption.IGNORE_CASE)
-        private val timeout = Regex("\\b(?:etimedout|timeout|timed out|deadline exceeded)\\b", RegexOption.IGNORE_CASE)
+        // gomobile flattens native errors to text. A bare occurrence of the word
+        // "timeout" can be a JSON field, a host name, or a rejected option, not a failure cause.
+        private val timeout = Regex(
+            """\b(?:etimedout|timed out|deadline exceeded|timeout awaiting response headers)\b""" +
+                """|\btimeout: (?:no recent network activity|handshake did not complete in time)\b""" +
+                """|\b(?:i/o|io|read|write|connect(?:ion)?|handshake|request) timeout(?=\s*(?:$|\(|\n))""" +
+                """|(?:^|: )timeout\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
 
         // TCP tests used to persist the translated timeout label. Match those old values
         // even if the app language changed after the measurement was saved.

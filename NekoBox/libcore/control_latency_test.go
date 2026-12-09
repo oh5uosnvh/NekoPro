@@ -94,9 +94,14 @@ func TestControlProbeFastHTTPConnect503AndStableDeadline(t *testing.T) {
 	}
 	reset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		c, _, err := w.(http.Hijacker).Hijack()
-		if err != nil { t.Error(err); return }
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		defer c.Close()
-		if err := c.(*net.TCPConn).SetLinger(0); err != nil { t.Error(err) }
+		if err := c.(*net.TCPConn).SetLinger(0); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer reset.Close()
 	start = time.Now()

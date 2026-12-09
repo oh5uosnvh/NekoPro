@@ -3,6 +3,7 @@ package libcore
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"testing"
@@ -78,6 +79,73 @@ func TestProbeRouterAndCancellationReachDial(t *testing.T) {
 		client.CloseIdleConnections()
 	}
 }
+
+type recordingProbe struct {
+	adapter.Outbound
+	ctx  context.Context
+	conn net.Conn
+	err  error
+}
+
+func (d *recordingProbe) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
+	d.ctx = ctx
+	return d.conn, d.err
+}
+
+func TestProbeDialLifetime(t *testing.T) {
+	for _, mode := range []string{"close", "cancel", "dial-error"} {
+		t.Run(mode, func(t *testing.T) {
+			left, right := net.Pipe()
+			defer left.Close()
+			defer right.Close()
+			d := &recordingProbe{conn: left}
+			if mode == "dial-error" {
+				d.err = errors.New("fixture dial failure")
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			budget, stop := context.WithDeadline(context.Background(), deadline)
+			defer stop()
+			client := createProxyHttpClient(budget, probeTestManager{proxy: d}, time.Second)
+			defer client.CloseIdleConnections()
+			// The release speedtest marks the request context after deriving its budget.
+			req := context.WithValue(context.Background(), "nb4a_no_concurrent_dial", true)
+			conn, err := client.Transport.(*http.Transport).DialContext(req, "tcp", "probe.invalid:80")
+			if got, ok := d.ctx.Deadline(); !ok || !got.Equal(deadline) || d.ctx.Value("nb4a_no_concurrent_dial") != true {
+				t.Fatal("lost original budget or request value")
+			}
+			if d.err != nil {
+				if conn != nil || !errors.Is(err, d.err) {
+					t.Fatalf("dial error: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if err := d.ctx.Err(); err != nil {
+					t.Fatalf("dial context dead before first I/O: %v", err)
+				}
+				if mode == "cancel" {
+					stop()
+				} else if err := conn.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-d.ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("dial context not released")
+			}
+			if mode != "cancel" {
+				_ = right.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := right.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+					t.Fatalf("underlying connection not closed: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestProbeMissingRouteDoesNotDirectDial(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
