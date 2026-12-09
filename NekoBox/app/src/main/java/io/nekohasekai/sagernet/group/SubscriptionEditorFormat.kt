@@ -37,8 +37,10 @@ internal object SubscriptionEditorFormat {
         return when {
             start.isBlank() || start.startsWith('#') || start.startsWith('%') ||
                 start == "---" || start.startsWith("--- #") -> null
+            start.startsWith('{') -> Format.YAML
+            ':' !in start -> null // Neither a URI scheme nor a mapping key; includes Base64 rows.
             startsWithLink(start, 0, start.length) -> Format.LINKS
-            start.startsWith('{') || mappingKey.containsMatchIn(start) -> Format.YAML
+            mappingKey.containsMatchIn(start) -> Format.YAML
             else -> null
         }
     }
@@ -115,8 +117,28 @@ internal object SubscriptionEditorFormat {
         var bits = 0
         var pending = 0
         var padded = false
-        for (i in start until text.length) {
-            val char = text[i]
+        var i = start
+        while (i < text.length) {
+            // Full ASCII quartets dominate both MIME and unwrapped snapshots. Leave line
+            // separators, mixed whitespace, padding and short tails to the scalar path.
+            if (!padded && pending == 0 && i + 4 <= text.length) {
+                val a = text[i].code
+                val b = text[i + 1].code
+                val c = text[i + 2].code
+                val d = text[i + 3].code
+                if ((a or b or c or d) < base64Values.size) {
+                    val group = (base64Values[a] shl 18) or (base64Values[b] shl 12) or
+                        (base64Values[c] shl 6) or base64Values[d]
+                    if (group >= 0) {
+                        bytes[size++] = (group ushr 16).toByte()
+                        bytes[size++] = (group ushr 8).toByte()
+                        bytes[size++] = group.toByte()
+                        i += 4
+                        continue
+                    }
+                }
+            }
+            val char = text[i++]
             val value = if (char.code < base64Values.size) base64Values[char.code] else -1
             if (value < 0) {
                 when (char) {
@@ -159,7 +181,9 @@ internal object SubscriptionEditorFormat {
     /** Classify the current buffer rather than assuming its original format after a paste/edit. */
     fun edited(text: String, originalFormat: Format, yamlContext: String?): Draft {
         bounded(text)
-        val hint = significant(text).firstNotNullOfOrNull(::lineFormat)
+        // Without either marker no line can classify as a URI or YAML. In particular,
+        // a MIME paste needs no temporary String/Regex matcher for each encoded line.
+        val hint = if (':' in text || '{' in text) significant(text).firstNotNullOfOrNull(::lineFormat) else null
         if (hint == null) unwrap(text)?.let { return Draft(it, Format.LINKS, yamlContext) }
         return Draft(text, hint ?: originalFormat, yamlContext)
     }
