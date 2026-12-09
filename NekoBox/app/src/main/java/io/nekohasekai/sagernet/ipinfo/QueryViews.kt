@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.ipinfo
 
-import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -39,7 +38,7 @@ private fun Context.ipLabel(ip: String, code: String) = queryText("${IpOwner.cou
 }
 
 /** Swaps old pixels out without delaying result binding or allowing stale callbacks to replace the new view. */
-internal open class QuerySection(ctx: Context) : FrameLayout(ctx) {
+internal open class QuerySection(ctx: Context, private val parallelSwap: Boolean = false) : FrameLayout(ctx) {
     private var outgoing: View? = null
     private fun finish() {
         outgoing?.let { it.animate().cancel(); overlay.remove(it) }; outgoing = null
@@ -58,10 +57,15 @@ internal open class QuerySection(ctx: Context) : FrameLayout(ctx) {
         // Unlike a bitmap ghost this also works for a full-width card on high-density phones.
         outgoing = old; overlay.add(old)
         ContentMotion.apply(next, 0f)
+        fun enter() {
+            next.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ContentMotion.ENTER_MS)
+                .setInterpolator(ContentMotion.easing).start()
+        }
+        if (parallelSwap) enter()
         old.animate().alpha(0f).scaleX(.85f).scaleY(.85f).setDuration(ContentMotion.EXIT_MS).withEndAction {
             if (outgoing === old) {
                 overlay.remove(old); outgoing = null
-                next.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(ContentMotion.ENTER_MS).start()
+                if (!parallelSwap) enter()
             }
         }.start()
     }
@@ -73,46 +77,32 @@ internal open class QuerySection(ctx: Context) : FrameLayout(ctx) {
     }
 }
 
-/** Measure the exit card at its real width, then lay the entry directly below its animated height. */
-internal class QueryExitSection(context: Context) : QuerySection(context) {
-    private var targetHeight = -1
-    private var heightMotion: ValueAnimator? = null
+/** Only the content currently on screen participates in measurement. */
+internal class QueryExitSection(context: Context) : QuerySection(context, parallelSwap = true)
 
-    fun resetHeightMotion() {
-        heightMotion?.cancel()
-        heightMotion = null
-        targetHeight = -1
-        requestLayout()
+/** Like a moved list item, start at the last displayed position and translate to the new layout. */
+internal class QueryEntrySection(context: Context) : QuerySection(context) {
+    private var lastLayoutTop: Int? = null
+
+    fun resetMove() {
+        animate().cancel()
+        translationY = 0f
+        lastLayoutTop = null
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val naturalHeight = measuredHeight
-        if (targetHeight != naturalHeight) {
-            val animate = targetHeight >= 0 && height > 0 && height != naturalHeight && canAnimateContent()
-            heightMotion?.cancel()
-            heightMotion = null
-            targetHeight = naturalHeight
-            if (animate) {
-                // Retarget from the last laid-out frame, including when a refresh reverses direction.
-                heightMotion = ValueAnimator.ofInt(height, naturalHeight).apply {
-                    duration = ContentMotion.EXIT_MS + ContentMotion.ENTER_MS
-                    interpolator = ContentMotion.easing
-                    addUpdateListener { requestLayout() }
-                }
-                heightMotion?.start()
-            }
-        }
-        heightMotion?.let { motion ->
-            if (motion.isRunning) setMeasuredDimension(measuredWidthAndState, motion.animatedValue as Int)
-            else heightMotion = null
-        }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        val oldTop = lastLayoutTop
+        lastLayoutTop = top
+        if (oldTop == null || oldTop == top) return
+        val previousY = oldTop + translationY
+        animate().cancel()
+        translationY = if (canAnimateContent()) previousY - top else 0f
+        if (translationY != 0f) animate().translationY(0f).setDuration(ContentMotion.ENTER_MS)
+            .setInterpolator(ContentMotion.easing).start()
     }
 
-    override fun onDetachedFromWindow() {
-        resetHeightMotion()
-        super.onDetachedFromWindow()
-    }
+    override fun onDetachedFromWindow() { resetMove(); super.onDetachedFromWindow() }
 }
 
 /** Heading, source, address and ownership are one surface. A failed attribution never hides a resolved IP. */

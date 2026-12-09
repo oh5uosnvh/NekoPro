@@ -49,7 +49,7 @@ internal object IpQueryDialog {
         val scroll = ScrollView(this).apply { addView(report) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = editorDp(8) })
         val returnToNode = QueryAction(this, primary)
-        val exit = QueryExitSection(this); val entry = QuerySection(this); val search = QuerySection(this)
+        val exit = QueryExitSection(this); val entry = QueryEntrySection(this); val search = QuerySection(this)
         var net = source()
         var results = cache.forRoute(net.route)
         fun arrangeReport() {
@@ -133,7 +133,7 @@ internal object IpQueryDialog {
             results = cache.forRoute(next.route)
             searched = null
             edit.setText("")
-            exit.resetHeightMotion()
+            entry.resetMove()
             listOf(search, exit, entry).forEach { it.clear() }
             scroll.scrollTo(0, 0)
             return true
@@ -157,7 +157,7 @@ internal object IpQueryDialog {
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     foreground = false
-                    exit.resetHeightMotion()
+                    entry.resetMove()
                     refreshOnResume = tasks.isBusy
                     tasks.cancelAll()
                 }
