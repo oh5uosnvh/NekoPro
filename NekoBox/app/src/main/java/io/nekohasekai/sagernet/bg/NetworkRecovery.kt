@@ -15,11 +15,18 @@ internal class NetworkRecovery<N : Any>(
     private val wakeResetEnabled: () -> Boolean,
     private val reset: suspend () -> Unit,
 ) {
-    private val stable = MutableStateFlow(false)
-    val probeReady: StateFlow<Boolean> get() = stable
+    // Zero while unstable. A new serial also detects a down/up pair conflated by StateFlow.
+    private val stable = MutableStateFlow(0L)
+    val probeNetwork: StateFlow<Long> get() = stable
+    private var serial = 0L
     private var resetting = false
+
+    fun networkChanging() { stable.value = 0L }
+
     private fun publishReadiness() {
-        stable.value = running && ready && !closed && !idle && !resetting && !networkPending && !wakePending
+        if (running && ready && !closed && !idle && !resetting && !networkPending && !wakePending) {
+            if (stable.value == 0L) stable.value = ++serial
+        } else networkChanging()
     }
 
     private var previous: N? = null
@@ -59,6 +66,7 @@ internal class NetworkRecovery<N : Any>(
     fun idle(value: Boolean, setPaused: (Boolean) -> Unit) {
         if (closed || idle == value) return
         idle = value
+        if (value) networkChanging()
         setPaused(value)
         if (!value) {
             if (wakeResetEnabled()) wakePending = true

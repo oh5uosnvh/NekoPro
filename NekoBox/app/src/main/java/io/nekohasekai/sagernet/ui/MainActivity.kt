@@ -37,6 +37,7 @@ import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ISagerNetService
+import io.nekohasekai.sagernet.bg.proto.ControlProbeFailure
 import io.nekohasekai.sagernet.bg.proto.latencyBlocking
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.aidl.TrafficData
@@ -821,18 +822,18 @@ class MainActivity : ThemedActivity(),
         }
         binding.vpnControlBar.renderLatency(null, checking = true)
         controlLatencyTest = lifecycleScope.launch {
-            fun current(): Boolean = controlRuns.finish(request, connection.service, controlSession(connection.service))
-            try {
+            val result = try {
                 val probe = withContext(Dispatchers.IO) { request.service.createLatencyProbe(request.session) }
-                val elapsed = latencyBlocking({ runCatching { probe.cancel() }; Unit }) { probe.measure() }
-                if (current()) binding.vpnControlBar.renderLatency(elapsed)
+                latencyBlocking({ runCatching { probe.cancel() }; Unit }) { probe.measure() }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                if (current()) {
-                    binding.vpnControlBar.renderLatency(null, failed = true)
-                    if (isManual) snackbar(getString(R.string.connection_test_error, e.readableMessage)).show()
-                }
+            } catch (_: Exception) {
+                ControlProbeFailure.UNAVAILABLE.code
+            }
+            if (controlRuns.finish(request, connection.service, controlSession(connection.service))) {
+                val failure = ControlProbeFailure.fromResult(result)
+                binding.vpnControlBar.renderLatency(result.takeIf { failure == null }, failure = failure)
+                if (isManual && failure != null) snackbar(getString(R.string.connection_test_error, getString(failure.label))).show()
             }
         }
     }

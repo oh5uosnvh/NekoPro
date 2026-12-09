@@ -86,16 +86,16 @@ class NetworkRecoveryTest {
 
     @Test fun firstProbeWaitsForPublishedUnderlayAndCompletionOfStartupReset() = runTest {
         val d = Device(this, resetDuration = 1000)
-        val ready = d.recovery.probeReady
-        d.available(101); assertFalse(ready.value)
+        val network = d.recovery.probeNetwork
+        d.available(101); assertEquals(0L, network.value)
         d.link(101, "wlan0"); d.available(102, "rmnet0"); d.recovery.started()
-        assertFalse(ready.value); advanceTimeBy(501)
-        assertEquals(1, d.resets.size); assertFalse("reset in flight", ready.value)
-        advanceUntilIdle(); assertTrue(ready.value)
-        d.lost(102); assertFalse(ready.value)
-        d.available(103); assertFalse(ready.value)
-        d.link(103, "wlan0"); advanceUntilIdle(); assertTrue(ready.value)
-        d.recovery.stop(); assertFalse(ready.value)
+        assertEquals(0L, network.value); advanceTimeBy(501)
+        assertEquals(1, d.resets.size); assertEquals("reset in flight", 0L, network.value)
+        advanceUntilIdle(); val first = network.value; assertTrue(first > 0L)
+        d.lost(102); assertEquals(0L, network.value)
+        d.available(103); assertEquals(0L, network.value)
+        d.link(103, "wlan0"); advanceUntilIdle(); assertTrue(network.value > first)
+        d.recovery.stop(); assertEquals(0L, network.value)
     }
 
     @Test fun handoverDuringStartupWaitsForRunningCore() = runTest {

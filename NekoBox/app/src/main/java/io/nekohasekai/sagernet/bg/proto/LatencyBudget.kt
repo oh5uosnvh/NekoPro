@@ -6,7 +6,8 @@ import java.net.SocketTimeoutException
 /** A monotonic per-node deadline, started after admission, never the displayed RTT. */
 internal class LatencyBudget(timeoutMs: Int, private val nowMs: () -> Long) {
     private val deadline = nowMs() + timeoutMs
-    fun remainingMs(): Int = (deadline - nowMs()).takeIf { it > 0 }?.toInt()
+    fun remainingOrZero(): Int = (deadline - nowMs()).coerceAtLeast(0L).toInt()
+    fun remainingMs(): Int = remainingOrZero().takeIf { it > 0 }
         ?: throw SocketTimeoutException("Latency test timed out")
 }
 

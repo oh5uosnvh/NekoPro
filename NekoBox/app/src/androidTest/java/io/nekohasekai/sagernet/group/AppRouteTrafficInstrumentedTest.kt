@@ -167,7 +167,7 @@ class AppRouteTrafficInstrumentedTest {
                 val ms = Regex("[0-9]+").find(text)?.value
                 displayed = delay.isShown && if (expectSuccess) {
                     ms != null && text == activity.getString(R.string.vpn_bar_latency, ms)
-                } else text == activity.getString(R.string.vpn_bar_latency_failed)
+                } else text == activity.getString(R.string.unavailable) // fixture rejects HTTP CONNECT with 503
             }
             displayed && evidence()
         }
@@ -443,11 +443,12 @@ class AppRouteTrafficInstrumentedTest {
                             val probe = service.createLatencyProbe(service.controlProbeSession)
                             val executor = Executors.newSingleThreadExecutor()
                             try {
-                                val failed = executor.submit<Boolean> { runCatching { probe.measure() }.isFailure }
+                                val result = executor.submit<Int> { probe.measure() }
                                 assertTrue("Control did not reach the measured GET", held.arrived.await(8, TimeUnit.SECONDS))
                                 assertEquals(beforeCancel + 1, a.replies.get())
                                 probe.cancel()
-                                assertTrue("Cancellation must finish with the second reply still held", failed.get(2, TimeUnit.SECONDS))
+                                assertEquals("Cancellation must finish with the second reply still held",
+                                    libcore.Libcore.ControlProbeCanceled, result.get(2, TimeUnit.SECONDS).toInt())
                             } finally {
                                 a.gate = null
                                 executor.shutdownNow()

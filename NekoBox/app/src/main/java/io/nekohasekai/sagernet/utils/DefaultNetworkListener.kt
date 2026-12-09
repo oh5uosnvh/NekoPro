@@ -16,7 +16,8 @@ import kotlinx.coroutines.withContext
 object DefaultNetworkListener {
     // The service and its callbacks share one main-thread ordering, including on old Android.
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val listeners = mutableMapOf<Any, (Network?, String?) -> Unit>()
+    private class Listener(val beforeChange: () -> Unit, val published: (Network?, String?) -> Unit)
+    private val listeners = mutableMapOf<Any, Listener>()
     private var registered: Callback? = null
     private val current = UnderlaySnapshot<Network>()
     private val request = NetworkRequest.Builder()
@@ -25,7 +26,7 @@ object DefaultNetworkListener {
         .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
         .build()
 
-    suspend fun start(key: Any, listener: (Network?, String?) -> Unit) = withContext(Dispatchers.Main.immediate) {
+    suspend fun start(key: Any, beforeChange: () -> Unit = {}, listener: (Network?, String?) -> Unit) = withContext(Dispatchers.Main.immediate) {
         if (registered == null) {
             val callback = Callback()
             val cm = SagerNet.connectivity
@@ -40,7 +41,7 @@ object DefaultNetworkListener {
                 Logs.w(e) // Never substitute activeNetwork: it can be our own VPN.
             }
         }
-        listeners[key] = listener
+        listeners[key] = Listener(beforeChange, listener)
         listener(current.network, publishUnderlay())
     }
 
@@ -75,8 +76,10 @@ object DefaultNetworkListener {
         private fun dispatch(update: () -> Boolean) {
             val deliver = Runnable {
                 if (registered === this && update()) {
+                    // Native interface publication can synchronously reset active connections.
+                    listeners.values.forEach { it.beforeChange() }
                     val publishedName = publishUnderlay()
-                    listeners.values.forEach { it(current.network, publishedName) }
+                    listeners.values.forEach { it.published(current.network, publishedName) }
                 }
             }
             if (Looper.myLooper() == Looper.getMainLooper()) deliver.run() else mainHandler.post(deliver)

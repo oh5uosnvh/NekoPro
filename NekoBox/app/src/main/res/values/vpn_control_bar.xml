@@ -21,7 +21,10 @@
     <string name="vpn_bar_failed">Failed</string>
     <string name="vpn_bar_latency">%1$s ms</string>
     <string name="vpn_bar_latency_checking">Testing…</string>
-    <string name="vpn_bar_latency_failed">Test failed</string>
+    <string name="vpn_bar_latency_dns">DNS lookup failed</string>
+    <string name="vpn_bar_latency_closed">Connection closed</string>
+    <string name="vpn_bar_latency_canceled">Test canceled</string>
+    <string name="vpn_bar_latency_network_timeout">Network readiness timed out</string>
     <string name="vpn_bar_download">Download: %1$s</string>
     <string name="vpn_bar_upload">Upload: %1$s</string>
     <string name="vpn_bar_direct_download">Direct download: %1$s</string>

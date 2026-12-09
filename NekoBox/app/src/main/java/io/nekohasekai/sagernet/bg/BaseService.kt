@@ -14,7 +14,9 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.ILatencyProbe
 import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
-import io.nekohasekai.sagernet.bg.proto.LatencyBudget
+import io.nekohasekai.sagernet.bg.proto.ControlProbeFailure
+import io.nekohasekai.sagernet.bg.proto.latencyBlocking
+import io.nekohasekai.sagernet.bg.proto.measureControlProbe
 import io.nekohasekai.sagernet.bg.proto.ProxyInstance
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.SagerDatabase
@@ -22,7 +24,6 @@ import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.plugin.PluginManager
 import io.nekohasekai.sagernet.utils.DefaultNetworkListener
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import libcore.Libcore
@@ -225,27 +226,44 @@ class BaseService {
             ) {
                 error("core not started")
             }
-            val ready = data.recovery?.probeReady ?: error("core not started")
+            val network = data.recovery?.probeNetwork ?: error("core not started")
             val box = proxy.box
             val url = DataStore.connectionTestUrlForGroup(proxy.profile.groupId)
             val timeout = DataStore.connectionTestTimeoutMs
-            val cancellation = Libcore.newLatencyCancellation()
             return object : ILatencyProbe.Stub() {
                 private val waitJob = Job()
-                override fun cancel() {
-                    waitJob.cancel()
-                    cancellation.cancel()
-                }
-                override fun measure(): Int = try {
-                    check(session == getControlProbeSession()) { "Control probe superseded" }
-                    val budget = LatencyBudget(timeout, SystemClock::elapsedRealtime)
-                    // The Android NOT_VPN LinkProperties event can follow native Start/TUN handoff.
-                    // Wait for publication to the core, within (not in addition to) the user's budget.
-                    runBlocking(waitJob) { withTimeout(budget.remainingMs().toLong()) { ready.first { it } } }
-                    check(session == getControlProbeSession()) { "Control probe superseded" }
-                    Libcore.urlTestCancellable(box, url, budget.remainingMs(), cancellation)
-                } catch (e: Exception) {
-                    error(Protocols.genFriendlyMsg(e.readableMessage))
+                override fun cancel() = waitJob.cancel()
+                override fun measure(): Int {
+                    val start = SystemClock.elapsedRealtime()
+                    var probeMs = 0L
+                    var attempts = 0
+                    val result = try {
+                        runBlocking(waitJob) {
+                            if (session != getControlProbeSession()) return@runBlocking ControlProbeFailure.CANCELED.code
+                            measureControlProbe(timeout, SystemClock::elapsedRealtime, network) { budget ->
+                                if (session != getControlProbeSession()) return@measureControlProbe ControlProbeFailure.CANCELED.code
+                                val cancellation = Libcore.newLatencyCancellation()
+                                val probeStart = SystemClock.elapsedRealtime()
+                                attempts++
+                                try {
+                                    latencyBlocking(cancellation::cancel) {
+                                        val remaining = budget.remainingOrZero()
+                                        if (remaining == 0) ControlProbeFailure.TIMEOUT.code
+                                        else box.measureControlLatency(url, remaining, cancellation)
+                                    }
+                                } finally {
+                                    probeMs += SystemClock.elapsedRealtime() - probeStart
+                                }
+                            }
+                        }
+                    } catch (_: CancellationException) {
+                        ControlProbeFailure.CANCELED.code
+                    }
+                    val end = SystemClock.elapsedRealtime()
+                    val outcome = ControlProbeFailure.fromResult(result)?.name ?: "OK"
+                    Logs.i("Control latency result=$outcome budgetMs=$timeout readyMs=${end - start - probeMs} " +
+                        "probeMs=$probeMs attempts=$attempts")
+                    return result
                 }
             }
         }
@@ -402,7 +420,7 @@ class BaseService {
                 withContext(Dispatchers.IO) { Libcore.resetAllConnections(true) }
             }
             data.recovery = recovery
-            DefaultNetworkListener.start(this) { network, interfaceName ->
+            DefaultNetworkListener.start(this, beforeChange = recovery::networkChanging) { network, interfaceName ->
                 if (network != SagerNet.underlyingNetwork) {
                     SagerNet.underlyingNetwork = network
                     DataStore.vpnService?.updateUnderlyingNetwork()

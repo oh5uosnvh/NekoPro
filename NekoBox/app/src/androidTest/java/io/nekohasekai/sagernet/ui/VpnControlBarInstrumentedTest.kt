@@ -32,6 +32,17 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class VpnControlBarInstrumentedTest {
+    @Test fun controlFailuresShowDistinctLocalizedReasonsEvenWithoutASnackbar() = runOnMain { bar ->
+        bar.renderState(BaseService.State.Connected)
+        val readout = bar.findViewById<TextView>(R.id.vpn_bar_delay)
+        for (failure in io.nekohasekai.sagernet.bg.proto.ControlProbeFailure.entries) {
+            bar.renderLatency(null, failure = failure)
+            layout(bar, 320)
+            assertEquals(bar.context.getString(failure.label), readout.text.toString())
+            assertEquals(0, readout.layout.getEllipsisCount(0))
+        }
+    }
+
     @Test fun pendingAndConnectingKeepIdleTextUntilReady() = runOnMain { bar ->
         val status = bar.findViewById<TextView>(R.id.vpn_bar_status)
         bar.renderState(BaseService.State.Stopped, pendingStart = true)

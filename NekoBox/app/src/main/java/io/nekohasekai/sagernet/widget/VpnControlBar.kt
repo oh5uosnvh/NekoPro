@@ -30,6 +30,7 @@ import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.bg.BaseService
+import io.nekohasekai.sagernet.bg.proto.ControlProbeFailure
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.utils.Theme
 import io.nekohasekai.sagernet.utils.ThemeColor
@@ -128,11 +129,11 @@ class VpnControlBar @JvmOverloads constructor(
     private var pendingLatency: LatencyResult? = null
     private val showLatencyResult = Runnable {
         pendingLatency?.let { result ->
-            updateLatencyText(result.ms, result.failed)
+            updateLatencyText(result.ms, result.failure)
         }
     }
 
-    private data class LatencyResult(val ms: Int?, val failed: Boolean)
+    private data class LatencyResult(val ms: Int?, val failure: ControlProbeFailure?)
 
     init {
         clipChildren = false
@@ -252,12 +253,12 @@ class VpnControlBar @JvmOverloads constructor(
         panel.isClickable = canTest && panel.hasOnClickListeners()
         panel.isFocusable = panel.isClickable
         if (!next.connected) {
-            updateLatencyText(null, failed = false)
+            updateLatencyText(null, null)
             renderSpeed(null, null)
         }
     }
 
-    fun renderLatency(ms: Int?, checking: Boolean = false, failed: Boolean = false) {
+    internal fun renderLatency(ms: Int?, checking: Boolean = false, failure: ControlProbeFailure? = null) {
         if (checking) {
             // A replacement test supersedes any result still waiting for display.
             latencyHandler.removeCallbacks(showLatencyResult)
@@ -270,10 +271,10 @@ class VpnControlBar @JvmOverloads constructor(
                 }
             }
         } else if (latencyIndicator.visibility == VISIBLE) {
-            pendingLatency = LatencyResult(ms, failed)
+            pendingLatency = LatencyResult(ms, failure)
             scheduleLatencyResult()
         } else {
-            updateLatencyText(ms, failed)
+            updateLatencyText(ms, failure)
         }
     }
 
@@ -305,12 +306,12 @@ class VpnControlBar @JvmOverloads constructor(
         }
     }
 
-    private fun updateLatencyText(ms: Int?, failed: Boolean) {
+    private fun updateLatencyText(ms: Int?, failure: ControlProbeFailure?) {
         val band = vpnLatencyBand(ms)
-        val readout = if (failed) context.getString(R.string.vpn_bar_latency_failed)
+        val readout = if (failure != null) context.getString(failure.label)
         else context.getString(R.string.vpn_bar_latency, if (band == 0) "--" else ms.toString())
         val readoutColor = color(when {
-            failed || band == 3 -> R.color.vpn_bar_red
+            failure != null || band == 3 -> R.color.vpn_bar_red
             band == 1 -> R.color.vpn_bar_green
             band == 2 -> R.color.vpn_bar_yellow
             else -> R.color.vpn_bar_muted
