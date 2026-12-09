@@ -45,12 +45,14 @@ object GroupDnsManagement {
     /** Stage settings on the same Room row as the successful node update. */
     internal fun rememberSidebands(
         group: ProxyGroup, incoming: GroupYamlSidebands, previous: StoredSubscriptionConfig?, editor: Boolean = false,
+        appendFile: Boolean = false,
     ) {
         // The YAML editor displays effective overrides. Saving that view must not turn a
         // manager override into imported provider data or discard the masked original.
         val original = if (editor) incoming.withoutOverrides(group.dohOverride ?: group.manualNodeDns(), group.hostsOverride)
             else incoming
-        val merged = imported(group, previous).merged(original)
+        val existing = imported(group, previous)
+        val merged = if (appendFile) existing.mergeForAppend(original) else existing.merged(original)
         GroupYamlSidebands.serialize(merged.dns)?.let { group.importedDnsYaml = it }
         GroupYamlSidebands.serialize(merged.hosts)?.let { group.importedHostsYaml = it }
     }
@@ -104,14 +106,22 @@ object GroupDnsManagement {
         sidebands: GroupYamlSidebands,
         source: String?,
         fileName: String? = null,
+        appendFile: Boolean = false,
     ): List<Long> {
         check(GroupUpdater.updating.add(groupId)) { "Group update in progress" }
         var previous: StoredSubscriptionConfig? = null
+        var saveSource = source != null
         var storedSource = false
         val ids = try {
             ProfileBulkImport.insert(SagerDatabase.instance, groupId, nodes, beforeInsert = { group ->
                 check(group.type == GroupType.BASIC)
                 previous = SubscriptionConfigStore.read(groupId)
+                if (appendFile) {
+                    // An existing snapshot owns specific rows. With no snapshot the editor
+                    // recovers ALL editable rows, not just the last file. Preserve either state.
+                    saveSource = source != null && previous == null && !SubscriptionConfigStore.hasSourceFiles(groupId) &&
+                        SagerDatabase.proxyDao.countByGroup(groupId) == 0L
+                }
                 val title = SubscriptionNames.fromLocalFile(fileName)
                 // The first successful file import names a new group, never the built-in group
                 // or an existing collection receiving additional nodes.
@@ -119,12 +129,12 @@ object GroupDnsManagement {
                     SagerDatabase.proxyDao.countByGroup(groupId) == 0L) {
                     group.name = title
                 }
-                rememberSidebands(group, sidebands, previous)
+                rememberSidebands(group, sidebands, previous, appendFile = appendFile)
                 val hosts = if (group.rewriteHosts) effectiveHosts(group, previous, GroupYamlSidebands.Empty) else emptyMap()
                 if (hosts.isNotEmpty()) nodes.forEach { GroupHostMapping.rewrite(it, hosts, true) }
                 SagerDatabase.groupDao.updateGroup(group)
             }, afterInsert = { inserted ->
-                if (source != null) {
+                if (saveSource && source != null) {
                     SubscriptionConfigStore.save(groupId, source, SubscriptionConfigStore.IMPORT_USER_AGENT, inserted)
                     storedSource = true
                 }

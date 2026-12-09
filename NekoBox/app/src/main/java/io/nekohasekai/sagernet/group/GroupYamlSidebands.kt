@@ -26,6 +26,16 @@ internal class GroupYamlSidebands private constructor(
         return GroupYamlSidebands(mergedDns, merge(hosts, incoming.hosts, canonicalizeHosts = true))
     }
 
+    /** An appended document can add settings, but must not change a previous file's DNS or Hosts. */
+    fun mergeForAppend(incoming: GroupYamlSidebands): GroupYamlSidebands = merged(incoming).also { result ->
+        fun retains(old: Map<*, *>?, next: Map<*, *>?): Boolean = old.orEmpty().all { (key, value) ->
+            next != null && key in next && if (value is Map<*, *>) {
+                next[key] is Map<*, *> && retains(value, next[key] as Map<*, *>)
+            } else next[key] == value
+        }
+        require(retains(dns, result.dns) && retains(hosts, result.hosts)) { "Conflicting imported DNS or Hosts" }
+    }
+
     fun withoutOverrides(doh: String?, hosts: String?) = GroupYamlSidebands(
         dns.takeIf { doh == null }, this.hosts.takeIf { hosts == null },
     )

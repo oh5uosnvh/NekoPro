@@ -75,7 +75,7 @@ class BatchGroupImportInstrumentedTest {
                 zip.closeEntry()
             }
         }
-        val groups = create(db, store, ProxyGroup(), files = listOf(BatchGroupImport.LocalFile("archive.yaml.zip", output.toByteArray())))
+        val groups = create(db, store, ProxyGroup(), files = listOf(LocalNodeDocument.LocalFile("archive.yaml.zip", output.toByteArray())))
         val group = groups.single()
         assertEquals("archive", group.name)
         assertEquals(3L, db.proxyDao().countByGroup(group.id))
@@ -145,7 +145,7 @@ class BatchGroupImportInstrumentedTest {
 
     private suspend fun create(
         db: SagerDatabase, store: SubscriptionConfigFileStore, template: ProxyGroup,
-        links: List<String> = emptyList(), files: List<BatchGroupImport.LocalFile> = emptyList(),
+        links: List<String> = emptyList(), files: List<LocalNodeDocument.LocalFile> = emptyList(),
         afterSave: (Long, List<Long>) -> Unit = { _, _ -> },
     ) = BatchGroupImport.create(template, links, files.indices.map { Uri.parse("content://fixture/$it") }, db,
         readFile = { uri, _ -> files[requireNotNull(uri.lastPathSegment).toInt()] },
@@ -157,7 +157,7 @@ class BatchGroupImportInstrumentedTest {
         removeSource = store::delete,
     )
 
-    private fun local(name: String, value: String) = BatchGroupImport.LocalFile(name, value.encodeToByteArray())
+    private fun local(name: String, value: String) = LocalNodeDocument.LocalFile(name, value.encodeToByteArray())
 
     private val link = "socks5://separate.invalid:1080#Separate"
     private val yaml = """

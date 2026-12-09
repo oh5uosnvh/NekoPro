@@ -8,7 +8,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -90,6 +89,8 @@ import io.nekohasekai.sagernet.fmt.http.parseHttp
 import io.nekohasekai.sagernet.fmt.toUniversalLink
 import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupUpdater
+import io.nekohasekai.sagernet.group.LocalNodeDocument
+import io.nekohasekai.sagernet.group.NodeFileSelection
 import io.nekohasekai.sagernet.group.RawUpdater
 import io.nekohasekai.sagernet.group.SubscriptionConfigFileStore
 import io.nekohasekai.sagernet.group.SubscriptionNames
@@ -147,7 +148,6 @@ import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSSettingsActivity
 import moe.matsuri.nb4a.ui.ConnectionTestNotification
 import java.net.SocketTimeoutException
-import java.util.zip.ZipInputStream
 
 class ConfigurationFragment @JvmOverloads constructor(
     val select: Boolean = false, val selectedItem: ProxyEntity? = null, val titleRes: Int = 0
@@ -1214,22 +1214,6 @@ class ConfigurationFragment @JvmOverloads constructor(
         return super.onKeyDown(ketCode, event)
     }
 
-    private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
-        val output = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) {
-                throw IllegalArgumentException("Import file exceeds size limit")
-            }
-            output.write(buffer, 0, read)
-        }
-        return output.toByteArray()
-    }
-
     private val batchGroupSettings =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
@@ -1257,85 +1241,34 @@ class ConfigurationFragment @JvmOverloads constructor(
         batchGroupSettings.launch(GroupSettingsActivity.batchIntent(context, links = links, files = files))
     }
 
-    private val importFile =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { file ->
-            if (file != null) {
-                val resolver = context?.contentResolver ?: return@registerForActivityResult
-                runOnDefaultDispatcher {
-                    try {
-                        val targetId = DataStore.selectedGroupForImport()
-                        val fileName =
-                            resolver.query(file, null, null, null, null)
-                                ?.use { cursor ->
-                                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                    if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-                                }
-                        val proxies = mutableListOf<AbstractBean>()
-                        var sidebands = io.nekohasekai.sagernet.group.GroupYamlSidebands.Empty
-                        var source: String? = null
-                        suspend fun parseFile(text: String, name: String) {
-                            val nodes = RawUpdater.parseRaw(text, name).orEmpty()
-                            proxies.addAll(nodes)
-                            if (nodes.isNotEmpty()) {
-                                sidebands = sidebands.merged(io.nekohasekai.sagernet.group.GroupYamlSidebands.read(text))
-                            }
-                        }
-                        if (fileName != null && fileName.endsWith(".zip", ignoreCase = true)) {
-                            // try parse wireguard zip (bounded against zip bombs)
-                            val maxEntries = 256
-                            val maxEntryBytes = 2 * 1024 * 1024
-                            val maxTotalBytes = 16 * 1024 * 1024
-                            val inputStream = resolver.openInputStream(file)
-                                ?: throw java.io.IOException("Failed to open selected archive")
-                            ZipInputStream(inputStream).use { zip ->
-                                var entryCount = 0
-                                var totalBytes = 0
-                                while (true) {
-                                    val entry = zip.nextEntry ?: break
-                                    try {
-                                        if (entry.isDirectory) continue
-                                        entryCount++
-                                        if (entryCount > maxEntries) {
-                                            throw IllegalArgumentException("Zip archive contains too many entries")
-                                        }
-                                        val remaining = (maxTotalBytes - totalBytes).coerceAtMost(maxEntryBytes)
-                                        val bytes = readBoundedBytes(zip, remaining)
-                                        totalBytes += bytes.size
-                                        val fileText = String(bytes, Charsets.UTF_8)
-                                        parseFile(fileText, entry.name)
-                                    } finally {
-                                        zip.closeEntry()
-                                    }
-                                }
-                            }
-                        } else {
-                            val inputStream = resolver.openInputStream(file)
-                                ?: throw java.io.IOException("Failed to open selected file")
-                            val fileText = inputStream.use {
-                                readBoundedBytes(it, SubscriptionConfigFileStore.MAX_CONFIG_BYTES)
-                                    .decodeToString(throwOnInvalidSequence = true)
-                            }
-                            source = fileText
-                            parseFile(fileText, fileName.orEmpty())
-                        }
-                        if (proxies.isEmpty()) onMainDispatcher {
-                            if (!isAdded) return@onMainDispatcher
-                            snackbar(getString(R.string.no_proxies_found_in_file)).show()
-                        } else import(proxies, source, sidebands, fileName, targetId)
-                    } catch (e: SubscriptionFoundException) {
-                        onMainDispatcher {
-                            (activity as? MainActivity)?.importSubscription(e.link.toUri())
-                        }
-                    } catch (e: Exception) {
-                        Logs.w(e)
-                        onMainDispatcher {
-                            if (!isAdded) return@onMainDispatcher
-                            snackbar(Protocols.sanitizeErrorMessage(e.readableMessage)).show()
-                        }
+    private val importFile = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { files ->
+        if (files.isEmpty() || select || isBrowsingDuplicates) return@registerForActivityResult
+        val owner = viewLifecycleOwnerLiveData.value ?: return@registerForActivityResult
+        val resolver = context?.contentResolver ?: return@registerForActivityResult
+        owner.lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NodeFileSelection.process(files, DataStore::selectedGroupForImport) { uri, targetId, single ->
+                        val file = LocalNodeDocument.readLocalFile(resolver, uri, LocalNodeDocument.MAX_ZIP_BYTES)
+                        LocalNodeDocument.append(file, targetId, single)
                     }
+                } ?: return@launch
+                if (result.files > 0) selectGroupWhenReady(result.targetId)
+                val message = when {
+                    files.size > 1 -> getString(R.string.node_file_import_summary, result.files, result.nodes, result.skipped)
+                    result.files == 0 -> getString(R.string.no_proxies_found_in_file)
+                    else -> resources.getQuantityString(R.plurals.added, result.nodes, result.nodes)
                 }
+                snackbar(message).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: SubscriptionFoundException) {
+                (activity as? MainActivity)?.importSubscription(e.link.toUri())
+            } catch (e: Exception) {
+                snackbar(Protocols.sanitizeErrorMessage(e.readableMessage)).show()
             }
         }
+    }
 
     internal suspend fun import(
         proxies: List<AbstractBean>, source: String? = null,

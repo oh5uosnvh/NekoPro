@@ -9,9 +9,9 @@ import java.io.InputStream
 class BatchGroupImportReadTest {
     @Test fun acceptsExactLimitAndRejectsOverflow() {
         val bytes = byteArrayOf(1, 2, 3)
-        assertArrayEquals(bytes, BatchGroupImport.readBoundedBytes(bytes.inputStream(), 3) {})
-        assertArrayEquals(byteArrayOf(), BatchGroupImport.readBoundedBytes(byteArrayOf().inputStream(), 0) {})
-        assertThrows(IOException::class.java) { BatchGroupImport.readBoundedBytes(bytes.inputStream(), 2) {} }
+        assertArrayEquals(bytes, LocalNodeDocument.readBoundedBytes(bytes.inputStream(), 3) {})
+        assertArrayEquals(byteArrayOf(), LocalNodeDocument.readBoundedBytes(byteArrayOf().inputStream(), 0) {})
+        assertThrows(IOException::class.java) { LocalNodeDocument.readBoundedBytes(bytes.inputStream(), 2) {} }
     }
 
     @Test fun cancellationAtReadBoundaryPreventsAnotherRead() {
@@ -25,7 +25,7 @@ class BatchGroupImportReadTest {
             }
         }
         assertThrows(CancellationException::class.java) {
-            BatchGroupImport.readBoundedBytes(input, 8) {
+            LocalNodeDocument.readBoundedBytes(input, 8) {
                 if (reads == 1) throw CancellationException("fixture")
             }
         }
@@ -37,6 +37,6 @@ class BatchGroupImportReadTest {
             override fun read(): Int = error("expected a buffered read")
             override fun read(bytes: ByteArray, offset: Int, length: Int) = 0
         }
-        assertThrows(IOException::class.java) { BatchGroupImport.readBoundedBytes(input, 8) {} }
+        assertThrows(IOException::class.java) { LocalNodeDocument.readBoundedBytes(input, 8) {} }
     }
 }

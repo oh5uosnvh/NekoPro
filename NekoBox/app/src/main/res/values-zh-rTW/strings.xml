@@ -254,6 +254,7 @@
     <string name="insecure">不安全</string>
     <string name="deprecated">已被取代</string>
     <string name="no_proxies_found_in_subscription">未在此訂閱中找到代理</string>
+    <string name="node_file_import_summary">已匯入 %1$d 個檔案、%2$d 個節點；略過 %3$d 個檔案</string>
     <string name="no_proxies_found_in_file">未在此檔案中找到代理</string>
     <string name="no_proxies_found_in_clipboard">未在剪貼簿中找到代理</string>
     <string name="deduplication">重複資料刪除</string>

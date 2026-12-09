@@ -224,6 +224,7 @@
     <string name="route_warn">在添加自定义规则之前，请确保您已经阅读了文档，否则您将可能无法连接到互联网。</string>
     <string name="route_bypass_domain">%s 域名规则</string>
     <string name="route_bypass_ip">%s IP 规则</string>
+    <string name="node_file_import_summary">已导入 %1$d 个文件、%2$d 个节点；跳过 %3$d 个文件</string>
     <string name="no_proxies_found_in_file">未在此文件内找到服务器配置</string>
     <string name="no_proxies_found_in_clipboard">未在剪切板内找到服务器配置</string>
     <string name="route_reset">重置</string>
