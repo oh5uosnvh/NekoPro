@@ -900,7 +900,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private suspend fun groupExport(groupId: Long, clipboardOnly: Boolean = false): Pair<String?, Int> {
         val context = requireContext().applicationContext
         val hideFailed = DataStore.hideFailedNodeCards
-        val customFilter = DataStore.customNodeFilterEnabled
+        val customFilter = templateGroups.filters().enabled(groupId)
         return withContext(Dispatchers.IO) {
             val group = SagerDatabase.groupDao.getById(groupId)
                 ?: error("The selected group no longer exists")

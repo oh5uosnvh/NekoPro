@@ -385,10 +385,10 @@ class ConfigurationFragment @JvmOverloads constructor(
         val menu = PopupMenu(anchor.context, anchor).apply { inflate(R.menu.add_profile_menu) }.menu
         val submenu = menu.findItem(R.id.action_misc)?.subMenu ?: return
         val group = adapter.groupList.firstOrNull { it.id == target.displayedGroupId } ?: return
-        ConfigurationOrderMenu.apply(submenu, groupFragment(group.id)?.menuOrder(group.order) ?: group.order)
+        ConfigurationOrderMenu.apply(submenu, groupFragment(group.id)?.menuOrder(group.order) ?: templateGroups.order(group.order))
         submenu.findItem(if (DataStore.profileLayoutMode == 1) R.id.action_layout_double else R.id.action_layout_single)?.isChecked = true
         submenu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
-        submenu.findItem(R.id.action_node_filter)?.isChecked = DataStore.customNodeFilterEnabled
+        submenu.findItem(R.id.action_node_filter)?.isChecked = templateGroups.filters().enabled(group.id)
         submenu.findItem(R.id.action_hide_failed_nodes)?.isChecked = DataStore.hideFailedNodeCards
         LatencyTestMenuPolicy.apply(submenu, DataStore.runningTest || pendingLatencyRequest != null)
         duplicateActionPopup = FlMenuPopup(anchor, submenu,
@@ -620,6 +620,8 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     internal fun refreshTemplateOrdering() {
         if (view == null) return
+        updateDisplayMenuItems()
+        if (::adapter.isInitialized) getCurrentGroupFragment()?.checkOrderMenu()
         childFragmentManager.fragments.filterIsInstance<GroupFragment>().forEach { it.refreshTemplateOrdering() }
     }
 
@@ -778,6 +780,7 @@ class ConfigurationFragment @JvmOverloads constructor(
 
     override fun onPreferenceDataStoreChanged(store: PreferenceDataStore, key: String) {
         runOnMainDispatcher {
+            if (store === DataStore.configurationStore && templateGroups.affects(key)) refreshTemplateOrdering()
             if (key == Key.ALWAYS_SHOW_ADDRESS) {
                 if (view != null) refreshCardDisplay()
             }
@@ -878,7 +881,9 @@ class ConfigurationFragment @JvmOverloads constructor(
     private fun updateDisplayMenuItems() {
         if (select || !isAdded) return
         toolbar.menu.findItem(R.id.action_always_show_address)?.isChecked = DataStore.alwaysShowAddress
-        toolbar.menu.findItem(R.id.action_node_filter)?.isChecked = DataStore.customNodeFilterEnabled
+        if (::adapter.isInitialized) adapter.groupList.getOrNull(groupPager.currentItem)?.let { group ->
+            toolbar.menu.findItem(R.id.action_node_filter)?.isChecked = templateGroups.filters().enabled(group.id)
+        }
     }
 
     private fun refreshCardDisplay() {
@@ -1576,10 +1581,11 @@ class ConfigurationFragment @JvmOverloads constructor(
                 setConfigurationLayout(if (item.itemId == R.id.action_layout_double) 1 else 0)
             }
             R.id.action_order_custom -> {
-                displayedId?.let(::groupFragment)?.setGroupOrder(menu, if (item.isChecked) GroupOrder.ORIGIN else GroupOrder.CUSTOM)
+                displayedId?.let(::groupFragment)?.toggleCustomOrder(menu)
             }
             R.id.action_node_filter -> {
-                val enabled = NodeFilterPolicy.toggledState(DataStore.customNodeFilterEnabled) {
+                val groupId = displayedId ?: return true
+                val enabled = templateGroups.toggleFilter(groupId) {
                     nodeFilterKeywords(requireContext())
                 }
                 if (enabled == null) {
@@ -1589,9 +1595,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         .setPositiveButton(android.R.string.ok, null)
                         .show()
                 } else {
-                    DataStore.customNodeFilterEnabled = enabled
                     item.isChecked = enabled
-                    refreshTemplateOrdering()
                 }
             }
             R.id.action_hide_failed_nodes -> {
@@ -1660,7 +1664,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 }
             }
             val hideFailed = DataStore.hideFailedNodeCards
-            val customFilter = DataStore.customNodeFilterEnabled
+            val customFilter = templateGroups.filters().enabled(group.id)
             val hiddenIds = pendingNodeDeletion.hiddenIds
             val owner = viewLifecycleOwnerLiveData.value ?: return
             owner.lifecycleScope.launch {
@@ -2116,7 +2120,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val (ids, targets) = withContext(Dispatchers.IO) {
                     CrashReports.setLatencyDiagnostic(app, isTcp)
                     val dao = SagerDatabase.proxyDao
-                    val blocked = NodeFilterPolicy.activeKeywords(DataStore.customNodeFilterEnabled) {
+                    val blocked = NodeFilterPolicy.activeKeywords(templateGroups.filters().enabled(request.groupId)) {
                         nodeFilterKeywords(SagerNet.application)
                     }
                     val eligible = if (!isTcp && blocked.isEmpty()) {
@@ -2567,15 +2571,34 @@ class ConfigurationFragment @JvmOverloads constructor(
         }
 
         internal fun refreshTemplateOrdering() {
-            if (::proxyGroup.isInitialized) adapter?.reloadProfiles()
+            if (::proxyGroup.isInitialized && view != null) {
+                cancelCardDrag()
+                adapter?.cancelSearch()
+                adapter?.reloadProfiles()
+            }
         }
 
         private var menuOrderWrite: Pair<Int, Job>? = null
 
-        internal fun menuOrder(fallback: Int) = menuOrderWrite?.takeIf { it.second.isActive }?.first ?: fallback
+        private fun localMenuOrder(fallback: Int) = menuOrderWrite?.takeIf { it.second.isActive }?.first ?: fallback
+
+        internal fun menuOrder(fallback: Int) = templateGroups.order(localMenuOrder(fallback))
+
+        internal fun toggleCustomOrder(menu: Menu) {
+            if (!::proxyGroup.isInitialized) return
+            val local = localMenuOrder(proxyGroup.order)
+            if (templateGroups.toggleGlobalCustom()) {
+                ConfigurationOrderMenu.apply(menu, templateGroups.order(local))
+            } else persistLocalOrder(menu, if (NodeCardOrder.isCustom(local)) GroupOrder.ORIGIN else GroupOrder.CUSTOM)
+        }
 
         internal fun setGroupOrder(menu: Menu, order: Int) {
             if (!::proxyGroup.isInitialized) return
+            templateGroups.deselectGlobalCustom()
+            persistLocalOrder(menu, order)
+        }
+
+        private fun persistLocalOrder(menu: Menu, order: Int) {
             ConfigurationOrderMenu.apply(menu, order)
             cancelCardDrag()
             val id = proxyGroup.id
@@ -3090,6 +3113,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             private var appliedSearch: ProfileSearchGeneration.Request? = null
             private var membershipReloadPending = false
             private var hasCustomFilter = false
+            private var dragUsesLocalOrder = false
             fun exportMatches(id: Long, text: String, global: Boolean): LongArray? {
                 val query = pageQuery(text, global)
                 if (!hasCurrentSearchResult() || appliedSearch?.query != query) return null
@@ -3160,7 +3184,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val previous = NodeCardOrderStore.pendingWrite
                 searchLoading = owner.lifecycleScope.launch(Dispatchers.IO + CoroutineExceptionHandler { _, error -> Logs.w(error) }) {
                     previous?.join()
-                    val order = SagerDatabase.groupDao.getOrder(query.groupId) ?: return@launch
+                    val localOrder = SagerDatabase.groupDao.getOrder(query.groupId) ?: return@launch
+                    val globalOrder = templateGroups.orderOverride()
+                    val order = templateGroups.order(localOrder, globalOrder)
                     val dao = SagerDatabase.proxyDao
                     val ids = when {
                         query.isGlobal && clusterIds != null -> clusterIds.flatMap(dao::getIdsByGroup)
@@ -3171,7 +3197,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                     }
                     val hideAddress = DataStore.hideNodeAddress
                     val hideFailed = DataStore.hideFailedNodeCards
-                    val customFilterEnabled = DataStore.customNodeFilterEnabled
+                    val filters = templateGroups.filters()
+                    val customFilterEnabled = if (query.isGlobal) filters.anyEnabled() else filters.enabled(query.groupId)
                     val blocked = NodeFilterPolicy.activeKeywords(customFilterEnabled) {
                         nodeFilterKeywords(templateContext)
                     }
@@ -3199,7 +3226,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                             for (id in page) {
                                 val row = rows[id] ?: continue
                                 if (allowedIds != null && row.groupId !in allowedIds) continue
-                                if (hideFailed && NodeNameSearch.isFailed(row.status) ||
+                                if (hideFailed && NodeNameSearch.isFailed(row.status)) continue
+                                if (blocked.isNotEmpty() && filters.enabled(row.groupId) &&
                                     NodeNameSearch.hidden(row.displayName(), blocked)) continue
                                 if (matches != null) {
                                     val fields = if (hideAddress) listOf(
@@ -3239,7 +3267,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                             if (!isAdded || view == null || adapter !== this@ConfigurationAdapter ||
                                 !searchGeneration.accepts(request) || hideAddress != DataStore.hideNodeAddress ||
                                 hideFailed != DataStore.hideFailedNodeCards ||
-                                customFilterEnabled != DataStore.customNodeFilterEnabled
+                                globalOrder != templateGroups.orderOverride() || filters != templateGroups.filters()
                             ) return@onMainDispatcher false
                             // An imported/moved row can change ownership between the ID and entity reads.
                             if (allowedIds != null && rows.any { it.groupId !in allowedIds }) {
@@ -3260,6 +3288,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 } else filter(name, global, membershipChanged)
                                 return@onMainDispatcher false
                             }
+                            // Never commit a presentation-only override to a group's ranks/order.
+                            dragUsesLocalOrder = globalOrder != true && order == localOrder
                             if (retainLatencyIds && optimisticOrder == order &&
                                 hasCustomFilter == blocked.isNotEmpty() && configurationIdList == ordered
                             ) {
@@ -3320,7 +3350,7 @@ class ConfigurationFragment @JvmOverloads constructor(
             fun canReorder(): Boolean = !coldStart && !isDuplicateBrowse &&
                 (parentFragment as? ConfigurationFragment)?.pendingNodeDeletion?.hasHiddenIds() != true &&
                 !configurationListView.hasPendingAdapterUpdates() && hasCurrentSearchResult() &&
-                searchGeneration.currentQuery?.text?.isBlank() == true && NodeCardOrder.canDrag(optimisticOrder ?: proxyGroup.order)
+                searchGeneration.currentQuery?.text?.isBlank() == true && dragUsesLocalOrder && NodeCardOrder.canDrag(optimisticOrder ?: proxyGroup.order)
 
             fun beginMove() {
                 beforeMove = configurationIdList.toList()
@@ -3377,7 +3407,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     if (profile.id in (parentFragment as? ConfigurationFragment)?.pendingNodeDeletion?.hiddenIds.orEmpty()) return@post
                     if (!includesGroup(profile.groupId)) return@post
                     if (hasCustomFilter || DataStore.hideFailedNodeCards || beforeMove != null || !hasCurrentSearchResult() || coldStart || searchGeneration.currentQuery?.text?.isNotBlank() == true ||
-                        proxyGroup.order != GroupOrder.ORIGIN) {
+                        (optimisticOrder ?: proxyGroup.order) != GroupOrder.ORIGIN) {
                         reloadProfiles()
                         return@post
                     }

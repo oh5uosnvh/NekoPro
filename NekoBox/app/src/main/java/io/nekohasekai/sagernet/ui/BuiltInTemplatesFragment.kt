@@ -11,6 +11,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.LinearLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -28,7 +29,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sagernet.R
-import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.widget.ReferenceSwitch
 import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.template.BuiltInTemplates.Kind
 import io.nekohasekai.sagernet.template.TemplateText
@@ -119,6 +120,17 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
         private val kind by lazy { Kind.valueOf(requireNotNull(requireArguments().getString(EDITOR_KIND))) }
         private val sheet get() = dialog as? LargeEditorSheet
 
+        private val scope get() = when (kind) {
+            Kind.ORDER -> TemplateScope.ORDER
+            Kind.FILTER -> TemplateScope.FILTER
+            else -> null
+        }
+
+        override fun onSaveInstanceState(outState: Bundle) {
+            super.onSaveInstanceState(outState)
+            draft.global?.let { outState.putBoolean(SCOPE_DRAFT, it) }
+        }
+
         private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             draft.pendingDocument = uri
             importPendingDocument()
@@ -147,6 +159,21 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 R.string.built_in_templates_actions,
                 alwaysExpanded = true,
             ).apply {
+                scope?.let { option ->
+                    val row = LayoutInflater.from(context).inflate(R.layout.layout_latency_switch_row, null)
+                    val toggle = row.findViewById<ReferenceSwitch>(R.id.latency_preset_switch)
+                    val label = row.findViewById<TextView>(R.id.latency_preset_label)
+                    label.setText(R.string.template_global_groups)
+                    label.setOnClickListener { toggle.performClick() }
+                    label.isFocusable = false
+                    toggle.contentDescription = label.text
+                    val restored = savedInstanceState?.takeIf { it.containsKey(SCOPE_DRAFT) }?.getBoolean(SCOPE_DRAFT)
+                    val checked = draft.global ?: restored ?: templateGroups.global(option)
+                    toggle.isChecked = checked
+                    draft.global = checked
+                    toggle.setOnCheckedChangeListener { _, value -> draft.global = value }
+                    setDetails(row)
+                }
                 draft.text?.let { replaceDraft(it, draft.cursor) }
                 if (kind == Kind.FILTER) input.setHint(R.string.node_custom_filter_hint)
                 input.doAfterTextChanged { draft.text = it.toString() }
@@ -169,10 +196,15 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
                 save.setOnClickListener {
                     val text = input.text.toString()
                     val app = context.applicationContext
-                    edit(R.string.built_in_templates_save_failed, { BuiltInTemplates.save(app, kind, text) }) {
+                    val option = scope
+                    val global = draft.global
+                    edit(R.string.built_in_templates_save_failed, {
+                        BuiltInTemplates.save(app, kind, text)
+                        if (option != null && global != null) templateGroups.setScope(option, global)
                         if (kind == Kind.FILTER && NodeNameSearch.keywords(text).isEmpty()) {
-                            DataStore.customNodeFilterEnabled = false
+                            templateGroups.clearFilters()
                         }
+                    }) {
                         if (kind != Kind.CONFIG) (activity as? MainActivity)?.refreshTemplateOrdering()
                         dismissAllowingStateLoss()
                     }
@@ -264,6 +296,7 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
 
         private fun LargeEditorSheet.renderBusy(busy: Boolean) {
             setDismissEnabled(!busy)
+            findViewById<ReferenceSwitch>(R.id.latency_preset_switch)?.isEnabled = !busy
             input.isEnabled = !busy
             trash.isEnabled = !busy
             secondary?.isEnabled = !busy
@@ -273,11 +306,13 @@ class BuiltInTemplatesFragment : ToolbarFragment() {
 
     class TemplateDraft : ViewModel() {
         var text: String? = null
+        var global: Boolean? = null
         var cursor = 0
         var pendingDocument: Uri? = null
     }
 
     internal companion object {
+        private const val SCOPE_DRAFT = "templateScopeDraft"
         const val EDITOR_TAG = "built_in_template_editor"
         const val EDITOR_KIND = "kind"
         val templateOrder = listOf(Kind.CONFIG, Kind.REGION, Kind.FLAG, Kind.ORDER, Kind.FILTER, Kind.SCRIPT)

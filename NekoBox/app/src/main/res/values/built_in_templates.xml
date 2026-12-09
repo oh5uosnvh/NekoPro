@@ -36,4 +36,5 @@
         <item name="android:windowExitAnimation">@anim/ui_unified_large_editor_exit</item>
     </style>
 
+    <string name="template_global_groups">Apply to all groups</string>
 </resources>
