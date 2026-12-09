@@ -24,11 +24,12 @@ internal interface QuerySource {
     suspend fun server(): String?
     suspend fun addresses(host: String): List<String>
     suspend fun report(ip: String?): AddressReport?
+    suspend fun entryReport(ip: String): AddressReport? = report(ip)
     suspend fun getJson(url: String, limit: Long, followRedirects: Boolean = true): String?
 }
 
 /** Per-query route snapshot. Never silently retry a connected query over direct. */
-internal class QueryNetwork : QuerySource {
+internal class QueryNetwork(private val service: () -> io.nekohasekai.sagernet.aidl.ISagerNetService?) : QuerySource {
     private val connected = DataStore.serviceState.connected
     private val profileId = if (connected) DataStore.currentProfile else 0L
     private val network = SagerNet.underlyingNetwork ?: if (!connected && Build.VERSION.SDK_INT >= 23)
@@ -69,8 +70,19 @@ internal class QueryNetwork : QuerySource {
         return addresses.orEmpty().mapNotNull { it.hostAddress?.let(ReportAddress::literal) }.filter(IpInfoStore::isUsableEntryIp).distinct()
     }
 
-    override suspend fun report(ip: String?): AddressReport? = lookupAddressReport(ip) { url, limit ->
-        getJson(url, limit)
+    override suspend fun entryReport(ip: String) = lookupAddressReport(ip, compact = true) { url, limit ->
+        getJson(url, limit, followRedirects = false)
+    }
+
+    override suspend fun report(ip: String?): AddressReport? {
+        if (connected && ip == null) {
+            val binder = service() ?: return null
+            return withContext(Dispatchers.IO) {
+                val body = binder.queryExitReport(profileId) ?: return@withContext null
+                AddressReport.parsePublic(body.decodeToString(), null)
+            }
+        }
+        return lookupAddressReport(ip) { url, limit -> getJson(url, limit, followRedirects = false) }
     }
 
     override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? {
@@ -81,7 +93,9 @@ internal class QueryNetwork : QuerySource {
         return awaitLatencyCallback(call::cancel) { done -> call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(null)
             override fun onResponse(call: Call, response: Response) = response.use {
-                done(if (it.code == 200) runCatching { it.peekBody(limit).string() }.getOrNull() else null)
+                done(if (it.code == 200) runCatching {
+                    it.peekBody(limit + 1).takeIf { body -> body.contentLength() <= limit }?.string()
+                }.getOrNull() else null)
             }
         }) }
     }

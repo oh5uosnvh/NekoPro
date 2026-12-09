@@ -23,14 +23,36 @@ class AddressReportTest {
             urls += url
             when (url) {
                 "https://ipx.al/8.8.8.8/json" -> """{"ip":"9.9.9.9"}""" // Reject a wrong echo.
-                "https://api.ipapi.is/?q=8.8.8.8" -> null
+                "https://get.geojs.io/v1/ip/geo/8.8.8.8.json" -> null
                 "https://ipwho.is/8.8.8.8" -> """{"success":true,"ip":"8.8.8.8","country_code":"US"}"""
                 else -> error("Unexpected request: $url")
             }
         }
-        assertEquals(listOf("https://ipx.al/8.8.8.8/json", "https://api.ipapi.is/?q=8.8.8.8", "https://ipwho.is/8.8.8.8"), urls)
+        assertEquals(listOf("https://ipx.al/8.8.8.8/json", "https://get.geojs.io/v1/ip/geo/8.8.8.8.json", "https://ipwho.is/8.8.8.8"), urls)
         assertEquals("8.8.8.8", report?.ip)
         assertEquals("US", report?.country)
+    }
+
+    @Test fun compactEntryUsesPublicTargetAndValidatesGeoJsEcho() = runTest {
+        val ip = "2001:4860:4860::8888"
+        val body = """{"ip":"2001:4860:4860:0:0:0:0:8888","country_code":"US","asn":15169,"organization_name":"Google LLC"}"""
+        val report = lookupAddressReport(ip, compact = true) { url, _ ->
+            assertEquals("https://get.geojs.io/v1/ip/geo/$ip.json", url)
+            body
+        }
+        assertEquals("AS15169", report?.asn)
+        assertEquals("Google LLC", report?.org)
+        assertNull(AddressReport.parseGeoJs(body, "1.1.1.1"))
+    }
+
+    @Test fun slowPrimaryAndBareEchoLeaveTimeForRealAttribution() = runTest {
+        val result = lookupAddressReport("1.1.1.1", compact = true) { url, _ -> when {
+            "geojs" in url -> { kotlinx.coroutines.delay(30_000); null }
+            "ipx.al" in url -> """{"ip":"1.1.1.1"}"""
+            else -> """{"success":true,"ip":"1.1.1.1","country_code":"AU"}"""
+        } }
+        assertEquals("AU", result?.country)
+        assertNull(lookupAddressReport("1.1.1.1") { _, _ -> """{"ip":"1.1.1.1"}""" })
     }
 
     @Test fun onlyExplicitSelfUsesSelfPath() {

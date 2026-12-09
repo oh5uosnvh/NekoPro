@@ -194,6 +194,20 @@ class BaseService {
             callbacks.unregister(cb)
         }
 
+        override fun queryExitReport(profileId: Long): ByteArray? {
+            val session = data ?: return null
+            val proxy = session.proxy ?: return null
+            fun current() = profileId > 0 && session.state == State.Connected && session.proxy === proxy &&
+                DataStore.currentProfile == profileId && (session.serviceMode != Key.MODE_VPN || session.vpnEstablished)
+            if (!current() || !proxy.isInitialized()) return null
+            val generation = session.generation
+            val body = try {
+                proxy.box.fetchHttpsJson("https://ipx.al/json", io.nekohasekai.sagernet.ipinfo.IpInfoStore.PROBE_USER_AGENT,
+                    256 * 1024L, 20_000)
+            } catch (_: Exception) { return null }
+            return body?.takeIf { current() && session.generation == generation }
+        }
+
         override fun createLatencyProbe(): ILatencyProbe {
             val data = data ?: error("core not started")
             val proxy = data.proxy

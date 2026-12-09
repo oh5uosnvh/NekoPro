@@ -65,6 +65,27 @@ class RegionalDnsTest {
         lookup.run(source, "2001:db8::1", true, {}, { _, _ -> }); assertEquals(4, source.local.size); assertTrue(source.requests.isEmpty())
         assertEquals("2001:db8::1", lookup.snapshot().rows.single().ip)
     }
+    @Test fun everyQueuedViewGetsItsOwnBudgetAndOnlyMissingAnswersAreRetried() = runTest {
+        val missing = "211.136.192.0/24"
+        var fail = true
+        val source = object : Source() {
+            override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? {
+                delay(2_500)
+                val body = super.getJson(url, limit, followRedirects)
+                val query = url.toHttpUrl()
+                return if (fail && query.queryParameter("edns_client_subnet") == missing &&
+                    query.queryParameter("type") == "AAAA") null else body
+            }
+        }
+        val first = RegionalDns.resolve("www.example.org", source)
+        assertEquals(17, first.dnsAnswers.size)
+        assertEquals(18, source.requests.size)
+        fail = false
+        val retry = RegionalDns.resolve(first.detail, source, first.dnsAnswers)
+        assertEquals(19, source.requests.size)
+        assertEquals(18, retry.dnsAnswers.size)
+        assertTrue(retry.notes.isEmpty())
+    }
     @Test fun simulatedTimeoutKeepsLocalResultAndSummarizesPartialFailure() = runTest {
         val source = object : Source() {
             override suspend fun getJson(url: String, limit: Long, followRedirects: Boolean): String? { delay(60_000); return null }

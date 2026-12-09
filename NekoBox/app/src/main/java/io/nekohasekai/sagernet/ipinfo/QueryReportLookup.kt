@@ -25,7 +25,7 @@ internal class QueryReportLookup(private val previous: ReportSection? = null) {
             reusable != null && reusable.notes.isEmpty() -> reusable
             name == null -> ReportSection(notes = listOf(if (manual) "请输入有效 IP 或域名" else "没有已连接的单一节点地址"))
             literal != null -> addressSection("", listOf(literal))
-            else -> RegionalDns.resolve(name, net)
+            else -> RegionalDns.resolve(name, net, reusable?.dnsAnswers.orEmpty())
         }
         coroutineContext.ensureActive()
         reusable?.rows?.forEach { if (it.attribution != null) reports[it.ip] = it.attribution }
@@ -35,7 +35,9 @@ internal class QueryReportLookup(private val previous: ReportSection? = null) {
         coroutineScope {
             found.rows.filter { it.ip !in reports }.forEach { row -> launch {
                 // Bound each IP independently; permit-queued addresses get a full attempt too.
-                val result = try { limit.withPermit { withTimeoutOrNull(15_000L) { net.report(row.ip) } } }
+                val result = try { limit.withPermit { withTimeoutOrNull(23_000L) {
+                    if (manual) net.report(row.ip) else net.entryReport(row.ip)
+                } } }
                     catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                 ensureActive()
                 reports[row.ip] = result; attributed(row.ip, result)

@@ -3,6 +3,8 @@ package io.nekohasekai.sagernet.ipinfo
 import com.google.common.net.InetAddresses
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.IDN
 import java.util.Locale
 
@@ -29,11 +31,22 @@ internal data class AddressReport(
     val ip: String, val country: String, val city: String, val asn: String, val org: String,
     val registered: String, val native: String, val type: String, val listed: Boolean?, val localLabel: String,
 ) {
+    val hasAttribution get() = country.isNotBlank() || city.isNotBlank() || asn.isNotBlank() || org.isNotBlank() || localLabel.isNotBlank()
+
     companion object {
         private fun JsonObject.text(key: String) = get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
         private fun JsonObject.array(key: String) = get(key)?.takeIf { it.isJsonArray }?.asJsonArray
         private fun country(code: String) = code.uppercase(Locale.ROOT).takeIf { it in Locale.getISOCountries() }.orEmpty()
+        fun parseGeoJs(json: String, expected: String): AddressReport? = runCatching {
+            val obj = JsonParser.parseString(json).asJsonObject
+            val ip = ReportAddress.literal(obj.text("ip")) ?: return null
+            if (ip != expected || !IpInfoStore.isPublicRoutableIp(ip)) return null
+            val asn = obj.text("asn").toLongOrNull()?.takeIf { it in 1..4294967295L }?.let { "AS$it" }.orEmpty()
+            AddressReport(ip, country(obj.text("country_code")), obj.text("city"), asn, obj.text("organization_name"),
+                "", "", "", null, "").takeIf { it.hasAttribution }
+        }.getOrNull()
+
         fun parsePublic(json: String, expectedIp: String?): AddressReport? = parse(json, expectedIp)
             ?.takeIf { IpInfoStore.isPublicRoutableIp(it.ip) && (expectedIp == null || IpInfoStore.sameIp(it.ip, expectedIp)) }
         fun parse(json: String, expectedIp: String?): AddressReport? = runCatching {
@@ -59,27 +72,26 @@ internal data class AddressReport(
     }
 }
 
-/** All attribution providers use the same caller-supplied route. */
-internal suspend fun lookupAddressReport(ip: String?, get: suspend (String, Long) -> String?): AddressReport? {
+/** Only a verified exit observation can supply a self IP. Entry lookups use target-specific APIs. */
+internal suspend fun lookupAddressReport(ip: String?, compact: Boolean = false,
+    get: suspend (String, Long) -> String?): AddressReport? {
     val expected = ip?.let(ReportAddress::literal)
-    if ((ip != null && expected == null) || (expected != null && !IpInfoStore.isPublicRoutableIp(expected))) return null
-    val url = ReportAddress.url(expected) ?: return null
-    get(url, 256 * 1024L)?.let { body ->
-        AddressReport.parsePublic(body, expected)?.let { return it }
-    }
+    if (ip != null && (expected == null || !IpInfoStore.isPublicRoutableIp(expected))) return null
+    val ipxUrl = ReportAddress.url(expected) ?: return null
+    if (expected == null) return get(ipxUrl, 256 * 1024L)?.let { AddressReport.parsePublic(it, null) }
 
-    // Use the same routed client: connected attribution never silently falls back to direct.
-    if (expected == null) return null
-    val providers = listOf(
-        "https://api.ipapi.is/?q=$expected" to { body: String -> IpInfoStore.parseIpApiIsOwner(body.encodeToByteArray(), expected) },
-        "https://ipwho.is/$expected" to { body: String -> IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) },
-    )
-    for ((providerUrl, parse) in providers) {
-        val body = get(providerUrl, 64 * 1024L) ?: continue
-        val owner = parse(body) ?: continue
-        if (!IpInfoStore.isPublicRoutableIp(owner.ip) || !IpInfoStore.sameIp(owner.ip, expected)) continue
-        return AddressReport(owner.ip, owner.countryCode.uppercase(), "", owner.asn,
-            owner.organization, "", "", "", null, "")
-    }
-    return null
+    suspend fun read(url: String, limit: Long, timeout: Long): String? = try {
+        withTimeoutOrNull(timeout) { get(url, limit) }
+    } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+
+    suspend fun geoJs() = read("https://get.geojs.io/v1/ip/geo/$expected.json", 16 * 1024L, 6_000L)
+        ?.let { AddressReport.parseGeoJs(it, expected) }
+    if (compact) geoJs()?.let { return it }
+    read(ipxUrl, 256 * 1024L, 9_000L)?.let { AddressReport.parsePublic(it, expected) }
+        ?.takeIf { it.hasAttribution }?.let { return it }
+    if (!compact) geoJs()?.let { return it }
+    val body = read("https://ipwho.is/$expected", 64 * 1024L, 6_000L) ?: return null
+    val owner = IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) ?: return null
+    return AddressReport(expected, owner.countryCode.uppercase(Locale.ROOT), "", owner.asn, owner.organization,
+        "", "", "", null, "").takeIf { it.hasAttribution }
 }

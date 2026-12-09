@@ -10,6 +10,16 @@ class QueryResultCacheTest {
         val report = AddressReport("8.8.8.8", "US", "", "", "", "", "", "", null, "")
         assertTrue(ReportSection(rows = listOf(ReportRow("8.8.8.8", attribution = report))).isCompleteAttribution())
     }
+    @Test fun echoOnlyResultsAndExpiredRoutesAreRetried() {
+        val echo = AddressReport.parse("""{"ip":"1.1.1.1"}""", null)!!
+        assertFalse(ReportSection(rows = listOf(ReportRow(echo.ip, echo))).isCompleteAttribution())
+        var now = 0L
+        val cache = QueryResultCache { now }; val route = QueryRoute(42L, 1L)
+        val initial = cache.forRoute(route)
+        now = 59_999L; assertSame(initial, cache.forRoute(route))
+        now++; assertNotSame(initial, cache.forRoute(route))
+    }
+
     @Test fun reportSectionsOnlyBelongToCurrentRoute() {
         val cache = QueryResultCache(); val a = QueryRoute(11, 1, 1); val b = a.copy(profileId = 12)
         val saved = cache.forRoute(a).apply {

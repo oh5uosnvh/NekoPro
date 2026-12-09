@@ -39,12 +39,12 @@ internal object RegionalDns {
         withTimeoutOrNull(5000L) { work() }
     } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
 
-    suspend fun resolve(host: String, source: QuerySource): ReportSection = coroutineScope {
+    suspend fun resolve(host: String, source: QuerySource, confirmed: Map<Pair<String, Int>, List<String>> = emptyMap()): ReportSection = coroutineScope {
         val local = async { guarded { source.addresses(host) }.orEmpty() }
         val limit = Semaphore(5)
         val simulated = publicName(host)
-        suspend fun query(subnet: String, type: Int) = guarded {
-            limit.withPermit {
+        suspend fun query(subnet: String, type: Int) = limit.withPermit {
+            guarded {
                 val url = "https://dns.alidns.com/resolve".toHttpUrl().newBuilder()
                     .addQueryParameter("name", host)
                     .addQueryParameter("type", if (type == 1) "A" else "AAAA")
@@ -54,15 +54,19 @@ internal object RegionalDns {
             }
         }
         val jobs = if (!simulated) emptyList() else views.values.flatMap { subnet ->
-            listOf(1, 28).map { type -> async { query(subnet, type) } }
+            listOf(1, 28).map { type -> async {
+                val key = subnet to type
+                key to (confirmed[key] ?: query(subnet, type))
+            } }
         }
         val answers = jobs.awaitAll()
-        val addresses = (local.await() + answers.filterNotNull().flatten()).distinct()
+        val positives = answers.mapNotNull { (key, ips) -> ips?.let { key to it } }.toMap()
+        val addresses = (local.await() + positives.values.flatten()).distinct()
         val notes = when {
             addresses.isEmpty() -> listOf("本次未取得解析结果")
-            answers.any { it == null } -> listOf("部分 DNS 查询未完成")
+            positives.size != answers.size -> listOf("部分 DNS 查询未完成")
             else -> emptyList()
         }
-        ReportSection(host, notes, addresses.map { ReportRow(it) })
+        ReportSection(host, notes, addresses.map { ReportRow(it) }, positives)
     }
 }

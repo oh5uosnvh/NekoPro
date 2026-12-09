@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.collect
 internal object IpQueryDialog {
     private val cache = QueryResultCache()
 
-    fun show(activity: AppCompatActivity, source: () -> QuerySource = ::QueryNetwork): LargeEditorSheet = with(activity) {
+    fun show(activity: AppCompatActivity, source: () -> QuerySource = { QueryNetwork { (activity as? MainActivity)?.connection?.service } }): LargeEditorSheet = with(activity) {
         val primary = getColorAttr(androidx.appcompat.R.attr.colorPrimary)
         val detect = QueryAction(this, primary).apply { display("检测") }
         val sheet = LargeEditorSheet(this, R.string.ip_query_title, null, alwaysExpanded = true, headerActions = detect)
@@ -91,6 +91,7 @@ internal object IpQueryDialog {
                     if (it.rows.isNotEmpty()) save(it)
                 }, { ip, result ->
                     slots[ip]?.invoke(result)
+                    if (result != null) save(lookup.snapshot())
                 })
                 val completed = lookup.snapshot()
                 if (completed.rows.isNotEmpty()) save(completed)
@@ -112,7 +113,7 @@ internal object IpQueryDialog {
             if (cached != null) render(exit, target.selfTitle, cached) else {
                 fun finish(s: ReportSection) { data.exit = s.takeIf { it.isCompleteAttribution() }; render(exit, target.selfTitle, s) }
                 exit.message(target.selfTitle, "查询中…")
-                tasks.run("exit", { finish(ReportSection(notes = listOf("本次检测失败（查询失败或超时）"))) }) {
+                tasks.run("exit", 23_000L, { finish(ReportSection(notes = listOf("本次检测失败（查询失败或超时）"))) }) {
                     val addr = target.report(null); currentCoroutineContext().ensureActive()
                     finish(if (addr == null) ReportSection(notes = listOf("本次未取得地址报告")) else
                         ReportSection(rows = listOf(ReportRow(addr.ip, attribution = addr))))
