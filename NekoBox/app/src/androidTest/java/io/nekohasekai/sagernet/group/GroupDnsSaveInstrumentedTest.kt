@@ -100,6 +100,38 @@ class GroupDnsSaveInstrumentedTest {
         }
     }
 
+    @Test fun typedDnsAndHostsSurviveManagerSaveAndDaoReload() = runBlocking(Dispatchers.IO) {
+        val groups = SagerDatabase.groupDao
+        val id = groups.createGroup(ProxyGroup(name = "Manual group resolver fixture"))
+        try {
+            val dns = """
+                proxy-server-nameserver: [tcp://resolver.example:8080]
+                proxy-server-nameserver-policy: {'+.video.example': [https://dns1.example/dns-query, https://192.0.2.10/dns-query, https://192.0.2.11/dns-query]}
+            """.trimIndent()
+            val hosts = "node.example: edge.example\nedge.example: cdn.video.example"
+            fun open(group: ProxyGroup) = GroupDnsEditorDraft(group.dohOverride, group.dohOverride.orEmpty(),
+                group.dohEnabled, group.hostsOverride, group.hostsOverride.orEmpty())
+            val draft = open(requireNotNull(groups.getById(id)))
+            draft.doh.edit(dns)
+            draft.hosts.edit(hosts)
+            GroupDnsManagement.save(id, draft.doh.overrideChange, draft.enabledChange, draft.hosts.overrideChange)
+
+            val saved = requireNotNull(groups.getById(id))
+            val reopened = open(saved)
+            assertEquals(dns, reopened.doh.text)
+            assertEquals(hosts, reopened.hosts.text)
+            assertFalse(reopened.hasChanges)
+            val policy = AndroidConfigBuildEnvironment.scopedDoh(saved)
+            assertEquals(listOf("tcp://resolver.example:8080"), policy.servers)
+            assertEquals(listOf("https://dns1.example/dns-query", "https://192.0.2.10/dns-query",
+                "https://192.0.2.11/dns-query"), policy.serverRules.getValue("+.video.example"))
+            assertEquals("cdn.video.example", GroupHostMapping.dialAddress("node.example",
+                AndroidConfigBuildEnvironment.groupHosts(saved)))
+        } finally {
+            groups.deleteById(id)
+        }
+    }
+
     @Test fun saveAndReimportPreserveExplicitChoicesAndClear() = runBlocking(Dispatchers.IO) {
         val groups = SagerDatabase.groupDao
         val id = groups.createGroup(ProxyGroup(name = "DNS save fixture", type = GroupType.SUBSCRIPTION,
