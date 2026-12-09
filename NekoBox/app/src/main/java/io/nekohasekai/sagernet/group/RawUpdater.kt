@@ -189,7 +189,7 @@ object RawUpdater : GroupUpdater() {
                 // YAML options, never extra nodes. Keep a matching original YAML verbatim.
                 val links = retained?.let { SubscriptionEditorFormat.storedLinks(stored.content) }
                 val draft = if (links == null) SubscriptionEditorFormat.Draft(yaml, SubscriptionEditorFormat.Format.YAML) else {
-                    val opened = SubscriptionEditorFormat.open(links, retained)
+                    val opened = SubscriptionEditorFormat.openLinks(links, retained)
                     if (opened.format == SubscriptionEditorFormat.Format.YAML) opened
                     else SubscriptionEditorFormat.prepare(opened)
                 }
@@ -214,7 +214,7 @@ object RawUpdater : GroupUpdater() {
         // A saved draft owns its recorded IDs only. Never adopt unrelated rows on reopen.
         if (oldLinks != null && stored != null && (stored.ownedProfileIds.isNotEmpty() ||
                 stored.userAgent == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)) {
-            return EditableGroupConfig(group, stored, SubscriptionEditorFormat.open(oldLinks, sideband))
+            return EditableGroupConfig(group, stored, SubscriptionEditorFormat.openLinks(oldLinks, sideband))
         }
         val recovered = RecoveredGroupConfig.from(profiles,
             preserveNativeGraph = stored == null && group.type == GroupType.BASIC, retained = sideband)
@@ -222,7 +222,8 @@ object RawUpdater : GroupUpdater() {
         val canSave = canReplaceSource && (recovered != null || profiles.isEmpty() &&
             (oldLinks != null || group.type == GroupType.SUBSCRIPTION && group.subscription != null))
         val text = recovered?.content ?: oldLinks.orEmpty()
-        val draft = SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC)
+        val draft = if (recovered == null && oldLinks != null) SubscriptionEditorFormat.openLinks(oldLinks, sideband)
+            else SubscriptionEditorFormat.open(text, sideband, preserveJsonGraph = group.type == GroupType.BASIC)
         return EditableGroupConfig(group, stored, draft,
             canSave, recovered = recovered != null,
             recoveredRevision = if (recovered != null && canSave) RecoveredGroupConfig.revision(group, profiles) else null,

@@ -34,6 +34,17 @@ class EditorSourceNormalizationTest {
         assertTrue(runCatching { SubscriptionEditorFormat.open(source + "broken row") }.isFailure)
     }
 
+    @Test fun cachedLinksKeepLiteralFragmentsAndValidateLegacyRows() = runBlocking {
+        val portable = "socks5://proxy.example:1080#SN://literal"
+        val cached = requireNotNull(SubscriptionEditorFormat.storedLinks(portable.encodeUtf8().base64()))
+        val draft = SubscriptionEditorFormat.openLinks(cached, null)
+        assertSame(cached, draft.text)
+        for (scheme in listOf("sn", "sN", "Sn", "SN")) {
+            val broken = "$portable\n$scheme://missing-type?not-a-payload"
+            assertTrue(runCatching { SubscriptionEditorFormat.openLinks(broken, null) }.isFailure)
+        }
+    }
+
     @Test fun incompatibleRecordChangesTheWholeFormatWithoutLosingSiblingsOrMetadata() = runBlocking {
         val raw = "anytls://token@fixture.example:8443#First"
         val pinned = (parseConfigNodeLinks(raw).single() as AnyTLSBean).apply {

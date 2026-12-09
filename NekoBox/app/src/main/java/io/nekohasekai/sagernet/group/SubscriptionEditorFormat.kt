@@ -226,9 +226,21 @@ internal object SubscriptionEditorFormat {
     // documents containing a legacy envelope, and keep all other records verbatim when possible.
     private val commentOrEnvelope = Regex("""(?im)^[^\S\r\n]*#[^\r\n]*|(?<!\S)(sn://\S+)""")
 
-    private suspend fun openLinks(text: String, retained: String?): Draft {
+    // The alphabetic prefix is case-insensitive. Search the literal suffix with String.indexOf
+    // so ordinary multi-MiB documents need no case folding at each character.
+    private fun hasEnvelopePrefix(text: String, suffix: String): Boolean {
+        var i = text.indexOf(suffix)
+        while (i >= 0) {
+            if (i > 0 && text[i - 1].equals('s', ignoreCase = true)) return true
+            i = text.indexOf(suffix, i + suffix.length)
+        }
+        return false
+    }
+
+    /** Open an already bounded link document (including decoded [storedLinks] results). */
+    internal suspend fun openLinks(text: String, retained: String?): Draft {
         val draft = Draft(text, Format.LINKS, retained)
-        if (!text.contains("sn://", ignoreCase = true)) return draft
+        if (!hasEnvelopePrefix(text, "n://") && !hasEnvelopePrefix(text, "N://")) return draft
         val plain = text.removePrefix("\uFEFF")
         var copied = 0
         val result = StringBuilder()
