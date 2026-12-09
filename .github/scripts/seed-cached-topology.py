@@ -10,7 +10,7 @@ adb = ['adb', '-s', os.environ.get('ADB_SERIAL', 'emulator-5554')]
 def run(*args, **kwargs):
     return subprocess.run(adb + list(args), check=True, **kwargs)
 assert subprocess.check_output(adb + ['shell', 'getprop', 'ro.kernel.qemu']).strip() == b'1'
-pkg = 'moe.nb4a.oh5uosnvh.mg'
+pkg = os.environ['FIXTURE_PACKAGE']
 run('root')
 run('wait-for-device')
 run('shell', 'am', 'force-stop', pkg)

@@ -320,6 +320,7 @@ jobs:
           test "${#delivery_apks[@]}" -gt 0
           for apk in "${delivery_apks[@]}"; do
             "$aapt" dump badging "$apk" > "checksums/$(basename "$apk").badging.txt"
+            grep -Fq "package: name='mod.nb4a.mg'" "checksums/$(basename "$apk").badging.txt"
             LC_ALL=C "$apksigner" verify --verbose --print-certs "$apk" > "checksums/$(basename "$apk").signature.txt"
           done
           md5sum "${delivery_apks[@]}" > checksums/MD5SUMS.txt

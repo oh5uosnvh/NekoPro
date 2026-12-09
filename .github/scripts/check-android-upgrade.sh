@@ -14,7 +14,16 @@ new_apk=${2:-NekoBox/app/build/outputs/apk/oss/release/NekoBox-${expected_versio
 # later CI runs may pass a previous MG release as the first argument.
 old_apk=${1:-$new_apk}
 pkg=$(grep -E '^PACKAGE_NAME=' NekoBox/nb4a.properties | cut -d= -f2- | tr -d '\r\n ')
-activity=$pkg/io.nekohasekai.sagernet.ui.MainActivity
+main_class=io.nekohasekai.sagernet.ui.MainActivity
+# The pinned historical MG release predates the permanent application ID.
+old_pkg=$pkg
+if [[ $old_apk != "$new_apk" ]]; then
+  aapt="${ANDROID_HOME:?}/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt"
+  badging=$("$aapt" dump badging "$old_apk")
+  old_pkg=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")
+  [[ -n $old_pkg ]]
+fi
+activity=$old_pkg/$main_class
 marker=NekoPro-Upgrade-Smoke
 
 export ADB_SERIAL=$serial
@@ -82,9 +91,56 @@ read -r x y <<< "$(wait_for_view resource-id android:id/button1)"
 wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
 
 # Seed a completed cache on the disposable emulator; this is UI evidence, not a live probe.
-python3 .github/scripts/seed-cached-topology.py
+FIXTURE_PACKAGE="$old_pkg" python3 .github/scripts/seed-cached-topology.py
 
-# Keep the same application data directory: never uninstall or use pm clear.
+# Android keeps each package's database private. Exercise the app's real JSON
+# export/import across identities before checking signed in-place reinstall.
+if [[ $old_pkg != "$pkg" ]]; then
+  "${adb_cmd[@]}" shell am start -W -n "$activity"
+  tap_view content-desc 'Navigation menu'
+  tap_view text 'Tools'
+  tap_view content-desc 'Backup'
+  # Old releases differ in which sections default to checked.
+  for section in backup_configurations backup_rules backup_settings; do
+    id="$old_pkg:id/$section"
+    wait_for_view resource-id "$id" >/dev/null
+    checked=$(ui_dump | python3 -c 'import sys, xml.etree.ElementTree as E; print(next(n.get("checked") for n in E.parse(sys.stdin).iter("node") if n.get("resource-id") == sys.argv[1]))' "$id")
+    if [[ $checked == false ]]; then tap_view resource-id "$id"; fi
+  done
+  tap_view resource-id "$old_pkg:id/action_share"
+  # Transfer only the synthetic backup prepared by the old release's share UI.
+  # seed-cached-topology already enabled root on this CI emulator.
+  backup_dir="/data/user/0/$old_pkg/cache/share_backup"
+  export_file=''
+  for ((i=0; i<25; i++)); do
+    export_file=$("${adb_cmd[@]}" shell ls "$backup_dir" 2>/dev/null | tr -d '\r') || :
+    [[ $export_file == nekobox_backup_*.json ]] && break
+    sleep .2
+  done
+  [[ $export_file == nekobox_backup_*.json && $export_file != */* ]]
+  filename=MG-migration.json
+  destination=/sdcard/Download/$filename
+  "${adb_cmd[@]}" shell cp "$backup_dir/$export_file" "$destination"
+  "${adb_cmd[@]}" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$destination" >/dev/null
+  "${adb_cmd[@]}" shell am force-stop "$old_pkg"
+  activity=$pkg/$main_class
+  "${adb_cmd[@]}" install -g "$new_apk"
+  "${adb_cmd[@]}" shell am start -W -n "$activity"
+  tap_view content-desc 'Navigation menu'
+  tap_view text 'Tools'
+  tap_view content-desc 'Backup'
+  tap_view resource-id "$pkg:id/action_import_file"
+  tap_view content-desc 'Show roots'
+  tap_view text 'Downloads'
+  tap_view text "$filename"
+  tap_view resource-id "$pkg:id/backup_rules"
+  tap_view resource-id "$pkg:id/backup_settings"
+  tap_view resource-id android:id/button1
+  wait_for_view text "$marker" >/dev/null
+  wait_for_view text 'Legacy-XHTTP-Smoke' >/dev/null
+  printf 'Migrated the old signed app backup into %s with both fixtures present.\n' "$pkg"
+fi
+export FIXTURE_PACKAGE=$pkg
 "${adb_cmd[@]}" shell am force-stop "$pkg"
 "${adb_cmd[@]}" install -r -g "$new_apk"
 package_info=$("${adb_cmd[@]}" shell dumpsys package "$pkg")

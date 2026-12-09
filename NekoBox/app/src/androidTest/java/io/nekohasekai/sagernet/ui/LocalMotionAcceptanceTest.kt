@@ -129,7 +129,7 @@ class LocalMotionAcceptanceTest {
     private fun fixtureDirectory(name: String): File {
         assumeTrue(InstrumentationRegistry.getArguments().getString("nekoLocalAcceptance") == name)
         val context = instrumentation.targetContext
-        check(context.packageName.endsWith(".debug") || context.packageName.endsWith(".acceptance"))
+        check(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
         return File(context.filesDir, "motion-acceptance/$name")
     }
 

@@ -20,7 +20,7 @@ fail_focus() {
     fail "$@"
 }
 
-pkg=moe.nb4a.oh5uosnvh.mg.debug
+pkg=mod.nb4a.mg
 namespace=io.nekohasekai.sagernet
 main="$pkg/$namespace.ui.MainActivity"
 runner="$namespace.utils.ForegroundCrashProbe"

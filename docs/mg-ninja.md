@@ -1,6 +1,6 @@
 # Neko Pro MG: Ninja and private-protocol integration
 
-This fork builds an independently signed Android app (`moe.nb4a.oh5uosnvh.mg`).
+This fork builds an independently signed Android app (`mod.nb4a.mg`).
 It can coexist with the upstream app; it is not an in-place upgrade of the
 upstream signing identity. Export/import profiles explicitly when migrating.
 

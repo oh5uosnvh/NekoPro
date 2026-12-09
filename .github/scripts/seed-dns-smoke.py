@@ -8,7 +8,7 @@ import subprocess
 
 adb = ["adb", "-s", os.environ["ADB_SERIAL"]]
 assert subprocess.check_output(adb + ["shell", "getprop", "ro.kernel.qemu"]).strip() == b"1"
-pkg = "moe.nb4a.oh5uosnvh.mg"
+pkg = os.environ['FIXTURE_PACKAGE']
 app = f"/data/user/0/{pkg}"
 
 

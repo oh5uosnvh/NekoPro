@@ -24,7 +24,7 @@ bash NekoBox/gradlew -p NekoBox :app:installOssDebug :app:installOssDebugAndroid
     bash .github/scripts/check-crash-share.sh --disposable-emulator || crash_status=$?
 
 # Both A/B test exits live inside this disposable emulator.
-adb -s "$ANDROID_SERIAL" shell appops set moe.nb4a.oh5uosnvh.mg.debug ACTIVATE_VPN allow
+adb -s "$ANDROID_SERIAL" shell appops set mod.nb4a.mg ACTIVATE_VPN allow
 
 instrumentation_status=0
 extra=io.nekohasekai.sagernet.ui.BackupImportModeInstrumentedTest
@@ -65,7 +65,7 @@ bash .github/scripts/check-editor-perf.sh "$1,$extra" || instrumentation_status=
 if (( instrumentation_status != 0 )); then
   evidence="${EDITOR_PERF_OUT:-${RUNNER_TEMP:-/tmp}/editor-perf}"
   mkdir -p "$evidence"
-  debug_pkg=moe.nb4a.oh5uosnvh.mg.debug
+  debug_pkg=mod.nb4a.mg
   report_dir=no_backup/crash-reports
   # The foreground handler may restart the process before AndroidRuntime logs it.
   # This disposable emulator uses fixtures only; app-generated traces omit messages.
@@ -94,7 +94,13 @@ bash NekoBox/gradlew -p NekoBox :app:connectedOssDebugAndroidTest --no-daemon \
 upgrade_status=0
 case "$GITHUB_REF" in
   refs/heads/feat/*|refs/heads/main|refs/tags/v*)
-    bash .github/scripts/check-android-upgrade.sh "$2" || upgrade_status=$?
+    # Debug and release now have the same application ID and different signing keys.
+    # Remove only the disposable debug fixture before exercising both signed apps.
+    if adb -s "$ANDROID_SERIAL" uninstall mod.nb4a.mg; then
+      bash .github/scripts/check-android-upgrade.sh "$2" || upgrade_status=$?
+    else
+      upgrade_status=1
+    fi
     ;;
 esac
 

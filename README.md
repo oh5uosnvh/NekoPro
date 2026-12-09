@@ -30,7 +30,7 @@ NekoPro 是一个独立维护、面向 Android 的个人代理客户端开源派
 - AnyTLS、VMess、VLESS、Trojan、Shadowsocks、ShadowTLS
 - Hysteria 1/2、TUIC、SSH、SOCKS、WireGuard (Endpoint) 等
 - 带三层免密认证的 Clash API 与双内置离线仪表板（默认 **MetaCubeXD `v1.278.0`** + 一键零重载切换 **Yacd-meta `v0.8.0`**）
-- Android 包名：`moe.nb4a.siu`
+- Android 包名：`mod.nb4a.mg`
 
 ## 当前版本
 
