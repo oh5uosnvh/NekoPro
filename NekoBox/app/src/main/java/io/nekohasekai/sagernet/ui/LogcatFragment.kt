@@ -20,6 +20,7 @@ import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.utils.CrashReports
 import io.nekohasekai.sagernet.utils.CreateLocalCrashReport
 import io.nekohasekai.sagernet.widget.ListListener
+import io.nekohasekai.sagernet.widget.NoTooltipToolbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +61,7 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
         super.onViewCreated(view, savedInstanceState)
         toolbar.setTitle(R.string.menu_log)
 
+        (toolbar as NoTooltipToolbar).useAnimatedOverflow()
         toolbar.inflateMenu(R.menu.logcat_menu)
         toolbar.setOnMenuItemClickListener(this)
 

@@ -25,6 +25,7 @@ import io.nekohasekai.sagernet.database.SagerDatabase
 import io.nekohasekai.sagernet.databinding.LayoutEmptyRouteBinding
 import io.nekohasekai.sagernet.databinding.LayoutRouteItemBinding
 import io.nekohasekai.sagernet.ktx.*
+import io.nekohasekai.sagernet.widget.NoTooltipToolbar
 import io.nekohasekai.sagernet.widget.applyManagementListInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -156,6 +157,7 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
         view.applyManagementListInsets(requireActivity().findViewById(R.id.vpn_control_bar))
         toolbar.setTitle(R.string.menu_route)
         toolbar.menu.clear()
+        (toolbar as NoTooltipToolbar).useAnimatedOverflow()
         toolbar.inflateMenu(R.menu.add_route_menu)
         toolbar.setOnMenuItemClickListener(this)
 

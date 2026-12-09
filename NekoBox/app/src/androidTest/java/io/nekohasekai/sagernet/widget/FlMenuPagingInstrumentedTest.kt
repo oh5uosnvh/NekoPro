@@ -6,11 +6,14 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MenuItem
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
+import androidx.appcompat.widget.ActionMenuView
+import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,6 +26,86 @@ import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class FlMenuPagingInstrumentedTest {
+    @Test fun toolbarOverflowUsesTheAllocatedRowsAndDispatchesOnlyAfterExit() {
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            for ((resource, selectedId, movableId) in listOf(
+                Triple(R.menu.logcat_menu, R.id.action_export_crash, R.id.action_refresh),
+                Triple(R.menu.add_route_menu, R.id.action_manage_assets, R.id.action_new_route),
+            )) {
+                lateinit var toolbar: NoTooltipToolbar
+                lateinit var anchor: View
+                lateinit var popup: FlMenuPopup
+                val delivered = mutableListOf<MenuItem>()
+                scenario.onActivity { host ->
+                    toolbar = NoTooltipToolbar(host).apply {
+                        useAnimatedOverflow()
+                        inflateMenu(resource)
+                        setOnMenuItemClickListener { item ->
+                            assertFalse(popup.isShowing)
+                            delivered.add(item)
+                            true
+                        }
+                    }
+                    host.setContentView(FrameLayout(host).apply {
+                        addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+                    })
+                }
+                await(scenario) { toolbar.isLaidOut && toolbar.hasWindowFocus() }
+                scenario.onActivity {
+                    anchor = toolbar.children.filterIsInstance<ActionMenuView>().single().children.single {
+                        (it.layoutParams as ActionMenuView.LayoutParams).isOverflowButton
+                    }
+                    assertTrue(anchor.performClick())
+                    popup = requireNotNull(toolbar.overflowPopup)
+                    assertFalse(toolbar.isOverflowMenuShowing)
+                    assertTrue(anchor.performClick())
+                    assertSame(popup, toolbar.overflowPopup)
+                    assertEquals(0f, popup.visibleMenu.alpha, 0f)
+                    for (index in 0 until toolbar.menu.size()) {
+                        val id = toolbar.menu.getItem(index).itemId
+                        assertEquals(toolbar.findViewById<View>(id) == null,
+                            popup.visibleMenu.findViewById<View>(id) != null)
+                    }
+                }
+                await(scenario) { popup.visibleMenu.isLaidOut && popup.visibleMenu.scaleX == 1f }
+                scenario.onActivity {
+                    val row = popup.visibleMenu.findViewById<View>(selectedId)
+                    row.performClick()
+                    row.performClick()
+                    if (toolbar.context.motionEnabled()) {
+                        assertTrue(popup.isShowing)
+                        assertTrue(delivered.isEmpty())
+                    }
+                }
+                await(scenario) { toolbar.overflowPopup == null }
+                scenario.onActivity {
+                    assertSame(toolbar.menu.findItem(selectedId), delivered.single())
+                    toolbar.menu.findItem(movableId).apply {
+                        setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+                        isEnabled = false
+                    }
+                    toolbar.menu.findItem(selectedId).isVisible = false
+                }
+                await(scenario) { !toolbar.isLayoutRequested && toolbar.findViewById<View>(movableId) == null }
+                scenario.onActivity {
+                    assertTrue(anchor.performClick())
+                    popup = requireNotNull(toolbar.overflowPopup)
+                    assertNull(popup.visibleMenu.findViewById<View>(selectedId))
+                    val disabled = popup.visibleMenu.findViewById<View>(movableId)
+                    assertFalse(disabled.isEnabled)
+                    disabled.performClick()
+                }
+                await(scenario) { popup.visibleMenu.isLaidOut && popup.visibleMenu.scaleX == 1f }
+                scenario.onActivity {
+                    popup.visibleMenu.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+                    if (toolbar.context.motionEnabled()) assertTrue(popup.isShowing)
+                }
+                await(scenario) { toolbar.overflowPopup == null }
+                scenario.onActivity { assertEquals(1, delivered.size) }
+            }
+        }
+    }
+
     @Test fun quickGroupExportPageDispatchesTheChosenFormat() {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var anchor: View
