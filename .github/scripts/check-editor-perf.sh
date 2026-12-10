@@ -14,9 +14,10 @@ if [[ -n ${1:-} ]]; then class="$class,$1"; fi
 status=0
 bash NekoBox/gradlew -p NekoBox :app:connectedOssDebugAndroidTest --no-daemon \
     "-Pandroid.testInstrumentationRunnerArguments.class=$class" || status=$?
-adb logcat -d -T "$start" -v raw -s 'EditorPerf:I' '*:S' > "$log" || {
-    if (( status == 0 )); then status=1; fi
-}
+# UTP snapshots logcat per test. A long suite can overwrite earlier measurements
+# in the device ring buffer before the Gradle command returns.
+results=NekoBox/app/build/outputs/androidTest-results/connected
+python3 .github/scripts/collect-editor-perf.py "$results" > "$log"
 cat "$log"
 if (( status != 0 )); then
     adb logcat -d -T "$start" -v threadtime -s 'NekoCrashTrace:E' '*:S' > "$evidence/debug-crash-traces.log" || :
