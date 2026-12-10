@@ -204,6 +204,15 @@ class Pre26PreferenceAppearanceTest {
         val toggle = views.getValue("@+id/enable")
         assertEquals("@style/RouteCardElevated", card.getAttribute("style"))
         assertEquals("4dp", card.getAttributeNS(android, "layout_margin"))
+        val routeStyle = xml("values/route_unified.xml").elements("style")
+            .single { it.getAttribute("name") == "RouteCardElevated" }
+        val routeItems = routeStyle.elements("item").associate { it.getAttribute("name") to it.textContent.trim() }
+        assertEquals("@dimen/day_card_elevation", routeItems["cardElevation"])
+        assertEquals("@dimen/ui_unified_card_radius", routeItems["cardCornerRadius"])
+        assertEquals("@color/pre26_card_surface", routeItems["cardBackgroundColor"])
+        val warning = xml("layout/layout_empty_route.xml")
+        assertEquals(card.getAttribute("style"), warning.getAttribute("style"))
+        assertEquals(card.getAttributeNS(android, "layout_margin"), warning.getAttributeNS(android, "layout_margin"))
         assertEquals("bottom", (toggle.parentNode as Element).getAttributeNS(android, "gravity"))
         assertEquals("2dp", toggle.getAttributeNS(android, "layout_marginBottom"))
         assertEquals("12dp", outbound.getAttributeNS(android, "layout_marginBottom"))

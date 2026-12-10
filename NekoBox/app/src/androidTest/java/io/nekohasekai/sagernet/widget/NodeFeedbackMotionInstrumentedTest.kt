@@ -32,6 +32,41 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 26)
 class NodeFeedbackMotionInstrumentedTest {
+    @Test fun addressGlyphsKeepTheirProportionsWhileTheRowResizes() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val endpoint = "192.0.2.177:10000"
+            val context = instrumentation.targetContext
+            val rowHeight = context.resources.getDimensionPixelSize(
+                io.nekohasekai.sagernet.R.dimen.profile_card_address_row_height,
+            )
+            val label = EndpointTextView(context).apply {
+                text = endpoint
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, rowHeight / 2f)
+            }
+            fun drawAtHeight(height: Int) {
+                val width = rowHeight * 10
+                label.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                label.layout(0, 0, width, height)
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                try {
+                    label.draw(Canvas(bitmap))
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            drawAtHeight(rowHeight)
+            assertEquals(1f, label.renderedScale, 0f)
+            drawAtHeight(rowHeight / 3)
+            assertEquals(1f, label.renderedScale, 0f)
+            assertEquals(endpoint, label.renderedLayout?.text?.toString())
+            assertEquals(endpoint, label.text.toString())
+        }
+    }
+
     @Test fun addressHeightFinishesBeforeFadeAndPrivacyClearsImmediately() = withMotion {
         ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var motion: NodeAddressMotion

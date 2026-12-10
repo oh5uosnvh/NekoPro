@@ -11,6 +11,7 @@ import android.text.TextPaint
 import android.util.AttributeSet
 import android.view.Gravity
 import androidx.appcompat.widget.AppCompatTextView
+import io.nekohasekai.sagernet.R
 
 /**
  * Read-only endpoint label. Text remains the full source (including accessibility),
@@ -35,7 +36,7 @@ class EndpointTextView @JvmOverloads constructor(
         private set
     internal var renderedY = 0f
         private set
-    internal var renderedVerticalScale = 1f
+    internal var renderedScale = 1f
         private set
 
     init {
@@ -121,28 +122,29 @@ class EndpointTextView @JvmOverloads constructor(
         val label = fittedLayout ?: return
         label.paint.color = currentTextColor
         label.paint.drawableState = drawableState
-        // The parent address row is intentionally 24dp. Cap the exceptional
-        // large-font rendering to this real row height rather than let its
-        // ancestors clip the top/bottom of the port glyphs.
-        val parentHeight = (parent as? android.view.View)?.height?.takeIf { it > 0 } ?: height
-        val contentHeight = (minOf(height, parentHeight) - compoundPaddingTop - compoundPaddingBottom).coerceAtLeast(0)
-        if (contentHeight == 0) return
-        val verticalScale = minOf(1f, (contentHeight - 1).coerceAtLeast(1) / verticalExtent)
-        val drawnHeight = verticalExtent * verticalScale
+        val verticalPadding = compoundPaddingTop + compoundPaddingBottom
+        val visibleHeight = height - verticalPadding
+        if (visibleHeight <= 0) return
+        // The row animates its height. Keep the label laid out against its
+        // full height and clip to the current frame without squeezing glyphs.
+        val rowHeight = resources.getDimensionPixelSize(R.dimen.profile_card_address_row_height)
+        val contentHeight = maxOf(height, rowHeight) - verticalPadding
+        val scale = minOf(drawingScale, (contentHeight - 1).coerceAtLeast(1) / verticalExtent)
+        val drawnHeight = verticalExtent * scale
         val top = when (gravity and Gravity.VERTICAL_GRAVITY_MASK) {
             Gravity.CENTER_VERTICAL -> compoundPaddingTop + (contentHeight - drawnHeight).coerceAtLeast(0f) / 2f
             Gravity.BOTTOM -> compoundPaddingTop + (contentHeight - drawnHeight).coerceAtLeast(0f)
             else -> compoundPaddingTop.toFloat()
         }
-        renderedX = compoundPaddingLeft + leftInkInset * drawingScale
-        renderedY = top + topInkInset * verticalScale
-        renderedVerticalScale = verticalScale
+        renderedX = compoundPaddingLeft + leftInkInset * scale
+        renderedY = top + topInkInset * scale
+        renderedScale = scale
         val checkpoint = canvas.save()
         try {
             canvas.clipRect(compoundPaddingLeft, compoundPaddingTop,
-                width - compoundPaddingRight, compoundPaddingTop + contentHeight)
+                width - compoundPaddingRight, compoundPaddingTop + visibleHeight)
             canvas.translate(compoundPaddingLeft.toFloat(), top)
-            canvas.scale(drawingScale, verticalScale)
+            canvas.scale(scale, scale)
             canvas.translate(leftInkInset, topInkInset)
             label.draw(canvas)
         } finally {
@@ -152,5 +154,4 @@ class EndpointTextView @JvmOverloads constructor(
 
     /** Actual last rendered layout, for pixel-boundary regression assertions. */
     internal val renderedLayout: Layout? get() = fittedLayout
-    internal val renderedScale: Float get() = drawingScale
 }
