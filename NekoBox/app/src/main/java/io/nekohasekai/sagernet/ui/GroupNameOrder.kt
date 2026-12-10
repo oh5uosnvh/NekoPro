@@ -34,11 +34,11 @@ internal object GroupNameOrder {
         val matches = List(terms.size) { ArrayList<T>() }
         for (row in rows) {
             checkActive()
-            val label = name(row)
+            val label = SearchableName(name(row))
             val first = terms.indices.firstOrNull { index ->
                 val pattern = patterns[index]
-                if (pattern == null) label.contains(terms[index], ignoreCase = true)
-                else matchesSafely(pattern, label)
+                if (pattern == null) label.contains(terms[index])
+                else label.matches(pattern)
             }
             if (first != null) matches[first].add(row)
         }
@@ -78,30 +78,6 @@ internal object GroupNameOrder {
         add(query.substring(start).trim())
     }.filter { it.isNotEmpty() }.distinct()
 
-    /** Keep pathological expressions from doing unbounded backtracking on the UI thread. */
-    private fun matchesSafely(regex: Regex, label: String): Boolean = try {
-        regex.containsMatchIn(BoundedLabel(label))
-    } catch (_: RegexWorkLimit) {
-        false
-    } catch (_: StackOverflowError) {
-        false
-    }
-
-    private object RegexWorkLimit : RuntimeException() {
-        // The four-argument constructor is unavailable on Android 5 and 6.
-        override fun fillInStackTrace(): Throwable = this
-    }
-    private class BoundedLabel(private val text: String, private var left: Int = 8192) : CharSequence {
-        override val length: Int get() = text.length
-        override fun get(index: Int): Char {
-            if (--left < 0) throw RegexWorkLimit
-            return text[index]
-        }
-        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
-            BoundedLabel(text.substring(startIndex, endIndex), left)
-        override fun toString(): String = text
-    }
-
     /** Put the search sections at the first hit, keeping all other groups in original order. */
     fun <T> stackMatches(source: List<T>, sections: List<Cluster<T>>): List<T> {
         val ordered = sections.flatMap { it.members }
@@ -109,6 +85,25 @@ internal object GroupNameOrder {
         val first = source.indexOfFirst { it in selected }
         if (first < 0) return source
         return source.take(first) + ordered + source.drop(first).filterNot { it in selected }
+    }
+
+    /** Render runs in the proposed save order. Unmatched runs need their own heading,
+     * including when they occur between two families or after the last family. */
+    fun <T> previewText(ordered: List<T>, sections: List<Cluster<T>>, unclassified: String, name: (T) -> String): String {
+        val membership = HashMap<T, Cluster<T>>()
+        for (section in sections) section.members.forEach { membership[it] = section }
+        return buildString {
+            var previous: Cluster<T>? = null
+            for (row in ordered) {
+                val section = membership[row]
+                if (isEmpty() || section !== previous) {
+                    if (isNotEmpty()) appendLine()
+                    appendLine(section?.label ?: unclassified)
+                }
+                appendLine("  · ${name(row)}")
+                previous = section
+            }
+        }.trimEnd('\n')
     }
 
     /** A drag or classification on the normal page permutes only its visible slots. */

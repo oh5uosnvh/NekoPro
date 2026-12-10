@@ -20,22 +20,21 @@ internal object NodeNameSearch {
             } catch (_: StackOverflowError) {
                 null
             }
-            { fields: List<String> ->
+            { fields: List<SearchableName> ->
                 // Quoted requirements describe the node name, not its server address or protocol.
                 val candidates = if (required.isEmpty()) fields else fields.take(1)
                 val matches = when {
-                    regex != null -> candidates.any { field ->
-                        try { regex.containsMatchIn(Bounded(field)) }
-                        catch (_: WorkLimit) { false }
-                        catch (_: StackOverflowError) { false }
-                    }
+                    regex != null -> candidates.any { it.matches(regex) }
                     pattern.isEmpty() -> required.isNotEmpty()
-                    else -> candidates.any { it.contains(pattern, ignoreCase = true) }
+                    else -> candidates.any { it.contains(pattern) }
                 }
-                matches && required.all { term -> candidates.any { it.contains(term, ignoreCase = true) } }
+                matches && required.all { term -> candidates.any { it.contains(term) } }
             }
         }
-        return { fields -> branches.any { it(fields) } }
+        return { fields ->
+            val names = fields.map(::SearchableName)
+            branches.any { it(names) }
+        }
     }
 
     private fun split(query: String): List<String> = buildList {
@@ -91,22 +90,5 @@ internal object NodeNameSearch {
         // An unfinished quote is treated as a literal AND term while typing.
         quote?.toString()?.takeIf(String::isNotBlank)?.let(quoted::add)
         return plain.toString().trim() to quoted
-    }
-
-    private object WorkLimit : RuntimeException() {
-        override fun fillInStackTrace(): Throwable = this
-    }
-
-    private class Budget(var left: Int = 8192)
-
-    private class Bounded(private val value: String, private val budget: Budget = Budget()) : CharSequence {
-        override val length get() = value.length
-        override fun get(index: Int): Char {
-            if (--budget.left < 0) throw WorkLimit
-            return value[index]
-        }
-        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
-            Bounded(value.substring(startIndex, endIndex), budget)
-        override fun toString() = value
     }
 }

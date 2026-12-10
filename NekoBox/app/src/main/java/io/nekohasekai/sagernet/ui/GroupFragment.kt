@@ -800,13 +800,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
                 .show()
             return
         }
-        val leaderLabels = families.associate { it.members.first().first to it.label }
-        val preview = buildString {
-            for ((id, name) in ordered) {
-                leaderLabels[id]?.let { if (isNotEmpty()) appendLine(); appendLine(it) }
-                appendLine("  · $name")
-            }
-        }.trimEnd()
+        val preview = GroupNameOrder.previewText(ordered, families, getString(R.string.group_search_unclassified)) { it.second }
         hideSearchKeyboard(input)
         classificationPreview = MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.group_search_classify)

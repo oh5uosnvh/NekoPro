@@ -6,97 +6,63 @@ import java.util.Locale
 /** Name-family ordering adapted from the NekoBox-UI pre26 GroupClassification. */
 internal object GroupClassification {
     private data class NameSignature(
+        val exact: String,
+        val exactEligible: Boolean,
         val folded: String,
         val family: String,
-        val letters: Int,
-        val han: Int,
+        val latinEligible: Boolean,
     )
 
-    private fun compact(value: String): String =
-        Normalizer.normalize(value.trim(), Normalizer.Form.NFKC)
-            .lowercase(Locale.ROOT)
-            .filter { it.isLetterOrDigit() }
+    private fun normalized(value: String) =
+        Normalizer.normalize(value.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 
-    /*
-     * Keep the punctuation out of the comparison, but do not use a bag of
-     * characters: a family must have a bounded prefix. NFKC also makes full
-     * width and compatibility forms compare as users expect.
-     */
+    private fun compact(value: String): String = normalized(value).filter { it.isLetterOrDigit() }
+
+    // Split before extracting substrings: adjacent descriptors such as 高速专线
+    // must not produce either a longer generic key or a fragment spanning its words.
+    private val descriptors = Regex("魔改|机场|网络|配置|订阅|直连|检测|备用|节点|自建|聚合|高速|流量|到期|套餐|剩余|专线|加速器?|vpn|cloud|network")
+    private val hanRun = Regex("[\\p{IsHan}]{2,}")
+    private val repeatedLatin = Regex("([a-z])\\1+")
+
+    private val familySuffix = Regex("(vpn|cloud|network|机场|网络|云)$")
+
     private fun signature(name: String): NameSignature {
-        val compact = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC)
-            .lowercase(Locale.ROOT)
-            .filter { it.isLetterOrDigit() }
-        val folded = buildString(compact.length) {
-            var previous = '\u0000'
-            compact.forEach { current ->
-                // Repeated Latin letters are usually decorative name variants
-                // (iku/ikuu/ikuuu). Do not collapse repeated CJK characters.
-                if (current in 'a'..'z' && current == previous) return@forEach
-                append(current)
-                previous = current
-            }
-        }
-        val normalized = Normalizer.normalize(name.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-        val firstToken = normalized.takeWhile { it.isLetterOrDigit() }
-        // Compare descriptive suffix variants even if no bare family spelling
-        // exists in the data. Strip one known generic suffix, not arbitrary text.
-        val family = compact(firstToken)
-            .replace(Regex("(?i)(vpn|cloud|network|机场|网络|云)$"), "")
-            .replace(Regex("([a-z])\\1+"), "$1")
+        val exact = normalized(name)
+        val first = exact.takeWhile { it.isLetterOrDigit() }
+        val family = first.replace(familySuffix, "")
+            .replace(repeatedLatin, "$1")
         return NameSignature(
-            folded = folded,
+            exact = exact,
+            exactEligible = descriptors.replace(exact, "").count(Char::isLetter) >= 2,
+            folded = exact.filter(Char::isLetterOrDigit).replace(repeatedLatin, "$1"),
             family = family,
-            letters = compact.count { it in 'a'..'z' },
-            han = compact.count { it.code in 0x2E80..0x9FFF },
+            latinEligible = family.count { it in 'a'..'z' } >= 2 && !descriptors.containsMatchIn(family),
         )
     }
 
-    private fun meaningful(value: NameSignature): Boolean =
-        value.han >= 2 || value.letters >= 2
-
-    /**
-     * Compare two names directly, rather than linking a graph transitively.
-     * Thus a candidate must match the first name of a family, not merely some
-     * other candidate that happened to be accepted earlier.
-     */
-    private fun related(anchor: NameSignature, candidate: NameSignature): Boolean {
-        if (!meaningful(anchor) || !meaningful(candidate)) return false
-        if (anchor.family.length >= 2 && anchor.family == candidate.family) return true
-        val shorter: String
-        val longer: String
-        if (anchor.folded.length <= candidate.folded.length) {
-            shorter = anchor.folded
-            longer = candidate.folded
-        } else {
-            shorter = candidate.folded
-            longer = anchor.folded
-        }
-        if (shorter.length < 2 || !longer.startsWith(shorter)) return false
-        // A prefix is deliberately bounded by the normalized token. This is
-        // stronger than a shared-character test, while still accepting both
-        // CJK descriptors and Latin abbreviations such as ik/iku/ikuuu.
-        val extension = longer.length - shorter.length
-        return extension in 0..4 && shorter.length >= 2 &&
-            (shorter.any { it in 'a'..'z' } || shorter.any { it.code in 0x2E80..0x9FFF })
+    private fun related(a: NameSignature, b: NameSignature): Boolean {
+        // Exact spellings can identify a mixed-script brand (易X) even without
+        // two Han or two Latin letters. Numeric/descriptor-only labels cannot.
+        if (a.exact == b.exact) return a.exactEligible
+        // Han brands are handled above this fallback. Do not let a common
+        // modifier or a single Han character seed a loose prefix family here.
+        if (!a.latinEligible || !b.latinEligible) return false
+        if (a.family == b.family) return true
+        val (shorter, longer) = if (a.folded.length <= b.folded.length) a.folded to b.folded else b.folded to a.folded
+        return longer.startsWith(shorter) && longer.length - shorter.length <= 4
     }
 
     /** Contiguous Han sequences only: punctuation/Latin gaps cannot manufacture a match. */
     private fun hanTerms(value: String): Set<String> {
-        val normalized = Normalizer.normalize(value, Normalizer.Form.NFKC)
         val terms = linkedSetOf<String>()
-        Regex("[\\p{IsHan}]{2,}").findAll(normalized).forEach { match ->
+        for (match in hanRun.findAll(descriptors.replace(normalized(value), " "))) {
             val run = match.value
             for (start in run.indices) for (length in 2..minOf(24, run.length - start)) {
-                val term = run.substring(start, start + length)
-                if (term !in genericHanTerms) terms += term
+                terms += run.substring(start, start + length)
             }
         }
         return terms
     }
-
-    // Shared descriptors are not brands. Single-character matches are never considered.
-    private val genericHanTerms = setOf("机场", "网络", "配置", "订阅", "直连", "检测",
-        "备用", "节点", "自建", "聚合", "高速", "流量", "到期", "套餐", "剩余")
 
     /**
      * Indexed two-or-more-character brand matching, including middle and suffix positions.
@@ -151,8 +117,7 @@ internal object GroupClassification {
             }
             if (candidates.size < 2) return@forEach
             // Use the shortest directly-related spelling as the family anchor;
-            // this lets `良心|描述` discover the canonical `良心` later in the
-            // source while still keeping blackstone VPN extensions separate.
+            // all accepted spellings must match this one anchor directly.
             val canonicalIndex = candidates.minWithOrNull(
                 compareBy<Int> { signatures[it].folded.length }.thenBy { it }
             ) ?: return@forEach
