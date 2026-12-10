@@ -15,7 +15,6 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ui.*
 import io.nekohasekai.sagernet.widget.ContentMotion
 import io.nekohasekai.sagernet.widget.canAnimateContent
-import java.util.Locale
 
 internal fun Context.column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 internal fun Context.queryText(value: String, sp: Float) = TextView(this).apply {
@@ -26,7 +25,6 @@ private fun Context.card() = column().apply {
     val pad = editorDp(12); setPadding(pad, pad, pad, pad)
 }
 private fun LinearLayout.addCard(view: View) = addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = context.editorDp(6) })
-private fun country(code: String): String = if (code.isBlank()) "" else Locale("", code).getDisplayCountry(Locale.SIMPLIFIED_CHINESE)
 private fun LinearLayout.divider() = addView(View(context).apply {
     setBackgroundColor(context.editorColor(R.color.surge_text_secondary)); alpha = .22f
 }, LinearLayout.LayoutParams(-1, context.editorDp(1)).apply { topMargin = context.editorDp(5); bottomMargin = topMargin })
@@ -130,14 +128,20 @@ internal class QueryReportCard(ctx: Context, title: String, detail: String = "")
             addView(context.ipLabel(ip, r?.country.orEmpty()), LinearLayout.LayoutParams(-1, -2))
             if (r == null) addView(context.queryText(fallback, 13f))
             else {
-                val place = listOf(country(r.country), r.city).filter(String::isNotBlank).joinToString(" ")
-                if (compact) addView(context.queryText(r.localLabel.ifBlank {
-                    listOf(place, r.org.ifBlank { r.asn }).filter(String::isNotBlank).joinToString(" ")
-                }.ifBlank { "归属未知" }, 14f)) else {
-                    listOf("地区" to place, "ASN" to r.asn, "组织" to r.org).forEach { (k, v) ->
-                        addView(context.queryText("$k    ${v.ifBlank { "未知" }}", 14f))
+                if (r.basicOnly) {
+                    r.basicOnlyRows().forEach { (key, value) ->
+                        addView(context.queryText("$key    $value", 14f))
                     }
-                    if (r.showExtraFacts(manual)) addFacts(r)
+                } else {
+                    val place = listOf(countryName(r.country), r.city).filter(String::isNotBlank).joinToString(" ")
+                    if (compact) addView(context.queryText(r.localLabel.ifBlank {
+                        listOf(place, r.org.ifBlank { r.asn }).filter(String::isNotBlank).joinToString(" ")
+                    }.ifBlank { "归属未知" }, 14f)) else {
+                        listOf("地区" to place, "ASN" to r.asn, "组织" to r.org).forEach { (k, v) ->
+                            addView(context.queryText("$k    ${v.ifBlank { "未知" }}", 14f))
+                        }
+                        if (r.showExtraFacts(manual)) addFacts(r)
+                    }
                 }
             }
         }
@@ -146,7 +150,7 @@ internal class QueryReportCard(ctx: Context, title: String, detail: String = "")
     }
     private fun LinearLayout.addFacts(r: AddressReport) {
         val types = mapOf("hosting" to "机房", "datacenter" to "机房", "isp" to "家宽", "residential" to "家宽", "mobile" to "移动", "business" to "企业", "edu" to "教育网", "pseudo" to "伪家宽")
-        listOf("注册地" to "${IpOwner.countryFlag(r.registered)} ${country(r.registered)}".trim(),
+        listOf("注册地" to "${IpOwner.countryFlag(r.registered)} ${countryName(r.registered)}".trim(),
             "原生性" to when (r.native) { "native" -> "原生 IP"; "broadcast" -> "广播 IP"; else -> "未知" },
             "类型" to types[r.type].orEmpty(), "黑名单" to when (r.listed) { true -> "命中"; false -> "干净"; null -> "未知" }
         ).chunked(2).forEach { pair ->

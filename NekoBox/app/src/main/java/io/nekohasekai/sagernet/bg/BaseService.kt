@@ -204,11 +204,14 @@ class BaseService {
                 DataStore.currentProfile == profileId && (session.serviceMode != Key.MODE_VPN || session.vpnEstablished)
             if (!current() || !proxy.isInitialized()) return null
             val generation = session.generation
-            val body = try {
-                proxy.box.fetchHttpsJson("https://ipx.al/json", io.nekohasekai.sagernet.ipinfo.IpInfoStore.PROBE_USER_AGENT,
-                    256 * 1024L, 20_000)
-            } catch (_: Exception) { return null }
-            return body?.takeIf { current() && session.generation == generation }
+            val payload = runBlocking {
+                io.nekohasekai.sagernet.ipinfo.exitReportPayload { url, limit, timeout ->
+                    if (!current() || session.generation != generation) return@exitReportPayload null
+                    proxy.box.fetchHttpsJson(url, io.nekohasekai.sagernet.ipinfo.IpInfoStore.PROBE_USER_AGENT,
+                        limit, timeout)?.decodeToString()
+                }
+            }
+            return payload?.encodeToByteArray()?.takeIf { current() && session.generation == generation }
         }
 
         override fun getControlProbeSession(): Long {

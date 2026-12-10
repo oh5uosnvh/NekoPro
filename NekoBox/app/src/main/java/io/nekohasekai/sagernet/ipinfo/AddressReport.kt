@@ -30,6 +30,7 @@ internal object ReportAddress {
 internal data class AddressReport(
     val ip: String, val country: String, val city: String, val asn: String, val org: String,
     val registered: String, val native: String, val type: String, val listed: Boolean?, val localLabel: String,
+    val basicOnly: Boolean = false,
 ) {
     val hasAttribution get() = country.isNotBlank() || city.isNotBlank() || asn.isNotBlank() || org.isNotBlank() || localLabel.isNotBlank()
 
@@ -38,6 +39,20 @@ internal data class AddressReport(
         private fun JsonObject.obj(key: String) = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
         private fun JsonObject.array(key: String) = get(key)?.takeIf { it.isJsonArray }?.asJsonArray
         private fun country(code: String) = code.uppercase(Locale.ROOT).takeIf { it in Locale.getISOCountries() }.orEmpty()
+        fun parseIpInfo(json: String, expected: String?): AddressReport? = runCatching {
+            val obj = JsonParser.parseString(json).asJsonObject
+            val ip = ReportAddress.literal(obj.text("ip")) ?: return null
+            if (!IpInfoStore.isPublicRoutableIp(ip) || (expected != null && !IpInfoStore.sameIp(ip, expected))) return null
+            val code = country(obj.text("country"))
+            val rawOrg = obj.text("org").trim()
+            val first = rawOrg.substringBefore(' ')
+            val asn = first.takeIf { it.startsWith("AS", true) }?.drop(2)?.toLongOrNull()
+                ?.takeIf { it in 1..4294967295L }?.let { "AS$it" }.orEmpty()
+            val org = if (asn.isBlank()) rawOrg else rawOrg.substringAfter(' ', "")
+            AddressReport(ip, code, obj.text("city"), asn, org, "", "", "", null, "", basicOnly = true)
+                .takeIf { expected == null || it.hasAttribution }
+        }.getOrNull()
+
         fun parseGeoJs(json: String, expected: String): AddressReport? = runCatching {
             val obj = JsonParser.parseString(json).asJsonObject
             val ip = ReportAddress.literal(obj.text("ip")) ?: return null
@@ -67,9 +82,32 @@ internal data class AddressReport(
                 obj.text("asn").removePrefix("AS").toLongOrNull()?.takeIf { it in 1..4294967295L }?.let { "AS$it" }.orEmpty(),
                 obj.text("org"), country(nat?.text("regCountry").orEmpty()), nat?.text("verdict").orEmpty(),
                 obj.obj("type")?.text("verdict").orEmpty(), listed,
-                obj.array("cn")?.firstOrNull { it.isJsonObject && it.asJsonObject.text("name") == "纯真 (zxinc)" }?.asJsonObject?.text("text").orEmpty())
+                obj.array("cn")?.firstOrNull { it.isJsonObject && it.asJsonObject.text("name") == "纯真 (zxinc)" }?.asJsonObject?.text("text").orEmpty(),
+                obj.get("basic_only")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false)
         }.getOrNull()
     }
+}
+
+/** All three calls use the same captured route. A failed confirmation cannot veto an observation. */
+internal suspend fun exitReportPayload(fetch: suspend (String, Long, Int) -> String?): String? {
+    suspend fun read(url: String, limit: Long, ms: Int): String? = try {
+        withTimeoutOrNull(ms.toLong()) { fetch(url, limit, ms) }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    fun basic(ip: String, country: String, city: String = "", asn: String = "", org: String = "") = JsonObject().apply {
+        addProperty("ip", ip); addProperty("basic_only", true); addProperty("asn", asn); addProperty("org", org)
+        add("location", JsonObject().apply { addProperty("country", country); addProperty("city", city) })
+    }.toString()
+    val primary = read("https://ipx.al/json", 256 * 1024L, 8000)
+    primary?.let { AddressReport.parsePublic(it, null) }?.let {
+        return if (it.hasAttribution) primary else basic(it.ip, "")
+    }
+    val info = read("https://ipinfo.io/json", 16 * 1024L, 5000)?.let { AddressReport.parseIpInfo(it, null) }
+    val trace = read("https://www.cloudflare.com/cdn-cgi/trace", 16 * 1024L, 4000)
+        ?.let { IpInfoStore.parseCloudflareTrace(it.encodeToByteArray()) }?.takeIf { IpInfoStore.isPublicRoutableIp(it.ip) }
+    if (info != null) return basic(info.ip, info.country.ifBlank {
+        trace?.takeIf { IpInfoStore.sameIp(it.ip, info.ip) }?.countryCode.orEmpty()
+    }, info.city, info.asn, info.org)
+    return trace?.let { basic(it.ip, it.countryCode) }
 }
 
 /** Only a verified exit observation can supply a self IP. Entry lookups use target-specific APIs. */
@@ -78,7 +116,7 @@ internal suspend fun lookupAddressReport(ip: String?, compact: Boolean = false,
     val expected = ip?.let(ReportAddress::literal)
     if (ip != null && (expected == null || !IpInfoStore.isPublicRoutableIp(expected))) return null
     val ipxUrl = ReportAddress.url(expected) ?: return null
-    if (expected == null) return get(ipxUrl, 256 * 1024L)?.let { AddressReport.parsePublic(it, null) }
+    if (expected == null) return exitReportPayload { url, limit, _ -> get(url, limit) }?.let { AddressReport.parsePublic(it, null) }
 
     suspend fun read(url: String, limit: Long, timeout: Long): String? = try {
         withTimeoutOrNull(timeout) { get(url, limit) }
@@ -90,8 +128,11 @@ internal suspend fun lookupAddressReport(ip: String?, compact: Boolean = false,
     read(ipxUrl, 256 * 1024L, 9_000L)?.let { AddressReport.parsePublic(it, expected) }
         ?.takeIf { it.hasAttribution }?.let { return it }
     if (!compact) geoJs()?.let { return it }
+    val ipInfo = read("https://ipinfo.io/$expected/json", 32 * 1024L, 6_000L)
+        ?.let { AddressReport.parseIpInfo(it, expected) }
+    ipInfo?.let { return it }
     val body = read("https://ipwho.is/$expected", 64 * 1024L, 6_000L) ?: return null
     val owner = IpInfoStore.parseIpWhoisOwner(body.encodeToByteArray(), expected) ?: return null
     return AddressReport(expected, owner.countryCode.uppercase(Locale.ROOT), "", owner.asn, owner.organization,
-        "", "", "", null, "").takeIf { it.hasAttribution }
+        "", "", "", null, "", basicOnly = true).takeIf { it.hasAttribution }
 }

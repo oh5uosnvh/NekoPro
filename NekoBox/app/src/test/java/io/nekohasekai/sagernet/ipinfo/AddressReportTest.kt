@@ -5,12 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AddressReportTest {
-    @Test fun selfOnlyContactsTheExitReportProvider() = runTest {
+    @Test fun selfFallbackAcceptsEitherProvider() = runTest {
         val urls = mutableListOf<String>()
         val report = lookupAddressReport(null) { url, _ -> urls += url; """{"ip":"9.9.9.9"}""" }
         assertEquals("9.9.9.9", report?.ip)
         assertNull(lookupAddressReport(null) { url, _ -> urls += url; null })
-        assertEquals(listOf("https://ipx.al/json", "https://ipx.al/json"), urls)
+        assertEquals(listOf("https://ipx.al/json", "https://ipx.al/json", "https://ipinfo.io/json", "https://www.cloudflare.com/cdn-cgi/trace"), urls)
     }
 
     @Test fun targetOnlyContactsAttributionProvidersAndNeverSendsPrivateAddresses() = runTest {
@@ -28,7 +28,7 @@ class AddressReportTest {
                 else -> error("Unexpected request: $url")
             }
         }
-        assertEquals(listOf("https://ipx.al/8.8.8.8/json", "https://get.geojs.io/v1/ip/geo/8.8.8.8.json", "https://ipwho.is/8.8.8.8"), urls)
+        assertEquals(listOf("https://ipx.al/8.8.8.8/json", "https://get.geojs.io/v1/ip/geo/8.8.8.8.json", "https://ipinfo.io/8.8.8.8/json", "https://ipwho.is/8.8.8.8"), urls)
         assertEquals("8.8.8.8", report?.ip)
         assertEquals("US", report?.country)
     }
@@ -55,6 +55,19 @@ class AddressReportTest {
         assertNull(lookupAddressReport("1.1.1.1") { _, _ -> """{"ip":"1.1.1.1"}""" })
     }
 
+    @Test fun exitFallbackRetainsFirstPublicIpAndNeverBorrowsAnotherIpsFields() = runTest {
+        suspend fun probe(info: String?, trace: String?) = lookupAddressReport(null) { url, _ -> when {
+            "ipx.al" in url -> throw java.io.IOException("blocked")
+            "ipinfo.io" in url -> info
+            "cloudflare" in url -> trace
+            else -> error("unexpected provider")
+        } }
+        val one = probe("""{"ip":"9.9.9.9"}""", null)!!
+        assertTrue(one.basicOnly); assertEquals("9.9.9.9", one.ip)
+        assertEquals("", probe("""{"ip":"9.9.9.9"}""", "ip=1.1.1.1\nloc=AU")!!.country)
+        assertEquals("AU", probe(null, "ip=1.1.1.1\nloc=AU")!!.country)
+        assertNull(probe("""{"ip":"10.0.0.1"}""", "ip=127.0.0.1"))
+    }
     @Test fun onlyExplicitSelfUsesSelfPath() {
         assertEquals("https://ipx.al/json", ReportAddress.url(null))
         assertEquals("https://ipx.al/8.8.8.8/json", ReportAddress.url("8.8.8.8"))
