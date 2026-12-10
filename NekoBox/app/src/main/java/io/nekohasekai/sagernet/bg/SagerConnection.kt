@@ -13,6 +13,7 @@ import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.database.DataStore
+import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 
 class SagerConnection(
@@ -99,7 +100,13 @@ class SagerConnection(
             try {
                 current.service.registerCallback(current, connectionId)
                 current.registered = true
-            } catch (_: RemoteException) { }
+            } catch (_: RemoteException) {
+                // The restart-only binding intentionally exits during registration.
+                if (listenForDeath) {
+                    Logs.w("vpn-ui bind=registration-failed")
+                    current.binderDied()
+                }
+            }
         }
 
         override fun onServiceConnected(name: ComponentName?, binder: IBinder) {
@@ -115,12 +122,22 @@ class SagerConnection(
                 return
             }
             register()
-            callback?.onServiceConnected(service)
+            if (registration === current) callback?.onServiceConnected(service)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             if (active !== this || registration == null) return
             detach()
+            callback?.onServiceDisconnected()
+        }
+
+        override fun onBindingDied(name: ComponentName?) = terminalBinding()
+        override fun onNullBinding(name: ComponentName?) = terminalBinding()
+
+        private fun terminalBinding() {
+            if (active !== this) return
+            detach()
+            Logs.w("vpn-ui bind=terminal")
             callback?.onServiceDisconnected()
         }
 
@@ -148,7 +165,11 @@ class SagerConnection(
         val binding = Binding(callback)
         active = binding
         val intent = Intent(context, serviceClass).setAction(Action.SERVICE)
-        if (!context.bindService(intent, binding, Context.BIND_AUTO_CREATE)) disconnect(context)
+        if (!context.bindService(intent, binding, Context.BIND_AUTO_CREATE)) {
+            disconnect(context)
+            Logs.w("vpn-ui bind=rejected")
+            callback?.onServiceDisconnected()
+        }
     }
 
     fun disconnect(context: Context) {

@@ -3482,6 +3482,9 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         val profileAccess = Mutex()
         val reloadAccess = Mutex()
+        // If the binder disappears *during* the database write, a later explicit tap
+        // may finish that selection. Never replay a reload on reconnect by itself.
+        private var unsentSelection: Long? = null
 
         inner class ConfigurationHolder(val view: View) : RecyclerView.ViewHolder(view) {
 
@@ -3586,25 +3589,30 @@ class ConfigurationFragment @JvmOverloads constructor(
                 } else {
                     view.setOnClickListener {
                         if (isDuplicateBrowse) return@setOnClickListener
-                        runOnDefaultDispatcher {
-                            if (!SagerNet.isTv && DataStore.selectedProxy == proxyEntity.id) return@runOnDefaultDispatcher
-                            val update = profileAccess.withLock {
-                                val changed = DataStore.selectedProxy != proxyEntity.id
-                                if (changed) DataStore.selectedProxy = proxyEntity.id
-                                changed
-                            }
-
-                            if (update) {
-                                if (DataStore.serviceState.canStop && reloadAccess.tryLock()) {
-                                    SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(proxyEntity.id))
-                                    reloadAccess.unlock()
+                        val host = activity as? MainActivity ?: return@setOnClickListener
+                        val targetId = proxyEntity.id
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            profileAccess.withLock {
+                                val state = host.nodeCommandState() ?: return@withLock
+                                val changed = withContext(Dispatchers.IO) {
+                                    if (DataStore.selectedProxy == targetId) false else {
+                                        DataStore.selectedProxy = targetId
+                                        true
+                                    }
                                 }
-                            } else if (SagerNet.isTv) {
-                                if (DataStore.serviceState.started) {
-                                    SagerNet.stopService()
-                                } else {
-                                    SagerNet.startService()
-                                }
+                                if (changed) unsentSelection = targetId.takeIf { state.canStop }
+                                if (unsentSelection == targetId) {
+                                    if (!state.canStop) unsentSelection = null
+                                    else if (reloadAccess.tryLock()) {
+                                        try {
+                                            if (host.nodeCommandState()?.canStop == true) {
+                                                SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(targetId))
+                                                unsentSelection = null
+                                                Logs.i("vpn-ui command=select")
+                                            }
+                                        } finally { reloadAccess.unlock() }
+                                    }
+                                } else if (!changed && SagerNet.isTv) host.toggleVpn()
                             }
                         }
                     }

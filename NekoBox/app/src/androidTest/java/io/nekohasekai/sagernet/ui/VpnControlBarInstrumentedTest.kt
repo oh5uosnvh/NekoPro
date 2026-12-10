@@ -17,6 +17,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.aidl.ILatencyProbe
+import io.nekohasekai.sagernet.aidl.ISagerNetService
+import io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback
+import io.nekohasekai.sagernet.bg.SagerConnection
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.utils.Theme
@@ -43,14 +47,134 @@ class VpnControlBarInstrumentedTest {
         }
     }
 
-    @Test fun pendingAndConnectingKeepIdleTextUntilReady() = runOnMain { bar ->
+    @Test fun pendingAndConnectingShowProgressUntilReady() = runOnMain { bar ->
         val status = bar.findViewById<TextView>(R.id.vpn_bar_status)
         bar.renderState(BaseService.State.Stopped, pendingStart = true)
-        assertEquals(bar.context.getString(R.string.vpn_bar_idle), status.text.toString())
+        assertEquals(bar.context.getString(R.string.vpn_bar_connecting), status.text.toString())
         bar.renderState(BaseService.State.Connecting)
-        assertEquals(bar.context.getString(R.string.vpn_bar_idle), status.text.toString())
+        assertEquals(bar.context.getString(R.string.vpn_bar_connecting), status.text.toString())
         bar.renderState(BaseService.State.Connected)
         assertEquals(bar.context.getString(R.string.vpn_bar_connected), status.text.toString())
+    }
+
+    @Test fun centerTapDuringStoppingOnlyReachesRefreshAfterTheDelayedCheck() {
+        var taps = 0
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
+            lateinit var bar: VpnControlBar
+            lateinit var toggle: View
+            scenario.onActivity { host ->
+                bar = VpnControlBar(host)
+                host.setContentView(bar)
+                bar.onToggle { taps++ }
+                toggle = bar.findViewById(R.id.vpn_bar_toggle)
+                bar.renderState(BaseService.State.Stopping)
+            }
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { tap(bar, toggle) }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity {
+                assertEquals(0, taps)
+                bar.renderState(BaseService.State.Stopping, delayed = true)
+                assertEquals(bar.context.getString(R.string.vpn_bar_refresh), toggle.contentDescription)
+                tap(bar, toggle)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { assertEquals(1, taps) }
+        }
+    }
+
+    @Test fun lostBindingAndOldCallbacksCannotPublishAfterRebind() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            lateinit var binding: android.content.ServiceConnection
+            val ctx = object : android.content.ContextWrapper(instrumentation.targetContext) {
+                override fun bindService(i: android.content.Intent, conn: android.content.ServiceConnection, flags: Int): Boolean {
+                    binding = conn
+                    return true
+                }
+                override fun unbindService(conn: android.content.ServiceConnection) = Unit
+            }
+            var ready = 0
+            var lost = 0
+            var states = 0
+            val callback = object : SagerConnection.Callback {
+                override fun onServiceConnected(service: ISagerNetService) { ready++ }
+                override fun onServiceDisconnected() { lost++ }
+                override fun stateChanged(state: BaseService.State, profileName: String?, msg: String?) { states++ }
+            }
+            val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
+            connection.connect(ctx, callback)
+            val component = android.content.ComponentName(ctx, StunActivity::class.java)
+            val first = FixtureService()
+            val retired = binding
+            retired.onServiceConnected(component, first)
+            val stale = first.listener!!
+            retired.onServiceDisconnected(component)
+            assertNull(connection.service)
+            assertEquals(1, lost)
+            connection.disconnect(ctx)
+            connection.connect(ctx, callback)
+            val second = FixtureService()
+            binding.onServiceConnected(component, second)
+            stale.stateChanged(BaseService.State.Stopping.ordinal, null, null)
+            retired.onServiceDisconnected(component)
+            assertEquals(0, states)
+            assertEquals(2, ready)
+            assertEquals(second, connection.service)
+            connection.disconnect(ctx)
+        }
+    }
+
+    @Test fun activityDiscardsCommandsWhileUnboundAndResyncsAStaleStoppingState() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { host ->
+                val service = FixtureService()
+                val connection = host.connection
+                connection.disconnect(host)
+                host.onServiceDisconnected()
+                host.toggleVpn()
+                assertNull(host.nodeCommandState())
+                val status = host.binding.vpnControlBar.findViewById<TextView>(R.id.vpn_bar_status)
+                assertEquals(host.getString(R.string.vpn_bar_sync), status.text.toString())
+
+                val fixtureContext = object : android.content.ContextWrapper(host) {
+                    override fun bindService(i: android.content.Intent, c: android.content.ServiceConnection, flags: Int): Boolean {
+                        c.onServiceConnected(requireNotNull(i.component), service)
+                        return true
+                    }
+                    override fun unbindService(c: android.content.ServiceConnection) = Unit
+                }
+                try {
+                    service.live = BaseService.State.Stopping
+                    connection.connect(fixtureContext, host)
+                    host.toggleVpn()
+                    assertNull(host.nodeCommandState())
+                    assertEquals(host.getString(R.string.vpn_bar_stopping), status.text.toString())
+                    // Simulate a lost terminal callback. First tap repairs the display only.
+                    service.live = BaseService.State.Stopped
+                    host.toggleVpn()
+                    assertEquals(host.getString(R.string.vpn_bar_idle), status.text.toString())
+                    assertEquals(BaseService.State.Stopped, host.nodeCommandState())
+                } finally {
+                    connection.disconnect(fixtureContext)
+                }
+            }
+        }
+    }
+
+    private class FixtureService : ISagerNetService.Stub() {
+        var listener: ISagerNetServiceCallback? = null
+        var live = BaseService.State.Stopped
+        override fun getState() = live.ordinal
+        override fun registerCallback(cb: ISagerNetServiceCallback, id: Int) { listener = cb }
+        override fun unregisterCallback(cb: ISagerNetServiceCallback) { listener = null }
+        override fun getProfileName() = "fixture"
+        override fun getServiceMode() = io.nekohasekai.sagernet.Key.MODE_VPN
+        override fun isVpnEstablished() = false
+        override fun getControlProbeSession() = 0L
+        override fun createLatencyProbe(session: Long): ILatencyProbe? = null
+        override fun queryExitReport(profileId: Long): ByteArray? = null
     }
 
     @Test fun proxyOnlyDoesNotClaimToBeAVpn() = runOnMain { bar ->

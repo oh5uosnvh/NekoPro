@@ -215,12 +215,14 @@ class VpnControlBar @JvmOverloads constructor(
     }
 
     fun renderState(next: BaseService.State, failed: Boolean = false, pendingStart: Boolean = false,
-                    proxyOnly: Boolean = false, canStopService: Boolean = next.canStop) {
+                    proxyOnly: Boolean = false, canStopService: Boolean = next.canStop, delayed: Boolean = false) {
         val starting = next == BaseService.State.Connecting || pendingStart
         val running = starting || canStopService
         toggle.setRunning(running)
-        toggle.isEnabled = !pendingStart && next != BaseService.State.Stopping
+        toggle.isEnabled = !pendingStart && (next != BaseService.State.Stopping || delayed)
         toggle.contentDescription = context.getString(when {
+            next == BaseService.State.Idle || next == BaseService.State.Stopping -> R.string.vpn_bar_refresh
+            pendingStart -> R.string.vpn_bar_connecting
             proxyOnly && running -> R.string.vpn_bar_proxy_stop
             proxyOnly -> R.string.vpn_bar_proxy_start
             running -> R.string.vpn_bar_stop
@@ -228,8 +230,10 @@ class VpnControlBar @JvmOverloads constructor(
         })
         val statusText = context.getString(when {
             failed -> R.string.vpn_bar_failed
-            // The breathing dot indicates startup; don't claim a connection before it is ready.
-            starting -> R.string.vpn_bar_idle
+            delayed && next == BaseService.State.Stopping -> R.string.vpn_bar_stop_delayed
+            delayed && starting -> R.string.vpn_bar_start_delayed
+            starting -> R.string.vpn_bar_connecting
+            next == BaseService.State.Idle -> R.string.vpn_bar_sync
             next.connected && proxyOnly -> R.string.service_mode_proxy
             next.connected -> R.string.vpn_bar_connected
             next == BaseService.State.Stopping -> R.string.vpn_bar_stopping
@@ -390,7 +394,7 @@ class VpnControlBar @JvmOverloads constructor(
         statusDot.scaleX = 1f
         statusDot.scaleY = 1f
         statusDot.backgroundTintList = null
-        if (animate) dotAnimator = ValueAnimator.ofArgb(color(R.color.vpn_bar_idle_color), color(R.color.vpn_bar_green)).apply {
+        if (animate) dotAnimator = ValueAnimator.ofArgb(color(R.color.vpn_bar_idle_color), color(R.color.vpn_bar_yellow)).apply {
             duration = 550
             repeatMode = ValueAnimator.REVERSE
             repeatCount = ValueAnimator.INFINITE

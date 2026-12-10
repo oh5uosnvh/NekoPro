@@ -17,6 +17,10 @@
     <string name="vpn_bar_idle">Disconnected</string>
     <string name="vpn_bar_connecting">Connecting</string>
     <string name="vpn_bar_connected">Connected</string>
+    <string name="vpn_bar_sync">Syncing service</string>
+    <string name="vpn_bar_refresh">Refresh service status</string>
+    <string name="vpn_bar_start_delayed">Still connecting</string>
+    <string name="vpn_bar_stop_delayed">Still stopping</string>
     <string name="vpn_bar_stopping">Stopping</string>
     <string name="vpn_bar_failed">Failed</string>
     <string name="vpn_bar_latency">%1$s ms</string>

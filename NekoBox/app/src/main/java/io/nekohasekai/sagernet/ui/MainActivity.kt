@@ -58,6 +58,7 @@ import io.nekohasekai.sagernet.group.DuplicateGroupScanner
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
 import io.nekohasekai.sagernet.group.SubscriptionNames
+import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.alert
 import io.nekohasekai.sagernet.ktx.isPlay
 import io.nekohasekai.sagernet.ktx.isPreview
@@ -104,6 +105,31 @@ class MainActivity : ThemedActivity(),
     private val controlRuns = ControlLatencyRun<ISagerNetService>()
     private var controlLatencyTest: Job? = null
     private var vpnStartPending = false
+    private var permissionService: ISagerNetService? = null
+    private var transitionDelayed = false
+    private var foreground = false
+    private var retryDelay = 1000L
+    private var retryScheduled = false
+    private val retryBinding = Runnable {
+        retryScheduled = false
+        if (foreground && connection.service == null && !SagerConnection.restartingApp) {
+            retryDelay = (retryDelay * 2).coerceAtMost(30_000L)
+            connection.disconnect(this)
+            connection.connect(this, this)
+            // bindService(true) need not deliver a usable binder.
+            if (connection.service == null) scheduleBindingRetry()
+        }
+    }
+    private val checkTransition = Runnable {
+        val live = readBoundState()
+        Logs.i("vpn-ui transition-check displayed=$renderedServiceState live=$live pending=$vpnStartPending")
+        if (live == null) bindingLost() else {
+            // A start was dispatched but never acknowledged. Release only the UI latch.
+            vpnStartPending = false
+            transitionDelayed = live == BaseService.State.Stopping || live == BaseService.State.Connecting
+            changeState(live)
+        }
+    }
     internal val duplicateGroupSession by lazy { androidx.lifecycle.ViewModelProvider(this)[DuplicateGroupSession::class.java] }
     private var duplicateGroupLookup: Job? = null
     private val createGroup = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -166,20 +192,7 @@ class MainActivity : ThemedActivity(),
 
         binding.vpnControlBar.onToggle {
             if (!binding.vpnControlBar.isShown || duplicateGroupSession.state.value.browse != null) return@onToggle
-            val state = DataStore.serviceState
-            if (state.canStop) {
-                SagerNet.stopService()
-            } else if (!vpnStartPending && state != BaseService.State.Stopping) {
-                vpnStartPending = true
-                renderVpnControl(state, pendingStart = true)
-                try {
-                    connect.launch(null)
-                } catch (e: RuntimeException) {
-                    vpnStartPending = false
-                    renderVpnControl(state, failed = true)
-                    snackbar(getString(R.string.vpn_error, e.readableMessage)).show()
-                }
-            }
+            toggleVpn()
         }
         binding.vpnControlBar.onTest {
             if (binding.vpnControlBar.isShown && duplicateGroupSession.state.value.browse == null) testControlLatency(isManual = true)
@@ -794,7 +807,15 @@ class MainActivity : ThemedActivity(),
         DataStore.serviceState = state
         if (state != previousState) retainedConfigurationFragment()?.refreshNodeSelection()
 
-        if (state != previousState || msg != null) vpnStartPending = false
+        if (state != previousState || msg != null) {
+            vpnStartPending = false
+            transitionDelayed = false
+            binding.root.removeCallbacks(checkTransition)
+            if (foreground && (state == BaseService.State.Stopping || state == BaseService.State.Connecting)) {
+                binding.root.postDelayed(checkTransition, TRANSITION_CHECK_MS)
+            }
+            Logs.i("vpn-ui state=$state previous=$previousState")
+        }
         renderVpnControl(state, failed = !state.started && msg != null, pendingStart = vpnStartPending)
         (activeToolbarFragment() as? WebviewFragment)
             ?.onProxyServiceStateChanged(state)
@@ -847,7 +868,7 @@ class MainActivity : ThemedActivity(),
         } catch (_: RemoteException) { false }
         val visibleState = if (tunnelReady) state else BaseService.State.Stopped
         binding.vpnControlBar.renderState(visibleState, failed || !tunnelReady, pendingStart, proxyOnly,
-            canStopService = state.canStop)
+            canStopService = state.canStop, delayed = transitionDelayed)
     }
 
     override fun snackbarInternal(text: CharSequence): Snackbar {
@@ -863,29 +884,107 @@ class MainActivity : ThemedActivity(),
     }
 
     val connection = SagerConnection(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND, true)
-    override fun onServiceConnected(service: ISagerNetService) = changeState(
-        try {
-            BaseService.State.values()[service.state]
-        } catch (_: RemoteException) {
-            BaseService.State.Idle
-        }
-    )
+    private fun readBoundState(): BaseService.State? = try {
+        connection.service?.let { BaseService.State.entries.getOrNull(it.state) }
+            ?.takeUnless { it == BaseService.State.Idle }
+    } catch (_: RemoteException) { null }
 
-    override fun onServiceDisconnected() {
-        vpnStartPending = false
-        changeState(BaseService.State.Idle)
+    // Never reinterpret a tap on a stale glyph as the opposite command.
+    private fun commandState(): BaseService.State? {
+        val live = readBoundState()
+        if (live == null) {
+            if (connection.service != null) bindingLost() else scheduleBindingRetry()
+            snackbar(R.string.vpn_bar_sync).show()
+            return null
+        }
+        if (live != renderedServiceState) {
+            Logs.i("vpn-ui tap=resync displayed=$renderedServiceState live=$live")
+            changeState(live)
+            return null
+        }
+        return live
     }
-    override fun onBinderDied() {
+
+    internal fun nodeCommandState(): BaseService.State? {
+        val state = commandState() ?: return null
+        if (!vpnStartPending && permissionService == null &&
+            (state == BaseService.State.Stopped || state.canStop)) return state
+        snackbar(if (state == BaseService.State.Stopping) R.string.vpn_bar_stopping else R.string.vpn_bar_connecting).show()
+        return null
+    }
+
+    internal fun toggleVpn() {
+        val state = commandState() ?: return
+        if (vpnStartPending || permissionService != null) return
+        Logs.i("vpn-ui tap=toggle state=$state")
+        if (state.canStop) SagerNet.stopService()
+        else if (state == BaseService.State.Stopped) {
+            permissionService = connection.service
+            vpnStartPending = true
+            renderVpnControl(state, pendingStart = true)
+            try {
+                connect.launch(null)
+            } catch (_: RuntimeException) {
+                permissionService = null
+                startFailed()
+            }
+        } else snackbar(R.string.vpn_bar_stopping).show()
+    }
+
+    override fun onServiceConnected(service: ISagerNetService) {
+        val state = readBoundState() ?: return bindingLost()
+        cancelBindingRetry()
+        Logs.i("vpn-ui bind=ready state=$state")
+        changeState(state)
+    }
+
+    private fun scheduleBindingRetry() {
+        if (!foreground || retryScheduled || SagerConnection.restartingApp) return
+        retryScheduled = true
+        binding.root.postDelayed(retryBinding, retryDelay)
+    }
+
+    private fun cancelBindingRetry() {
+        binding.root.removeCallbacks(retryBinding)
+        retryScheduled = false
+        retryDelay = 1000L
+    }
+
+    private fun bindingLost() {
         connection.disconnect(this)
         onServiceDisconnected()
-        connection.connect(this, this)
     }
 
-    private val connect = registerForActivityResult(VpnRequestActivity.StartService()) {
-        if (it) {
+    override fun onServiceDisconnected() {
+        Logs.w("vpn-ui bind=unavailable")
+        vpnStartPending = false
+        changeState(BaseService.State.Idle)
+        scheduleBindingRetry()
+    }
+
+    override fun onBinderDied() = scheduleBindingRetry()
+
+    private fun startFailed() {
+        vpnStartPending = false
+        renderVpnControl(renderedServiceState, failed = true)
+        snackbar(R.string.vpn_bar_failed).show()
+    }
+
+    private val connect = registerForActivityResult(VpnRequestActivity.RequestPermission()) { granted ->
+        val requested = permissionService
+        permissionService = null
+        val live = readBoundState()
+        if (granted && vpnStartPending && requested != null && requested === connection.service &&
+            live == BaseService.State.Stopped) {
+            try {
+                SagerNet.startService()
+                binding.root.removeCallbacks(checkTransition)
+                binding.root.postDelayed(checkTransition, TRANSITION_CHECK_MS)
+            } catch (_: RuntimeException) { startFailed() }
+        } else {
             vpnStartPending = false
-            renderVpnControl(renderedServiceState)
-            snackbar(R.string.vpn_permission_denied).show()
+            if (live == null) bindingLost() else changeState(live)
+            if (!granted) snackbar(R.string.vpn_permission_denied).show()
         }
     }
 
@@ -927,7 +1026,12 @@ class MainActivity : ThemedActivity(),
                 if (!isDestroyed && !isFinishing) applyRecentTaskExclusion(DataStore.hideFromRecentApps)
             }
             Key.PROFILE_ID -> runOnUiThread { testControlLatency() }
-            Key.SERVICE_MODE -> onBinderDied()
+            Key.SERVICE_MODE -> runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    bindingLost()
+                    connection.connect(this, this)
+                }
+            }
             Key.PROXY_APPS, Key.BYPASS_MODE, Key.INDIVIDUAL -> {
                 if (DataStore.serviceState.canStop) {
                     snackbar(getString(R.string.need_reload)).setAction(R.string.apply) {
@@ -939,11 +1043,21 @@ class MainActivity : ThemedActivity(),
     }
 
     override fun onStart() {
+        foreground = true
         connection.updateConnectionId(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
+        connection.service?.let(::onServiceConnected) ?: scheduleBindingRetry()
+        if ((vpnStartPending && permissionService == null) || renderedServiceState == BaseService.State.Stopping ||
+            renderedServiceState == BaseService.State.Connecting) {
+            binding.root.removeCallbacks(checkTransition)
+            binding.root.postDelayed(checkTransition, TRANSITION_CHECK_MS)
+        }
         super.onStart()
     }
 
     override fun onStop() {
+        foreground = false
+        binding.root.removeCallbacks(checkTransition)
+        cancelBindingRetry()
         cancelNavigationPopup()
         cancelQueuedNavigation()
         navigationGeneration++
@@ -978,6 +1092,7 @@ class MainActivity : ThemedActivity(),
     }
 
     companion object {
+        private const val TRANSITION_CHECK_MS = 8000L
         private const val STATE_NAV_ID = "compact_navigation_id"
         private const val TAG_CONFIGURATION_FRAGMENT = "fragment_configuration"
         private const val TAG_SECONDARY_FRAGMENT = "fragment_secondary"
