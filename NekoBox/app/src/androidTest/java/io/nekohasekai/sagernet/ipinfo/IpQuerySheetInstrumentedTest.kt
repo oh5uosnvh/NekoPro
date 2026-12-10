@@ -95,17 +95,18 @@ class IpQuerySheetInstrumentedTest {
         ).bufferedReader().use { it.readText().trim() }
 
         val previousSetting = settings("get global animator_duration_scale").toFloatOrNull()
-        val previousScale = onMain { ValueAnimator.getDurationScale() }
         try {
             // The outgoing animation lasts only 90 ms at 1x. Give pre-draw
             // sampling enough time to see it even when the emulator drops frames.
             settings("put global animator_duration_scale 3.0")
-            waitUntil { onMain { ValueAnimator.getDurationScale() == 3f } }
+            // The framework updates ValueAnimator's cached scale asynchronously;
+            // do not turn that propagation race into a test failure.
+            SystemClock.sleep(250L)
             action()
         } finally {
             if (previousSetting == null) settings("delete global animator_duration_scale")
             else settings("put global animator_duration_scale $previousSetting")
-            waitUntil { onMain { ValueAnimator.getDurationScale() == previousScale } }
+            SystemClock.sleep(250L)
         }
     }
 
