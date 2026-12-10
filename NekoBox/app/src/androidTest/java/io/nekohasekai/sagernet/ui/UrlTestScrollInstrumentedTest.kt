@@ -150,7 +150,16 @@ class UrlTestScrollInstrumentedTest {
                         }
                         fun bottomState(host: MainActivity): String {
                             val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
-                            return "${checkNotNull(activeThumb).debugState()} ${list.scrollThumbDebugState()} " +
+                            val cards = (0 until list.childCount).joinToString { i ->
+                                val row = list.getChildAt(i)
+                                val label = row.findViewById<TextView>(R.id.profile_status)
+                                val slot = label.parent as android.view.ViewGroup
+                                val dot = (0 until slot.childCount).map(slot::getChildAt)
+                                    .filterIsInstance<io.nekohasekai.sagernet.widget.LatencySpinnerView>().firstOrNull()
+                                "${list.getChildViewHolder(row).itemId}:row=${row.visibility},label=${label.visibility}," +
+                                    "dot=${dot?.visibility}/${dot?.isShown}/${dot?.hasAnimationStarted},y=${row.top}"
+                            }
+                            return "${checkNotNull(activeThumb).debugState()} ${list.scrollThumbDebugState()} cards=[$cards] " +
                                 "canScrollUp=${list.canScrollVertically(-1)} canScrollDown=${list.canScrollVertically(1)} " +
                                 "firstBind=$firstBind lastHolder=${list.findViewHolderForItemId(lastId) != null} " +
                                 "pendingUpdates=${list.hasPendingAdapterUpdates()} items=${list.adapter?.itemCount} " +

@@ -3706,7 +3706,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                         cardLatency.showResult(false) { bindLatencyResult(pf, proxyEntity, stored) }
                         return
                     }
-                    cardLatency.showPending(defaultStatusColors.defaultColor, animate = canAnimate, spin = latencyAttached)
+                    // A RecyclerView bind may precede its adapter attach callback. The view
+                    // already gates its animator on actual window attachment and visibility.
+                    cardLatency.showPending(defaultStatusColors.defaultColor, animate = canAnimate, spin = true)
                     return
                 }
                 val measurement = live?.result(itemId) ?: LatencyMeasurement(

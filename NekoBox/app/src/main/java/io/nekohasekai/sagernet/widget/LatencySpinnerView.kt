@@ -101,6 +101,9 @@ internal class LatencySpinnerView(
 
     override fun onDraw(canvas: Canvas) {
         if (motionAllowed || staticRes == 0) {
+            // Temporary RecyclerView detach/re-attach can make isShown false in
+            // the attach callback. Reconcile once the pending indicator really draws.
+            if (staticRes != 0 && motionAllowed && active && !started) syncAnimation()
             animation?.draw(canvas)
         } else if (active) {
             val drawable = still ?: context.getDrawable(staticRes)!!.mutate().also {
