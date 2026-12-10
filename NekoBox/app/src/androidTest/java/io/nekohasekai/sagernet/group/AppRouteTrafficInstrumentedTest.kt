@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.group
 
 import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
@@ -28,9 +30,11 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -150,23 +154,42 @@ class AppRouteTrafficInstrumentedTest {
         assertEquals("Fresh TCP connection to port $port", expected, observed)
     }
 
-    private fun await(description: String, condition: () -> Boolean) {
+    private fun await(description: String, condition: (remainingMs: Long) -> Boolean) {
         val end = SystemClock.elapsedRealtime() + 25000
-        do {
-            if (condition()) return
-            SystemClock.sleep(100)
-        } while (SystemClock.elapsedRealtime() < end)
+        var remaining = end - SystemClock.elapsedRealtime()
+        while (remaining > 0) {
+            if (condition(remaining)) return
+            SystemClock.sleep((end - SystemClock.elapsedRealtime()).coerceIn(0L, 100L))
+            remaining = end - SystemClock.elapsedRealtime()
+        }
         fail(description)
     }
 
-    private fun awaitControl(scenario: ActivityScenario<MainActivity>, expectSuccess: Boolean, evidence: () -> Boolean) {
-        await("Control bar: missing fresh ${if (expectSuccess) "success" else "failure"} on selected proxy") {
-            var displayed = false
-            scenario.onActivity { activity ->
+    // A control or batch spinner can keep the main queue from becoming idle. Post directly
+    // so the instrumentation thread waits only for this action, even while a GET is held.
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun <T> onUi(description: String, remainingMs: Long = 5_000, action: () -> T): T {
+        val task = FutureTask<T> { action() }
+        assertTrue(mainHandler.post(task))
+        try {
+            return task.get(minOf(5_000L, remainingMs), TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            throw AssertionError("Timed out on main thread: $description", e)
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        } finally {
+            task.cancel(false) // Do not run a queued click after the test has timed out.
+        }
+    }
+
+    private fun awaitControl(activity: MainActivity, expectSuccess: Boolean, evidence: () -> Boolean) {
+        await("Control bar: missing fresh ${if (expectSuccess) "success" else "failure"} on selected proxy") { remaining ->
+            val displayed = onUi("read control bar", remaining) {
                 val delay = activity.findViewById<TextView>(R.id.vpn_bar_delay)
                 val text = delay.text.toString()
                 val ms = Regex("[0-9]+").find(text)?.value
-                displayed = delay.isShown && if (expectSuccess) {
+                delay.isShown && if (expectSuccess) {
                     ms != null && text == activity.getString(R.string.vpn_bar_latency, ms)
                 } else text == activity.getString(R.string.unavailable) // fixture rejects HTTP CONNECT with 503
             }
@@ -174,16 +197,16 @@ class AppRouteTrafficInstrumentedTest {
         }
     }
 
-    private fun clickControl(scenario: ActivityScenario<MainActivity>) = scenario.onActivity { activity ->
+    private fun clickControl(activity: MainActivity) = onUi("click control bar") {
         val readouts = activity.findViewById<View>(R.id.vpn_bar_readouts)
         assertTrue("VPN readouts must be visible and enabled", readouts.isShown && readouts.isClickable)
         assertTrue(readouts.performClick())
     }
 
-    private fun checkSameNode(id: Long, scenario: ActivityScenario<MainActivity>) {
+    private fun checkSameNode(id: Long, activity: MainActivity) {
         assertEquals("User selection", id, DataStore.selectedProxy)
         assertEquals("Active profile", id, DataStore.currentProfile)
-        scenario.onActivity { assertTrue("VPN must be established", it.connection.service?.isVpnEstablished == true) }
+        onUi("check VPN") { assertTrue("VPN must be established", activity.connection.service?.isVpnEstablished == true) }
     }
 
     private fun importNodes(group: Long, vararg exits: Node): List<Long> {
@@ -195,10 +218,13 @@ class AppRouteTrafficInstrumentedTest {
         }
     }
 
-    private fun withRunningVpn(test: (ActivityScenario<MainActivity>) -> Unit) {
+    private fun withRunningVpn(test: (MainActivity) -> Unit) {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // Capture once before starting the VPN and its automatic control-bar animation.
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
             SagerNet.startService()
-            try { test(scenario) } finally {
+            try { test(activity) } finally {
                 SagerNet.stopService()
                 // stopService is a broadcast; do not delete the profile while teardown still uses it.
                 await("VPN teardown did not finish") { DataStore.serviceState == BaseService.State.Stopped }
@@ -259,21 +285,15 @@ class AppRouteTrafficInstrumentedTest {
             groups.updateGroup(requireNotNull(groups.getById(group)).apply { isSelector = selector })
             val (first, second) = importNodes(group, a, b)
             DataStore.selectedProxy = first
-            withRunningVpn { scenario ->
-                awaitControl(scenario, true) { a.replies.get() == 2 }
-                val oldSession = controlSession(scenario)
+            withRunningVpn { activity ->
+                awaitControl(activity, true) { a.replies.get() == 2 }
+                val oldSession = controlSession(activity)
                 fun switch(id: Long) {
                     DataStore.selectedProxy = id // same order and reload reason as a node-card tap
                     SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(id))
                 }
                 // A failed first probe must not be hidden by an automatic retry, nor may the
                 // old A readout satisfy the assertion while B's measured GET is outstanding.
-                lateinit var delay: TextView
-                lateinit var indicator: View
-                scenario.onActivity {
-                    delay = it.findViewById(R.id.vpn_bar_delay)
-                    indicator = it.findViewById(R.id.vpn_bar_delay_indicator)
-                }
                 val store = DataStore.configurationStore
                 val savedTimeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
                 try {
@@ -283,37 +303,35 @@ class AppRouteTrafficInstrumentedTest {
                         b.gate = held
                         switch(second)
                         assertTrue("B never received its first measured GET", held.arrived.await(15, TimeUnit.SECONDS))
-                        // onActivity waits for idle before posting. Sample the main thread directly while B is held.
-                        val sample = FutureTask<Unit> {
+                        onUi("sample held B probe") {
+                            val delay = activity.findViewById<TextView>(R.id.vpn_bar_delay)
+                            val indicator = activity.findViewById<View>(R.id.vpn_bar_delay_indicator)
                             assertEquals("Only B's warm-up may have replied", 1, b.replies.get())
                             val text = delay.text.toString()
                             assertEquals("Retired latency text during B's probe (shown=${delay.isShown})",
                                 delay.context.getString(R.string.vpn_bar_latency, "--"), text)
                             assertTrue("B must still be checking (text=$text)", indicator.isShown && !delay.isShown)
                         }
-                        assertTrue(delay.post(sample))
-                        sample.get(5, TimeUnit.SECONDS) // well inside both the 55s gate and the probe budget
                     }
                 } finally {
                     store.putString(Key.CONNECTION_TEST_TIMEOUT, savedTimeout)
                 }
-                awaitControl(scenario, true) { b.replies.get() == 2 }
-                checkSameNode(second, scenario)
-                val secondSession = controlSession(scenario)
+                awaitControl(activity, true) { b.replies.get() == 2 }
+                checkSameNode(second, activity)
+                val secondSession = controlSession(activity)
                 assertNotEquals(oldSession, secondSession)
                 assertEquals(2, a.replies.get())
                 a.cut(); switch(first)
-                awaitControl(scenario, false) { a.rejectedTest.get() > 0 }
-                checkSameNode(first, scenario)
-                assertNotEquals(oldSession, controlSession(scenario))
+                awaitControl(activity, false) { a.rejectedTest.get() > 0 }
+                checkSameNode(first, activity)
+                assertNotEquals(oldSession, controlSession(activity))
                 assertEquals(2, b.replies.get())
             }
         } } }
     }
 
-    private fun controlSession(scenario: ActivityScenario<MainActivity>): Long {
-        var session = 0L
-        scenario.onActivity { session = checkNotNull(it.connection.service).controlProbeSession }
+    private fun controlSession(activity: MainActivity): Long {
+        val session = onUi("read control session") { checkNotNull(activity.connection.service).controlProbeSession }
         assertTrue(session > 0L)
         return session
     }
@@ -322,11 +340,11 @@ class AppRouteTrafficInstrumentedTest {
         Node("A-${UUID.randomUUID()}").use { a -> withVpnFixture(a) { group, _ ->
             val id = importNodes(group, a).single()
             DataStore.selectedProxy = id // the only selection, before starting the VPN
-            withRunningVpn { scenario ->
+            withRunningVpn { activity ->
                 awaitMarker(18080, a.marker)
                 // Drain MainActivity's automatic on-connect URLTest before the manual clicks.
-                awaitControl(scenario, true) { a.replies.get() > 0 }
-                checkSameNode(id, scenario)
+                awaitControl(activity, true) { a.replies.get() > 0 }
+                checkSameNode(id, activity)
 
                 Socket().use { socket ->
                     socket.connect(InetSocketAddress("203.0.113.7", 18080), 2000)
@@ -350,34 +368,32 @@ class AppRouteTrafficInstrumentedTest {
                 } } catch (_: IOException) { null }
                 assertNull("A new app request cannot succeed during the outage", duringFault)
                 await("No failed app CONNECT at the selected node") { a.rejectedApp.get() > 0 }
-                clickControl(scenario)
-                awaitControl(scenario, false) { a.rejectedTest.get() > 0 }
-                checkSameNode(id, scenario)
+                clickControl(activity)
+                awaitControl(activity, false) { a.rejectedTest.get() > 0 }
+                checkSameNode(id, activity)
 
                 a.restore() // same listener; no reload, new selection, direct fallback, or service start
                 awaitMarker(18080, a.marker)
                 val beforeClick = a.replies.get()
-                clickControl(scenario)
-                awaitControl(scenario, true) { a.replies.get() > beforeClick }
-                checkSameNode(id, scenario)
+                clickControl(activity)
+                awaitControl(activity, true) { a.replies.get() > beforeClick }
+                checkSameNode(id, activity)
             }
         } }
     }
 
-    private fun startGroupBatch(scenario: ActivityScenario<MainActivity>, group: Long) {
-        await("Fixture group is not the displayed URLTest target") {
-            var started = false
-            scenario.onActivity { host ->
-                val page = host.supportFragmentManager.fragments.filterIsInstance<ConfigurationFragment>()
-                    .singleOrNull { it.view?.isShown == true } ?: return@onActivity
-                if (page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id != group) return@onActivity
-                val item = page.toolbar.menu.findItem(R.id.action_url_test_all) ?: return@onActivity
+    private fun startGroupBatch(activity: MainActivity, group: Long) {
+        await("Fixture group is not the displayed URLTest target") { remaining ->
+            onUi("start group batch", remaining) {
+                val page = activity.supportFragmentManager.fragments.filterIsInstance<ConfigurationFragment>()
+                    .singleOrNull { it.view?.isShown == true } ?: return@onUi false
+                if (page.adapter.groupList.getOrNull(page.groupPager.currentItem)?.id != group) return@onUi false
+                val item = page.toolbar.menu.findItem(R.id.action_url_test_all) ?: return@onUi false
                 assertFalse("Previous batch still owns the token", DataStore.runningTest)
                 assertTrue(page.onMenuItemClick(item))
                 assertTrue("Batch did not acquire token", DataStore.runningTest)
-                started = true
+                true
             }
-            started
         }
     }
 
@@ -457,10 +473,9 @@ class AppRouteTrafficInstrumentedTest {
                     DataStore.logLevel = 3 // include TUN and outbound events for this disposable fixture
                     DataStore.connectionTestTimeoutMs = 60_000
                     DataStore.connectionTestConcurrent = 2
-                    withRunningVpn { scenario ->
-                        awaitControl(scenario, true) { a.replies.get() == 2 }
-                        lateinit var service: io.nekohasekai.sagernet.aidl.ISagerNetService
-                        scenario.onActivity { service = checkNotNull(it.connection.service) }
+                    withRunningVpn { activity ->
+                        awaitControl(activity, true) { a.replies.get() == 2 }
+                        val service = onUi("get VPN service") { checkNotNull(activity.connection.service) }
                         val beforeCancel = a.replies.get()
                         ReplyGate(replyAfterRelease = false).use { held ->
                             a.gate = held
@@ -510,7 +525,7 @@ class AppRouteTrafficInstrumentedTest {
                             }
                             checkTraffic()
                             repeat(6) { round ->
-                                runOverlapRound(scenario, group, ids, a, b, round + 1, ::checkTraffic)
+                                runOverlapRound(activity, group, ids, a, b, round + 1, ::checkTraffic)
                             }
                         }
                     }
@@ -523,7 +538,7 @@ class AppRouteTrafficInstrumentedTest {
         } }
     }
 
-    private fun runOverlapRound(scenario: ActivityScenario<MainActivity>, group: Long, ids: List<Long>,
+    private fun runOverlapRound(activity: MainActivity, group: Long, ids: List<Long>,
                                 a: Node, b: Node, round: Int, checkTraffic: () -> Unit) {
         val dao = SagerDatabase.proxyDao
         dao.clearTestResults(group) // Require a new persisted result for both nodes every round.
@@ -531,15 +546,15 @@ class AppRouteTrafficInstrumentedTest {
         val bStart = b.replies.get()
         ReplyGate().use { batch ->
             b.gate = batch
-            startGroupBatch(scenario, group)
+            startGroupBatch(activity, group)
             assertTrue("Round $round: B never received its measured batch GET", batch.arrived.await(20, TimeUnit.SECONDS))
             // Drain A's two batch samples before arming its gate: only a fresh control query can trip it.
             await("Round $round: missing batch RTTs on A") { a.replies.get() == aStart + 2 }
             ReplyGate().use { manual ->
                 a.gate = manual
-                clickControl(scenario)
+                clickControl(activity)
                 assertTrue("Round $round: measured control GET did not reach A", manual.arrived.await(10, TimeUnit.SECONDS))
-                checkSameNode(ids.first(), scenario)
+                checkSameNode(ids.first(), activity)
                 val end = SystemClock.elapsedRealtime() + 10_000
                 do {
                     checkTraffic() // No retries. A disconnect or a single misrouted dial fails the round.
@@ -547,7 +562,7 @@ class AppRouteTrafficInstrumentedTest {
                 } while (SystemClock.elapsedRealtime() < end)
                 assertTrue("Batch ended with a response outstanding", DataStore.runningTest)
             }
-            awaitControl(scenario, true) { a.replies.get() == aStart + 4 }
+            awaitControl(activity, true) { a.replies.get() == aStart + 4 }
         }
         await("Round $round: batch did not finish") { !DataStore.runningTest }
         assertEquals("Round $round: B's completed RTT samples", bStart + 2, b.replies.get())
@@ -557,7 +572,7 @@ class AppRouteTrafficInstrumentedTest {
             assertTrue("Round $round: unsuccessful batch result for ${row.id} (status=${row.status})",
                 row.status == 1 && row.ping >= 0 && row.error.isNullOrEmpty())
         }
-        checkSameNode(ids.first(), scenario)
+        checkSameNode(ids.first(), activity)
         checkTraffic() // Same TCP stream also survived ephemeral box teardown.
     }
 
