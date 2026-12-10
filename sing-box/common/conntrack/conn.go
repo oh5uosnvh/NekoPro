@@ -19,7 +19,7 @@ func NewConn(conn net.Conn) (net.Conn, error) {
 	if KillerEnabled {
 		err := KillerCheck()
 		if err != nil {
-			conn.Close()
+			_ = closeTracked(element)
 			return nil, err
 		}
 	}
@@ -30,15 +30,7 @@ func NewConn(conn net.Conn) (net.Conn, error) {
 }
 
 func (c *Conn) Close() error {
-	if c.element.Value != nil {
-		connAccess.Lock()
-		if c.element.Value != nil {
-			openConnection.Remove(c.element)
-			c.element.Value = nil
-		}
-		connAccess.Unlock()
-	}
-	return c.Conn.Close()
+	return closeTracked(c.element)
 }
 
 func (c *Conn) Upstream() any {

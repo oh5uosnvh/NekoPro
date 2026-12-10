@@ -89,13 +89,12 @@ class BaseService {
                     }
                 }
 
-                Action.RESET_UPSTREAM_CONNECTIONS -> runOnDefaultDispatcher {
-                    Libcore.resetAllConnections(true)
-                    runOnMainDispatcher {
-                        Util.collapseStatusBar(ctx)
-                        Toast.makeText(ctx, "Reset upstream connections done", Toast.LENGTH_SHORT)
-                            .show()
-                    }
+                Action.RESET_UPSTREAM_CONNECTIONS -> serviceScope.launch {
+                    val active = proxy?.takeIf { state.connected && it.isInitialized() } ?: return@launch
+                    val didReset = withContext(Dispatchers.IO) { active.box.resetConnections() }
+                    if (!didReset || proxy !== active || !state.connected) return@launch
+                    Util.collapseStatusBar(ctx)
+                    Toast.makeText(ctx, "Reset upstream connections done", Toast.LENGTH_SHORT).show()
                 }
 
                 else -> service.stopRunner()
@@ -415,9 +414,10 @@ class BaseService {
         }
 
         suspend fun preInit() {
+            val active = checkNotNull(data.proxy)
             val recovery = NetworkRecovery<android.net.Network>(data.serviceScope, SystemClock::elapsedRealtime,
                 { DataStore.networkChangeResetConnections }, { DataStore.wakeResetConnections }) {
-                withContext(Dispatchers.IO) { Libcore.resetAllConnections(true) }
+                withContext(Dispatchers.IO) { active.box.resetConnections() }
             }
             data.recovery = recovery
             DefaultNetworkListener.start(this, beforeChange = recovery::networkChanging) { network, interfaceName ->

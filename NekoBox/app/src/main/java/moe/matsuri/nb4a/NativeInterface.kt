@@ -17,7 +17,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.nekohasekai.sagernet.utils.PackageCache
 import libcore.BoxPlatformInterface
-import libcore.Libcore
 import libcore.NB4AInterface
 import java.net.InetSocketAddress
 
@@ -94,9 +93,14 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
         val id = proxy.config.profileTagMap.entries.firstOrNull { it.value == tag }?.key ?: return
         val ticket = data.controlRoute.begin(id)
         val selectionAtSwitch = DataStore.selectedProxy
-        Libcore.resetAllConnections(true)
+        // SelectOutbound calls back synchronously. Do not reset from inside that native
+        // call or block the service main thread on a concurrent reset/close.
         data.serviceScope.launch {
-            val ent = withContext(Dispatchers.IO) { SagerDatabase.proxyDao.getById(id) } ?: return@launch
+            val ent = withContext(Dispatchers.IO) {
+                if (!data.controlRoute.isLatest(ticket)) return@withContext null
+                proxy.box.resetConnections()
+                SagerDatabase.proxyDao.getById(id)
+            } ?: return@launch
             // A later selection (including A -> B -> A), stop or replacement core owns the route now.
             if (DataStore.baseService !== service || data.proxy !== proxy || !data.controlRoute.isLatest(ticket)) return@launch
             // An app-initiated switch already persisted its choice; never undo the next tap.

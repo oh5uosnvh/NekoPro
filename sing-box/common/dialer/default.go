@@ -239,9 +239,9 @@ func (d *DefaultDialer) DialContext(ctx context.Context, network string, address
 			switch N.NetworkName(network) {
 			case N.NetworkUDP:
 				if !address.IsIPv6() {
-				  return trackConn(dialContextConcurrently(d.udpDialer4, ctx, network, address.String()))
+					return dialContextConcurrently(d.udpDialer4, ctx, network, address.String())
 				} else {
-				  return trackConn(dialContextConcurrently(d.udpDialer6, ctx, network, address.String()))
+					return dialContextConcurrently(d.udpDialer6, ctx, network, address.String())
 				}
 			}
 			if !address.IsIPv6() {
@@ -307,11 +307,11 @@ func (d *DefaultDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 	if DoNotSelectInterface || d.networkStrategy == nil {
 		return trackPacketConn(listener.ListenNetworkNamespace[net.PacketConn](d.netns, func() (net.PacketConn, error) {
 			if destination.IsIPv6() {
-				return trackPacketConn(d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr6))
+				return d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr6)
 			} else if destination.IsIPv4() && !destination.Addr.IsUnspecified() {
-				return trackPacketConn(d.udpListener.ListenPacket(ctx, N.NetworkUDP+"4", d.udpAddr4))
+				return d.udpListener.ListenPacket(ctx, N.NetworkUDP+"4", d.udpAddr4)
 			} else {
-				return trackPacketConn(d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr4))
+				return d.udpListener.ListenPacket(ctx, N.NetworkUDP, d.udpAddr4)
 			}
 		}))
 	} else {

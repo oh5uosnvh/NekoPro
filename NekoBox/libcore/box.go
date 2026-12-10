@@ -80,25 +80,31 @@ func MihomoVersion() string {
 }
 
 func ResetAllConnections(system bool) {
-	if system {
-		mainInstanceAccess.RLock()
-		instance := mainInstance
-		mainInstanceAccess.RUnlock()
-		if instance != nil {
-			instance.access.Lock()
-			defer instance.access.Unlock()
-			if instance.state != boxStateStarted || instance.Box == nil {
-				log.Println("Reset all connections skipped (instance not running)")
-				return
-			}
-			instance.Box.Network().ResetNetwork()
-			log.Println("Reset all connections done")
-		} else {
-			log.Println("Reset all connections skipped (no instance)")
-		}
-	} else {
+	if !system {
 		log.Println("TODO: Reset user connections")
+		return
 	}
+	mainInstanceAccess.RLock()
+	instance := mainInstance
+	mainInstanceAccess.RUnlock()
+	if instance != nil {
+		instance.ResetConnections()
+	}
+}
+
+// Reset only this running instance. A delayed control request must never look up
+// the replacement main instance. Recheck after acquiring the close/start fence.
+func (b *BoxInstance) ResetConnections() bool {
+	if !b.probeReady.Load() {
+		return false
+	}
+	b.access.Lock()
+	defer b.access.Unlock()
+	if b.state != boxStateStarted || b.Box == nil || !b.probeReady.Load() {
+		return false
+	}
+	b.Box.Network().ResetNetwork()
+	return true
 }
 
 type BoxInstance struct {

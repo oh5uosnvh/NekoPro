@@ -27,6 +27,28 @@ class NetworkRecoveryTest {
         fun connected() { available(101); link(101, "wlan0"); recovery.started() }
     }
 
+    @Test fun missingIndexOnNamedUnderlayCanRecoverWithoutAnotherAndroidEvent() = runTest {
+        val d = Device(this)
+        val s = d.snapshot
+        s.available(101, null)
+        d.recovery.started()
+        s.properties(101, "wlan0")
+        d.recovery.network(s.network, s.resolveIndex(0))
+        assertEquals(0L, d.recovery.probeNetwork.value)
+        assertEquals(250L, s.retryDelayMs)
+        assertFalse(s.properties(101, "wlan0")) // no new snapshot to dispatch
+        repeat(10) { s.resolveIndex(0) }
+        assertEquals(5_000L, s.retryDelayMs)
+        d.recovery.network(s.network, s.resolveIndex(9))
+        assertTrue(d.recovery.probeNetwork.value > 0)
+        assertFalse(s.needsIndex)
+        assertTrue(d.resets.isEmpty()) // first usable path, same core
+        s.properties(101, "wlan1"); s.resolveIndex(0)
+        s.lost(101)
+        assertFalse(s.needsIndex)
+        assertNull(s.resolveIndex(9))
+    }
+
     @Test fun lossThenReconnectSameNameWaitsForLinkAndResetsOnce() = runTest {
         val d = Device(this); d.connected()
         d.lost(101); advanceUntilIdle(); assertTrue(d.resets.isEmpty())
