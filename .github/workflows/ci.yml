@@ -339,6 +339,7 @@ jobs:
           test -c /dev/kvm
           sudo chmod a+rw /dev/kvm
       - name: Run editor performance, 10,001-profile regression, and MG upgrade smoke tests
+        timeout-minutes: 60
         uses: ReactiveCircus/android-emulator-runner@e89f39f1abbbd05b1113a29cf4db69e7540cae5a # v2.37.0
         with:
           api-level: 35
