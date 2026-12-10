@@ -363,14 +363,19 @@ class VpnControlBarInstrumentedTest {
     }
 
     @Test fun statusAndSpeedTapTestLatencyWhileCenterOnlyToggles() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val main = Handler(Looper.getMainLooper())
+        fun onUi(action: () -> Unit) {
+            val task = java.util.concurrent.FutureTask<Unit> { action() }
+            main.post(task)
+            task.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
         var tests = 0
         var toggles = 0
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        ActivityScenario.launch(StunActivity::class.java).use { scenario ->
             lateinit var bar: VpnControlBar
             scenario.onActivity { activity ->
                 bar = VpnControlBar(activity)
-                activity.findViewById<ViewGroup>(android.R.id.content).addView(bar)
+                activity.setContentView(bar)
                 bar.onTest { tests++ }
                 bar.onToggle { toggles++ }
                 bar.renderState(BaseService.State.Connected)
@@ -378,17 +383,17 @@ class VpnControlBarInstrumentedTest {
                 assertNull(bar.findViewById<View>(R.id.vpn_bar_toggle).background)
             }
             for (id in listOf(R.id.vpn_bar_status, R.id.vpn_bar_up_arrow, R.id.vpn_bar_toggle)) {
-                scenario.onActivity { tap(bar, bar.findViewById(id)) }
-                instrumentation.waitForIdleSync()
+                onUi { tap(bar, bar.findViewById(id)) }
             }
-            scenario.onActivity {
+            // View posts performClick on this looper. A subsequent message observes it
+            // without requiring the whole animated window's event queue to go idle.
+            onUi {
                 assertEquals(2, tests)
                 assertEquals(1, toggles)
                 bar.renderState(BaseService.State.Stopped)
                 tap(bar, bar.findViewById(R.id.vpn_bar_up_arrow))
             }
-            instrumentation.waitForIdleSync()
-            scenario.onActivity { assertEquals(2, tests) }
+            onUi { assertEquals(2, tests) }
         }
     }
 
