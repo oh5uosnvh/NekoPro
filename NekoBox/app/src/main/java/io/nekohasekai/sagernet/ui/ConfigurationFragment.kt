@@ -1824,8 +1824,9 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     private fun syncLatencyQueue() {
-        val list = getCurrentGroupFragment()?.view?.findViewById<ConfigurationNodeList>(R.id.configuration_list)
-        val pause = latencyMenuTransitionRunning || list?.canAnimateLatencyCards() == false
+        // Limit visible status updates per frame even while dragging. Only the menu
+        // transition needs to suspend them; scroll-idle still gates sorting and fades.
+        val pause = latencyMenuTransitionRunning
         if (latencyCardsPaused == pause) return
         latencyCardsPaused = pause
         cardLatencyRenderQueue.setPaused(pause)
@@ -3695,7 +3696,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                     (configurationListView as ConfigurationNodeList).canAnimateLatencyCards()
                 val canAnimate = animate && latencyAttached && idle
                 if (live?.isPending(itemId) == true) {
-                    if (!idle) {
+                    if (pf.latencyMenuTransitionRunning) {
                         if (deferPending && latencyAttached && pf.getCurrentGroupFragment() === this@GroupFragment) {
                             pf.cardLatencyRenderQueue.enqueue(this, animate = false)
                         }
@@ -3705,7 +3706,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                         cardLatency.showResult(false) { bindLatencyResult(pf, proxyEntity, stored) }
                         return
                     }
-                    cardLatency.showPending(defaultStatusColors.defaultColor, animate = canAnimate, spin = latencyAttached && idle)
+                    cardLatency.showPending(defaultStatusColors.defaultColor, animate = canAnimate, spin = latencyAttached)
                     return
                 }
                 val measurement = live?.result(itemId) ?: LatencyMeasurement(
@@ -3721,7 +3722,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                 val cleared = measurement.status == 0 && (renderedLatency?.status ?: 0) > 0
                 renderedLatency = measurement
                 if (cleared) {
-                    cardLatency.clearResult(animate && latencyAttached) { bindLatencyResult(pf, proxyEntity, measurement) }
+                    cardLatency.clearResult(canAnimate) { bindLatencyResult(pf, proxyEntity, measurement) }
                     return
                 }
                 cardLatency.showResult(canAnimate && measurement.status == 1) {

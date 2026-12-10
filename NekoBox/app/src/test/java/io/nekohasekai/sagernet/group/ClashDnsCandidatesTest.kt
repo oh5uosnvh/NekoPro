@@ -53,7 +53,7 @@ class ClashDnsCandidatesTest {
             assertEquals(result.auto, result.recommended)
             assertEquals(result.auto, result.smart)
             assertEquals(mapOf("entry.example" to listOf(first, second)), result.privatePolicy.rules)
-            assertTrue(result.privatePolicy.serverRules.isEmpty())
+            assertEquals(listOf("https://ignored.example/dns-query"), result.privatePolicy.serverRules["entry.example"])
         }
         val ignoredOnly = profile("enable: true\n$unrelated\nproxy-server-nameserver: [$first]")
         assertTrue(ignoredOnly.hasDns)
@@ -61,7 +61,8 @@ class ClashDnsCandidatesTest {
         assertTrue(ignoredOnly.auto.isEmpty())
         assertTrue(ignoredOnly.recommended.isEmpty())
         assertTrue(ignoredOnly.smart.isEmpty())
-        assertTrue(ignoredOnly.privatePolicy.isEmpty)
+        assertTrue(ignoredOnly.privatePolicy.rules.isEmpty())
+        assertEquals(listOf("https://ignored.example/dns-query"), ignoredOnly.privatePolicy.serverRules["entry.example"])
     }
 
     @Test fun interactiveInspectionDoesNotRescanUnsupportedStructuredRowsOutOfContext() {

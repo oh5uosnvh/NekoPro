@@ -365,14 +365,25 @@ internal object ClashDnsCandidates {
         val (policy, privatePatterns) = if (truncated || dns["enable"] == false) {
             GroupDnsPolicy.Empty to emptySet()
         } else privatePolicy(rawPolicy, listener, preferH3)
-        val matchesPrivateNode = nodeAddresses.asSequence().filterNot(GroupHosts::isIp)
-            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.any { node ->
+        val groupDomains = nodeAddresses.asSequence().filterNot(GroupHosts::isIp)
+            .mapNotNull { runCatching { GroupHosts.domain(it) }.getOrNull() }.toSet()
+        // Node-only policies stay on the dial resolver, never on the general DNS table
+        // or the flat legacy resolver list. Use the original ordered chain as a unit.
+        val serverTable = dns[GroupDnsPolicy.SERVER_POLICY] as? Map<*, *>
+        val (serverPolicy, privateServerPatterns) = if (dns["enable"] != false && !truncated &&
+            serverTable != null && serverTable.size <= MAX_ROWS && groupDomains.isNotEmpty()) {
+            privatePolicy(serverTable, listener, preferH3)
+        } else GroupDnsPolicy.Empty to emptySet()
+        val winners = groupDomains.mapNotNull { GroupHosts.bestMatch(serverPolicy.rules, it) }.toSet()
+        val serverRules = if (winners.any { it in privateServerPatterns }) serverPolicy.rules.filterKeys { it in winners }
+            else emptyMap()
+        val matchesPrivateNode = serverRules.isNotEmpty() || groupDomains.any { node ->
                 GroupHosts.bestMatch(policy.rules, node)?.let { it in privatePatterns } == true
             }
         // An excerpt can support review with known group nodes, but cannot prove the full configuration.
         return Profile(rows, if (fullProfile) automatic else emptyList(), true, truncated,
             recommended = if (fullProfile) recommended else emptyList(), smart = smart, enabled = dns["enable"] != false,
-            privatePolicy = policy, matchesPrivateNode = matchesPrivateNode)
+            privatePolicy = GroupDnsPolicy(rules = policy.rules, serverRules = serverRules), matchesPrivateNode = matchesPrivateNode)
     }
 
     /**

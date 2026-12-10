@@ -19,6 +19,40 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GroupDnsSaveInstrumentedTest {
+    @Test fun inheritedNodePolicyAndHostsReachDialerWithoutOpeningTheEditor() = runBlocking(Dispatchers.IO) {
+        val groups = SagerDatabase.groupDao
+        val id = groups.createGroup(ProxyGroup(name = "Inherited node policy", type = GroupType.SUBSCRIPTION,
+            subscription = SubscriptionBean().applyDefaultValues()))
+        try {
+            val yaml = """
+                proxies: [{name: fixture, type: socks5, server: edge.nodes.example, port: 1080}]
+                dns:
+                  proxy-server-nameserver-policy:
+                    '+.nodes.example': [https://resolver.example/dns-query, https://192.0.2.10/dns-query, https://192.0.2.11/dns-query]
+                hosts: {other.example: 192.0.2.12}
+            """.trimIndent()
+            assertEquals(1, RawUpdater.applyEditedSubscriptionConfig(requireNotNull(groups.getById(id)), yaml, expectedSnapshotAtMs = 0L))
+            val fresh = requireNotNull(groups.getById(id))
+            assertNull(fresh.dohOverride)
+            assertNull(fresh.hostsOverride)
+            val policy = AndroidConfigBuildEnvironment.scopedDoh(fresh)
+            assertTrue(policy.rules.isEmpty())
+            assertTrue(policy.servers.isEmpty())
+            assertEquals(listOf("https://resolver.example/dns-query", "https://192.0.2.10/dns-query", "https://192.0.2.11/dns-query"),
+                policy.serverRules["+.nodes.example"])
+            assertEquals(listOf("192.0.2.12"), AndroidConfigBuildEnvironment.groupHosts(fresh)["other.example"])
+            val dial = io.nekohasekai.sagernet.fmt.TcpEntryDnsConfig.load(fresh, AndroidConfigBuildEnvironment)
+            assertNotNull(dial.forHost("edge.nodes.example"))
+            assertNull(dial.forHost("unrelated.example"))
+            fresh.dohEnabled = false
+            assertTrue(AndroidConfigBuildEnvironment.scopedDoh(fresh).isEmpty)
+        } finally {
+            SagerDatabase.proxyDao.deleteByGroup(id)
+            groups.deleteById(id)
+            SubscriptionConfigStore.delete(id)
+        }
+    }
+
     @Test fun yamlEditorChoiceStaysLocalAcrossSnapshotReplacement() = runBlocking(Dispatchers.IO) {
         val groups = SagerDatabase.groupDao
         val id = groups.createGroup(ProxyGroup(name = "Local header fixture", type = GroupType.SUBSCRIPTION,

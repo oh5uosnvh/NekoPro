@@ -93,7 +93,13 @@ class UrlTestScrollInstrumentedTest {
                     var motionStart = 0L
                     val visibleCards = LinkedHashMap<Long, TextView>()
                     var firstBind: String? = null
-                    var released = false
+                    fun spinning(label: TextView): Boolean {
+                        val slot = label.parent as android.view.ViewGroup
+                        return (0 until slot.childCount).any { i ->
+                            val spinner = slot.getChildAt(i) as? io.nekohasekai.sagernet.widget.LatencySpinnerView
+                            spinner?.isShown == true && spinner.hasAnimationStarted
+                        }
+                    }
                     var frameFailure: String? = null
                     var maxChangedPerFrame = 0
                     val changed = mutableSetOf<Long>()
@@ -110,9 +116,9 @@ class UrlTestScrollInstrumentedTest {
                                 ?.findViewById<TextView>(R.id.profile_status)
                             when {
                                 attached !== label -> frameFailure = "Bottom card $id was replaced"
-                                !isSettled(label) -> frameFailure = "Bottom card $id showed/replayed pending or result motion"
+                                spinning(label) && id !in changed -> Unit
+                                !isSettled(label) -> frameFailure = "Bottom card $id stalled or replayed a transition"
                                 label.text.toString() != stored -> {
-                                    if (!released) frameFailure = "Bottom card $id rendered during the drag"
                                     if (changed.add(id)) changedThisFrame++
                                 }
                                 id in changed -> frameFailure = "Bottom card $id reverted to its old result"
@@ -157,7 +163,9 @@ class UrlTestScrollInstrumentedTest {
                                 val strip = host.findViewById<LatencyTestStrip>(R.id.latency_test_strip)
                                 list.ownsScrollThumbDrag && !list.canScrollVertically(1) && list.canScrollVertically(-1) &&
                                     firstBind != null && strip?.state == LatencyTestStrip.State.RUNNING &&
-                                    strip.displayedTotal == COUNT && probe.requests.get() > 0
+                                    strip.displayedTotal == COUNT && probe.requests.get() > 0 &&
+                                    (0 until list.childCount).map(list::getChildAt).filter { it.visibility == View.VISIBLE }
+                                        .all { spinning(it.findViewById(R.id.profile_status)) }
                             }
                         } catch (e: AssertionError) {
                             // Query only this synthetic loopback group, on the instrumentation thread.
@@ -166,15 +174,13 @@ class UrlTestScrollInstrumentedTest {
                             throw AssertionError("${e.message}; loopback node errors: $failures", e)
                         }
                         scenario.onActivity {
-                            assertEquals("First visible bottom bind lost its saved latency", stored, firstBind)
                             assertEquals(0, it.findViewById<LatencyTestStrip>(R.id.latency_test_strip).displayedDone)
                             for (index in 0 until list.childCount) {
                                 val row = list.getChildAt(index)
                                 if (row.visibility != View.VISIBLE) continue
                                 val holder = list.getChildViewHolder(row)
                                 val label = row.findViewById<TextView>(R.id.profile_status)
-                                assertEquals(stored, label.text.toString())
-                                assertTrue("A new bottom card already shows pending motion", isSettled(label))
+                                assertTrue("Pending bottom card must keep spinning during drag", spinning(label))
                                 visibleCards[holder.itemId] = label
                             }
                             assertTrue("No real bottom holder sampled", lastId in visibleCards)
@@ -192,14 +198,11 @@ class UrlTestScrollInstrumentedTest {
                         assertEquals("The native URL test takes two RTT samples per node", COUNT * 2, probe.requests.get())
                         scenario.onActivity {
                             assertTrue(list.scrollThumbDebugState(), list.ownsScrollThumbDrag)
-                            assertFalse("Thumb hold must keep latency rendering paused past the quiet interval",
+                            assertFalse("Thumb hold must still suppress sorting and label transitions",
                                 list.canAnimateLatencyCards())
                             assertFalse("List moved away from the bottom during persistence", list.canScrollVertically(1))
                             assertEquals(null, frameFailure)
-                            assertTrue("Results reached the database but must not render while the thumb is held",
-                                visibleCards.values.all { isSettled(it) && it.text.toString() == stored })
-                            released = true
-                            checkNotNull(activeThumb).release()
+                            // Keep the thumb held until all visible measured results have arrived.
                         }
                         await(scenario, "all sampled bottom cards to show the persisted result", timeoutMs = 3_000L,
                             details = { "changed=${changed.size}/${visibleCards.size} frameFailure=$frameFailure " +
@@ -208,6 +211,8 @@ class UrlTestScrollInstrumentedTest {
                         }
                         scenario.onActivity { host ->
                             assertEquals(null, frameFailure)
+                            assertTrue(list.ownsScrollThumbDrag)
+                            checkNotNull(activeThumb).release()
                             assertTrue("Card results did not drain in bounded frames: $maxChangedPerFrame",
                                 maxChangedPerFrame in 1..CardLatencyRenderQueue.MAX_CARDS_PER_FRAME)
                             visibleCards.forEach { (id, label) ->

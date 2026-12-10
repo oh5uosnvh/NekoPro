@@ -62,7 +62,8 @@ class GroupYamlSidebandsTest {
         val profile = requireNotNull(refreshed.dnsProjection(listOf("entry.example"))?.privateCandidates())
         assertEquals(listOf("https://private.example/dns-query", "https://dns.google/dns-query"),
             profile.privatePolicy.rules["entry.example"])
-        assertTrue(profile.privatePolicy.serverRules.isEmpty())
+        assertEquals(listOf("https://private-node.example/dns-query", "https://dns.google/dns-query"),
+            profile.privatePolicy.serverRules["entry.example"])
         assertNull(refreshed.dnsProjection(listOf("unrelated.example"))?.privateCandidates())
         assertEquals(listOf("192.0.2.1", "2001:db8::1"), refreshed.hostsProjection()["entry.example"])
         assertTrue(imported.withoutOverrides("", "").yamlOverrides(null, null).isEmpty())
