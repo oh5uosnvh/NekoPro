@@ -89,6 +89,27 @@ class PrivateProtocolsConfigRegressionTest {
         .map { it.asJsonObject }.single { it["tag"]?.asString == "proxy" }
 
     @Test
+    fun tcpRealityVisionKeepsQqFingerprintAndXudpInConnectionAndProbe() = runBlocking<Unit> {
+        val key = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val link = "vless://00112233-4455-4677-8899-aabbccddeeff@entry.example:443/" +
+            "?type=tcp&encryption=none&flow=xtls-rprx-vision&sni=cover.example&fp=qq" +
+            "&security=reality&pbk=$key&sid=12ab&packetEncoding=xudp#fixture-vision-qq"
+        val bean = RawUpdater.parseSubscription(link)!!.single()
+        for (testing in listOf(false, true)) {
+            val out = outbound(finalJson(bean, testing))
+            assertEquals("vless", out["type"].asString)
+            assertEquals("xtls-rprx-vision", out["flow"].asString)
+            assertEquals("xudp", out["packet_encoding"].asString)
+            val tls = out.getAsJsonObject("tls")
+            assertEquals("cover.example", tls["server_name"].asString)
+            assertEquals("qq", tls.getAsJsonObject("utls")["fingerprint"].asString)
+            val reality = tls.getAsJsonObject("reality")
+            assertEquals(key, reality["public_key"].asString)
+            assertEquals("12ab", reality["short_id"].asString)
+        }
+    }
+
+    @Test
     fun standardAnyTlsImportKeepsTlsFieldsInConnectionAndProbe() = runBlocking<Unit> {
         val link = "anytls://fixture-only@127.0.0.1/?insecure=1&sni=example.org&fp=chrome#standard"
         val bean = RawUpdater.parseSubscription(link)!!.single() as AnyTLSBean
