@@ -1,7 +1,10 @@
 package io.nekohasekai.sagernet.ipinfo
 
+import android.animation.ValueAnimator
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
@@ -82,7 +85,31 @@ class IpQuerySheetInstrumentedTest {
         return result!!.getOrThrow()
     }
 
-    private fun verifyEntryFrames(entryFirst: Boolean) {
+    private fun withFrameSamplingScale(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 33) {
+            action()
+            return
+        }
+        fun settings(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+            ins.uiAutomation.executeShellCommand("settings $command"),
+        ).bufferedReader().use { it.readText().trim() }
+
+        val previousSetting = settings("get global animator_duration_scale").toFloatOrNull()
+        val previousScale = onMain { ValueAnimator.getDurationScale() }
+        try {
+            // The outgoing animation lasts only 90 ms at 1x. Give pre-draw
+            // sampling enough time to see it even when the emulator drops frames.
+            settings("put global animator_duration_scale 3.0")
+            waitUntil { onMain { ValueAnimator.getDurationScale() == 3f } }
+            action()
+        } finally {
+            if (previousSetting == null) settings("delete global animator_duration_scale")
+            else settings("put global animator_duration_scale $previousSetting")
+            waitUntil { onMain { ValueAnimator.getDurationScale() == previousScale } }
+        }
+    }
+
+    private fun verifyEntryFrames(entryFirst: Boolean) = withFrameSamplingScale {
         val entryReady = CompletableDeferred<String?>()
         var exitReady = CompletableDeferred<AddressReport?>()
         val address = AddressReport("9.9.9.9", "US", "City", "AS1", "Long organization name ".repeat(5), "", "", "", null, "")
