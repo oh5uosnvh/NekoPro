@@ -36,6 +36,17 @@ internal fun detectedDohDraft(profile: ClashDnsCandidates.Profile): String = pro
 
 internal fun recommendedDohDraft(profile: ClashDnsCandidates.Profile): String = profile.recommended.joinToString("\n")
 
+/** Keep the existing scoped preview and include the same proxy rows Smart checks. */
+internal fun localDnsPreview(profile: ClashDnsCandidates.Profile): String {
+    val scoped = profile.privatePolicy
+    val servers = if (profile.truncated) emptyList() else profile.rows
+        .filter { it.category == ClashDnsCandidates.Category.PROXY && it.defaultInLocalPicker }
+        .mapNotNull { it.selectable }.distinct()
+    val preview = GroupDnsPolicy(scoped.rules, scoped.serverRules, servers, scoped.bootstrap).toEditorText()
+    return if (runCatching { if (preview.isNotEmpty()) GroupDnsPolicy.parse(preview) }.isSuccess) preview
+    else scoped.toEditorText()
+}
+
 /** Apply the chosen order to candidate slots while keeping unlisted manual resolvers. */
 internal fun mergeDetectedDoh(current: String, chosen: String, selectable: Set<String>): String {
     val ordered = current.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()

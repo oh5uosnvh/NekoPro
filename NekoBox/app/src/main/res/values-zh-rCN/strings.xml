@@ -554,6 +554,8 @@
     <string name="route_mode_rule">智能分流 (Rule)</string>
     <string name="route_mode_global">全局代理 (Global)</string>
     <string name="route_mode_switched">已切换至：%1$s</string>
+    <string name="route_mode_restart_hint">重启代理服务后切换至：%1$s</string>
+    <string name="route_mode_restart">重启</string>
     <string name="subscription_node_dns">节点域名 DNS</string>
     <string name="subscription_node_dns_sum">用于解析本组节点入口域名。每行一个端点：第一行为主端点，后续为依次回退的镜像。</string>
     <string name="subscription_auto_adopt_node_dns">自动采用订阅节点 DNS</string>

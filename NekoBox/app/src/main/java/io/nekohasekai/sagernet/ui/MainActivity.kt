@@ -561,19 +561,35 @@ class MainActivity : ThemedActivity(),
         return true
     }
 
-    /**
-     * Switches between Rule (`0`) and Global (`1`) routing modes, synchronizes the menu,
-     * and reloads the active VPN service when connected.
-     *
-     * @param targetMode Target route mode (`0` = rule, `1` = global).
-     */
+    private var routeModePrompt: Snackbar? = null
+
     fun switchRouteMode(targetMode: Int) {
-        DataStore.routeMode = targetMode
-        refreshNavMenu(DataStore.enableClashAPI)
+        val state = commandState() ?: return
+        routeModePrompt?.dismiss()
+        routeModePrompt = null
+        if (targetMode == DataStore.routeMode) return
+        if (state == BaseService.State.Stopping || vpnStartPending || permissionService != null) {
+            snackbar(if (state == BaseService.State.Stopping) R.string.vpn_bar_stopping else R.string.vpn_bar_connecting).show()
+            return
+        }
         val labelRes = if (targetMode == 1) R.string.route_mode_global else R.string.route_mode_rule
-        snackbar(getString(R.string.route_mode_switched, getString(labelRes))).show()
-        if (DataStore.serviceState.connected) {
-            SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.RouteModeChanged)
+        if (state == BaseService.State.Stopped) {
+            DataStore.routeMode = targetMode
+            refreshNavMenu(DataStore.enableClashAPI)
+            snackbar(getString(R.string.route_mode_switched, getString(labelRes))).show()
+        } else if (state.canStop) {
+            routeModePrompt = snackbar(getString(R.string.route_mode_restart_hint, getString(labelRes))).apply {
+                duration = Snackbar.LENGTH_INDEFINITE
+                setAction(R.string.route_mode_restart) {
+                    val live = commandState() ?: return@setAction
+                    if (vpnStartPending || permissionService != null ||
+                        (live != BaseService.State.Stopped && !live.canStop)) return@setAction
+                    DataStore.routeMode = targetMode
+                    refreshNavMenu(DataStore.enableClashAPI)
+                    if (live.canStop) SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.RouteModeChanged)
+                }
+                show()
+            }
         }
     }
 

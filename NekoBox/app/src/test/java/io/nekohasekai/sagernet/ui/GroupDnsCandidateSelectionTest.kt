@@ -90,6 +90,74 @@ class GroupDnsCandidateSelectionTest {
         assertTrue(GroupDnsCandidateSelection(profile, selectedPolicyEndpoints(draft.doh.text), draft.doh.canAutofill).chosen.isEmpty())
     }
 
+    @Test fun proxySmartPreviewCanBeAcceptedEditedClearedOrCancelled() {
+        val source = requireNotNull(LocalGroupDnsSource.parse("""
+            proxies: [{server: node.example}]
+            dns:
+              proxy-server-nameserver: [tcp://192.0.2.53, https://dns.google/dns-query]
+              nameserver: [https://ordinary.example/dns-query]
+              nameserver-policy: {node.example: https://private.example/dns-query}
+        """.trimIndent()))
+        val profile = requireNotNull(source.dnsCandidates())
+        val preview = localDnsPreview(profile)
+        val parsed = GroupDnsPolicy.parse(preview)
+        assertEquals(listOf("tcp://192.0.2.53", "https://dns.google/dns-query"), parsed.servers)
+        assertEquals(listOf("https://private.example/dns-query"), parsed.rules["node.example"])
+        val draft = GroupDnsEditorDraft(null, "", true, null, "")
+        assertTrue(draft.doh.autofill(preview))
+        assertNull(draft.doh.overrideChange) // Closing the manager does not save the preview.
+        val selection = LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies)
+        assertTrue(profile.rows.indices.filter { profile.rows[it].category == Category.PROXY }.all(selection::checked))
+        draft.doh.acceptPreview()
+        assertEquals(preview, draft.doh.overrideChange)
+        draft.doh.clear()
+        assertEquals("", draft.doh.overrideChange)
+        assertFalse(draft.doh.autofill(preview))
+        assertFalse(LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies).checked(
+            profile.rows.indexOfFirst { it.category == Category.PROXY }))
+        assertFalse(GroupDnsEditorDraft("", "", true, null, "").doh.autofill(preview))
+        val manual = GroupDnsEditorDraft(null, "", true, null, "")
+        manual.doh.edit("https://manual.example/dns-query")
+        assertFalse(manual.doh.autofill(preview))
+    }
+
+    @Test fun acceptedProxySmartSelectionReachesRuntimeResolver() {
+        val source = requireNotNull(LocalGroupDnsSource.parse("""
+            proxies: [{server: node.example}]
+            dns:
+              proxy-server-nameserver: [tcp://192.0.2.53:5353]
+        """.trimIndent()))
+        val profile = requireNotNull(source.dnsCandidates())
+        val draft = GroupDnsEditorDraft(null, "", true, null, "")
+        assertTrue(draft.doh.autofill(localDnsPreview(profile)))
+        val picker = LocalDnsRowSelection(profile, draft.doh.text, draft.doh.shouldDefaultPolicies)
+        picker.selectSmart()
+        draft.doh.select(picker.editorText(), picker.endpoints())
+        val group = io.nekohasekai.sagernet.database.ProxyGroup(id = 82, dohOverride = draft.doh.overrideChange)
+        val tcp = io.nekohasekai.sagernet.fmt.TcpEntryDnsConfig.load(group,
+            object : io.nekohasekai.sagernet.fmt.ConfigBuildEnvironment {})
+        val dns = com.google.gson.JsonParser.parseString(requireNotNull(tcp.forHost("node.example")))
+            .asJsonObject.getAsJsonObject("dns")
+        val servers = dns.getAsJsonArray("servers").map { it.asJsonObject }.associateBy { it["tag"].asString }
+        val policy = servers.getValue(dns["final"].asString)
+        val endpoint = servers.getValue(policy.getAsJsonArray("fallback").single().asString)
+        assertEquals("tcp", endpoint["type"].asString)
+        assertEquals("192.0.2.53", endpoint["server"].asString)
+        assertEquals(5353, endpoint["server_port"].asInt)
+    }
+
+    @Test fun proxyPreviewExcludesUnsafeAndTruncatedSources() {
+        val source = requireNotNull(LocalGroupDnsSource.parse("""
+            proxies: [{server: node.example}]
+            dns:
+              proxy-server-nameserver: [system, 'udp://127.0.0.1:53', tcp://192.0.2.53]
+        """.trimIndent()))
+        val profile = requireNotNull(source.dnsCandidates())
+        assertEquals(listOf("tcp://192.0.2.53"), GroupDnsPolicy.parse(localDnsPreview(profile)).servers)
+        val truncated = Profile(profile.rows, emptyList(), true, true)
+        assertEquals("", localDnsPreview(truncated))
+    }
+
     private val regular = "https://ordinary.example/dns-query"
     private val longPolicy = "https://dns.example/dns-query/" + "x".repeat(400)
     private val policy = "https://policy.example/dns-query"

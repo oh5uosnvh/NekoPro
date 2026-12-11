@@ -151,9 +151,15 @@ class CompactNavigationBehaviorTest {
 
     @Test fun routeReloadAndLifecycleCancellationArePreserved() {
         val main = code("ui/MainActivity.kt")
-        assertTrue(main.contains("DataStore.routeMode = targetMode"))
-        assertTrue(main.contains("if (DataStore.serviceState.connected)"))
-        assertTrue(main.contains("ReloadReason.RouteModeChanged"))
+        val switch = main.substringAfter("fun switchRouteMode(targetMode: Int) {")
+            .substringBefore("private fun retainedConfigurationFragment")
+        val prompt = switch.substringAfter("else if (state.canStop)")
+        assertFalse(prompt.substringBefore("setAction(").contains("DataStore.routeMode = targetMode"))
+        assertFalse(prompt.substringBefore("setAction(").contains("reloadService("))
+        assertTrue(prompt.contains("Snackbar.LENGTH_INDEFINITE"))
+        assertTrue(prompt.contains("setAction(R.string.route_mode_restart)"))
+        assertTrue(prompt.substringAfter("setAction(").contains("DataStore.routeMode = targetMode"))
+        assertTrue(prompt.substringAfter("setAction(").contains("ReloadReason.RouteModeChanged"))
         val stop = main.substringAfter("override fun onStop() {").substringBefore("super.onStop()")
         assertTrue(stop.contains("cancelNavigationPopup()"))
         assertTrue(stop.contains("cancelBindingRetry()"))

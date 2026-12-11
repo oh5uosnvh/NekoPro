@@ -627,6 +627,8 @@
     <string name="route_mode_rule">Smart Routing (Rule)</string>
     <string name="route_mode_global">Global Proxy (Global)</string>
     <string name="route_mode_switched">Switched to: %1$s</string>
+    <string name="route_mode_restart_hint">Restart the proxy service to switch to %1$s</string>
+    <string name="route_mode_restart">Restart</string>
     <string name="action_juicity" translatable="false">Juicity</string>
     <string name="action_masque" translatable="false">MASQUE (WARP)</string>
     <string name="masque_local_address_v6">Local Address (IPv6)</string>

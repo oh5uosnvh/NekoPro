@@ -252,7 +252,7 @@ object PrivateDnsDialogHelper {
             HostsTarget(hosts, candidates, runtimeHosts.isNotEmpty())
         }
         val initialHosts = if (includeHosts) readHosts() else null
-        val preview = if (override != null) "" else profile?.privatePolicy?.toEditorText().orEmpty()
+        val preview = if (override != null) "" else profile?.let(::localDnsPreview).orEmpty()
         return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(), preview,
             hasClashSource = source != null), profile, readHosts, initialHosts)
     }
