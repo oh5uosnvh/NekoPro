@@ -174,12 +174,12 @@ class GroupHostsConfigTest {
             val dialer = outbound(root)
             assertEquals("dns-group-36", dialer["domain_resolver"].asString)
             val servers = root.getAsJsonObject("dns").getAsJsonArray("servers").map { it.asJsonObject }
-            val primary = servers.single { it["tag"].asString == "dns-group-36-1" }
-            val backup = servers.single { it["tag"].asString == "dns-group-36-2" }
+            val primary = servers.single { it["tag"].asString == "dns-group-36-up-1" }
+            val backup = servers.single { it["tag"].asString == "dns-group-36-up-2" }
             assertEquals("first.example", primary["server"].asString)
             assertEquals("second.example", backup["server"].asString)
-            assertEquals(listOf("dns-group-36-1", "dns-group-36-2"),
-                servers.single { it["tag"].asString == "dns-group-36" }.getAsJsonArray("servers").map { it.asString })
+            assertEquals(listOf("dns-group-36-up-1", "dns-group-36-up-2"),
+                servers.single { it["tag"].asString == "dns-group-36" }.getAsJsonArray("fallback").map { it.asString })
         }
         group.subscription?.autoAdoptNodeDns = false
         val disabled = build(group, bean(), true)
