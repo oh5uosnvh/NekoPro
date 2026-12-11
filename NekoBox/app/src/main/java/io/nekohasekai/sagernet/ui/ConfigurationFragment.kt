@@ -66,6 +66,7 @@ import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.proto.LatencyBatch
+import io.nekohasekai.sagernet.bg.proto.LatencySettings
 import io.nekohasekai.sagernet.bg.proto.TcpLatencyTest
 import io.nekohasekai.sagernet.utils.CrashReports
 import io.nekohasekai.sagernet.bg.proto.UrlTest
