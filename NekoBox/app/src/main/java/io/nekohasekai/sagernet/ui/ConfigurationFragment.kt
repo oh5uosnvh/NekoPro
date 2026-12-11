@@ -3607,7 +3607,15 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     else if (reloadAccess.tryLock()) {
                                         try {
                                             if (host.nodeCommandState()?.canStop == true) {
-                                                SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(targetId))
+                                                val reloadReason = if (DataStore.routeMode == 1) {
+                                                    // Global mode binds the selected node directly as route.final.
+                                                    // Rebuild its outbound graph; selector-only hot switching can leave
+                                                    // the running global route pinned to the previous node.
+                                                    io.nekohasekai.sagernet.bg.ReloadReason.CoreConfigChanged
+                                                } else {
+                                                    io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(targetId)
+                                                }
+                                                SagerNet.reloadService(reloadReason)
                                                 unsentSelection = null
                                                 Logs.i("vpn-ui command=select")
                                             }
