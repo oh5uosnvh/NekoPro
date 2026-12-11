@@ -256,9 +256,13 @@ object PrivateDnsDialogHelper {
         val preview = if (override != null) "" else profile?.let(::localDnsPreview).orEmpty()
         val inherited = if (group.dohEnabled && group.type == GroupType.SUBSCRIPTION &&
             group.subscription?.autoAdoptNodeDns == true) group.subscription?.adoptedNodeDns.orEmpty() else ""
-        return EditorTarget(Target(group, override ?: inherited, initialHosts?.text.orEmpty(), preview,
-            detectedDoh = profile?.let(::localDnsPreview).orEmpty(), hasClashSource = source != null),
-            profile, readHosts, initialHosts)
+        return EditorTarget(Target(
+            group,
+            override ?: inherited,
+            initialHosts?.text.orEmpty(),
+            detectedDoh = preview,
+            hasClashSource = source != null,
+        ), profile, readHosts, initialHosts)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
