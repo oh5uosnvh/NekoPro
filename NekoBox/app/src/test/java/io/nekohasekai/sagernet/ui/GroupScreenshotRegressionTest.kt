@@ -8,20 +8,19 @@ import org.junit.Test
 class GroupScreenshotRegressionTest {
     private val coke = "𝘾𝙤𝙠𝙚𝘾𝙡𝙤𝙪𝙙"
 
-    @Test fun descriptorsCannotStealABrandOrStartTheirOwnFamily() {
-        val names = listOf("蓝猫直连", "魔改·蓝猫", "魔改·饿饭✘BB", "魔改·甲", "饿饭CC云",
-            "易X", "魔改·乙", "易X", "甲高速专线", "乙高速专线", "单独")
+    @Test fun explicitMagicPrefixGroupsDifferentProviderVariantsTogether() {
+        val names = listOf("独角兽", "魔改·365VPN", "魔改-fastup", "魔 改/黑石非", "【魔改】viewTurbo", "魔改·viewTurbo")
         val ids = names.indices.toList()
         val sections = GroupClassification.refineSections(GroupClassification.namedClusters(ids, names::get), names::get)
-        assertEquals(listOf("蓝猫", "饿饭", "易X"), sections.map { it.label })
-        assertEquals(listOf(listOf(0, 1), listOf(2, 4), listOf(5, 7)), sections.map { it.members })
-        assertEquals(listOf(0, 1, 2, 4, 3, 5, 7, 6, 8, 9, 10), GroupClassification.stableClusterOrder(ids, sections))
+        assertEquals(listOf("魔改·365VPN"), sections.map { it.label })
+        assertEquals(listOf(listOf(1, 2, 3, 4, 5)), sections.map { it.members })
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), GroupClassification.stableClusterOrder(ids, sections))
     }
 
-    @Test fun shortMixedNamesNeedExactEvidenceAndDecoratorsCannotBridgeBrands() {
+    @Test fun shortMixedNamesUseExactEvidenceAndExplicitPrefix() {
         val names = listOf("易X", "易Y", "魔改·饿饭✘BB", "魔改·蓝猫", "饿饭CC云", "蓝猫", "易Ｘ", "机场", "机场")
         val sections = GroupClassification.namedClusters(names.indices.toList(), names::get)
-        assertEquals(listOf(listOf(0, 6), listOf(2, 4), listOf(3, 5)), sections.map { it.members })
+        assertEquals(listOf(listOf(2, 3), listOf(0, 6)), sections.map { it.members })
     }
 
     @Test fun groupSearchAndQueryClassificationKeepRawRowsAndRegexSyntax() {

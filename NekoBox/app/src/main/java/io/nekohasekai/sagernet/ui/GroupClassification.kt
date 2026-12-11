@@ -8,9 +8,8 @@ internal object GroupClassification {
     private data class NameSignature(
         val exact: String,
         val exactEligible: Boolean,
-        val folded: String,
-        val family: String,
-        val latinEligible: Boolean,
+        /** Candidate Latin brand keys found anywhere in the name. */
+        val latinFamilies: Set<String>,
     )
 
     private fun normalized(value: String) =
@@ -18,25 +17,65 @@ internal object GroupClassification {
 
     private fun compact(value: String): String = normalized(value).filter { it.isLetterOrDigit() }
 
-    // Split before extracting substrings: adjacent descriptors such as 高速专线
-    // must not produce either a longer generic key or a fragment spanning its words.
-    private val descriptors = Regex("魔改|机场|网络|配置|订阅|直连|检测|备用|节点|自建|聚合|高速|流量|到期|套餐|剩余|专线|加速器?|vpn|cloud|network")
+    // Descriptors are removed as evidence, but scanning continues so a prefix
+    // such as 机场· or 魔改· cannot hide the actual brand after it.
+    private val descriptors = Regex(
+        "魔改|机场|网络|配置|订阅|直连|检测|备用|节点|自建|聚合|高速|流量|到期|套餐|剩余|专线|加速器?|vpn|cloud|network",
+        RegexOption.IGNORE_CASE,
+    )
     private val hanRun = Regex("[\\p{IsHan}]{2,}")
+    private val latinRun = Regex("[\\p{IsLatin}\\p{N}]+")
     private val repeatedLatin = Regex("([a-z])\\1+")
+    private val versionSuffix = Regex("[\\s_.-]*(?:v|ver|version|no)?[0-9]{1,4}$", RegexOption.IGNORE_CASE)
 
-    private val familySuffix = Regex("(vpn|cloud|network|机场|网络|云)$")
+    private fun foldLatin(value: String): String =
+        value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }.replace(repeatedLatin, "$1")
+
+    private fun latinFamilies(value: String): Set<String> {
+        val raw = latinRun.findAll(normalized(value)).map { foldLatin(it.value) }.toList()
+        val usable = raw.filter { it.count { c -> c in 'a'..'z' } >= 2 && !descriptors.matches(it) }
+        val result = linkedSetOf<String>()
+
+        fun add(candidate: String) {
+            val original = foldLatin(candidate)
+            if (original.isEmpty()) return
+            // Keep the complete token for brands such as 365VPN, while also
+            // deriving the useful base key for ordinary suffix variants.
+            if (original.count { it in 'a'..'z' } >= 2 && !descriptors.matches(original)) {
+                result += original
+            }
+            var key = original
+            // Remove generic suffixes without destroying the real brand token.
+            var changed: Boolean
+            do {
+                changed = false
+                for (suffix in listOf("vpn", "cloud", "network")) {
+                    if (key.endsWith(suffix) && key.length - suffix.length >= 2) {
+                        key = key.removeSuffix(suffix)
+                        changed = true
+                    }
+                    if (key.startsWith(suffix) && key.length - suffix.length >= 2) {
+                        key = key.removePrefix(suffix)
+                        changed = true
+                    }
+                }
+            } while (changed)
+            key = versionSuffix.replace(key, "")
+            if (key.count { it in 'a'..'z' } >= 2) result += key
+        }
+
+        usable.forEach(::add)
+        // Handle view-Turbo, view Turbo, VIEW_TURBO and similar separators.
+        if (usable.size > 1) add(usable.joinToString(""))
+        return result
+    }
 
     private fun signature(name: String): NameSignature {
         val exact = normalized(name)
-        val first = exact.takeWhile { it.isLetterOrDigit() }
-        val family = first.replace(familySuffix, "")
-            .replace(repeatedLatin, "$1")
         return NameSignature(
             exact = exact,
             exactEligible = descriptors.replace(exact, "").count(Char::isLetter) >= 2,
-            folded = exact.filter(Char::isLetterOrDigit).replace(repeatedLatin, "$1"),
-            family = family,
-            latinEligible = family.count { it in 'a'..'z' } >= 2 && !descriptors.containsMatchIn(family),
+            latinFamilies = latinFamilies(exact),
         )
     }
 
@@ -44,12 +83,32 @@ internal object GroupClassification {
         // Exact spellings can identify a mixed-script brand (易X) even without
         // two Han or two Latin letters. Numeric/descriptor-only labels cannot.
         if (a.exact == b.exact) return a.exactEligible
-        // Han brands are handled above this fallback. Do not let a common
-        // modifier or a single Han character seed a loose prefix family here.
-        if (!a.latinEligible || !b.latinEligible) return false
-        if (a.family == b.family) return true
-        val (shorter, longer) = if (a.folded.length <= b.folded.length) a.folded to b.folded else b.folded to a.folded
-        return longer.startsWith(shorter) && longer.length - shorter.length <= 4
+        if (a.latinFamilies.isEmpty() || b.latinFamilies.isEmpty()) return false
+        if (a.latinFamilies.any { it in b.latinFamilies }) return true
+        // Keep bounded suffix variants (ik -> ikuuu, foo -> foo-pro) while
+        // requiring a real two-letter brand key on both sides.
+        return a.latinFamilies.any { left -> b.latinFamilies.any { right ->
+            val shorter = if (left.length <= right.length) left else right
+            val longer = if (shorter == left) right else left
+            shorter.length >= 2 && longer.startsWith(shorter) && longer.length - shorter.length <= 4
+        } }
+    }
+
+    // Explicit user prefix: recognize punctuation/spacing variants such as
+    // 魔改·X, 魔改-X, 魔 改/X and [魔改]X after NFKC normalization.
+    private val leadingPunctuation = Regex("^[\\p{P}\\p{S}\\s]*")
+    private val explicitMagicPrefix = Regex("^魔[\\p{P}\\p{S}\\s]*改")
+
+    private fun hasMagicPrefix(value: String): Boolean {
+        val normalized = leadingPunctuation.replace(normalized(value), "")
+        return explicitMagicPrefix.containsMatchIn(normalized)
+    }
+
+    private fun <T> explicitPrefixClusters(source: List<T>, name: (T) -> String): List<GroupNameOrder.Cluster<T>> {
+        val members = source.filter { hasMagicPrefix(name(it)) }
+        return if (members.size < 2) emptyList() else listOf(
+            GroupNameOrder.Cluster(name(members.first()).trim(), members)
+        )
     }
 
     /** Contiguous Han sequences only: punctuation/Latin gaps cannot manufacture a match. */
@@ -93,13 +152,16 @@ internal object GroupClassification {
         return result
     }
 
-    /** Find directly shared Chinese brands first, then the existing bounded Latin families. */
+    /** Find explicit user prefixes first, then directly shared brands. */
     fun <T> namedClusters(source: List<T>, name: (T) -> String): List<GroupNameOrder.Cluster<T>> {
         if (source.size < 2) return emptyList()
-        val chinese = hanClusters(source, name)
+        val explicit = explicitPrefixClusters(source, name)
+        val explicitMembers = explicit.flatMap { it.members }.toSet()
+        val remaining = source.filterNot { it in explicitMembers }
+        val chinese = hanClusters(remaining, name)
         val chineseMembers = chinese.flatMap { it.members }.toSet()
-        val remaining = source.filterNot { it in chineseMembers }
-        return (chinese + boundedClusters(remaining, name)).sortedBy { cluster ->
+        val latin = boundedClusters(remaining.filterNot { it in chineseMembers }, name)
+        return (explicit + chinese + latin).sortedBy { cluster ->
             source.indexOfFirst { it in cluster.members }
         }
     }
@@ -119,7 +181,8 @@ internal object GroupClassification {
             // Use the shortest directly-related spelling as the family anchor;
             // all accepted spellings must match this one anchor directly.
             val canonicalIndex = candidates.minWithOrNull(
-                compareBy<Int> { signatures[it].folded.length }.thenBy { it }
+                compareBy<Int> { signatures[it].latinFamilies.minOfOrNull(String::length) ?: Int.MAX_VALUE }
+                    .thenBy { it }
             ) ?: return@forEach
             val anchor = signatures[canonicalIndex]
             val memberIndexes = source.indices.filter { index ->

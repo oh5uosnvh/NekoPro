@@ -60,6 +60,24 @@ class GroupNameOrderTest {
         assertEquals(listOf(0, 1), clusters.single().members)
     }
 
+    @Test fun latinBrandMatchingScansPastModifiersAndNormalizesSeparators() {
+        val names = listOf("viewTurbo", "[机场] VIEW_TURBO Cloud", "订阅-view Turbo VPN", "view-Turbo", "other")
+        val clusters = GroupClassification.namedClusters(names.indices.toList(), names::get)
+        assertEquals(listOf(listOf(0, 1, 2, 3)), clusters.map { it.members })
+    }
+
+    @Test fun latinVersionSuffixesAndFullWidthNamesNormalize() {
+        val names = listOf("fastup", "魔改·ｆａｓｔｕｐ-v2", "FASTUP_2026", "other")
+        val clusters = GroupClassification.namedClusters(names.indices.toList(), names::get)
+        assertEquals(listOf(listOf(0, 1, 2)), clusters.map { it.members })
+    }
+
+    @Test fun explicitPrefixVariantsAreGroupedAsOneIntentionalFamily() {
+        val names = listOf("魔改·黑石/非", "魔改-黑石VPN", "【魔改】viewTurbo", "魔 改/fastup")
+        val clusters = GroupClassification.namedClusters(names.indices.toList(), names::get)
+        assertEquals(listOf(listOf(0, 1, 2, 3)), clusters.map { it.members })
+    }
+
     @Test fun searchPreservesExactInputAndIdleClosedCallbacksCannotReopenIt() {
         assertEquals(" [a] ", Search.ByName().type(" [a] ").query)
         assertTrue(Search.ByName().isOpen)
