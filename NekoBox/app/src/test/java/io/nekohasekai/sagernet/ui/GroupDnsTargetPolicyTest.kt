@@ -88,15 +88,16 @@ class GroupDnsTargetPolicyTest {
         assertEquals(mapOf("+.tx.bilibili.com" to chain), profile.privatePolicy.serverRules)
         val picker = LocalDnsRowSelection(profile, "", suggestDefaults = true)
         fun checked() = profile.rows.indices.filter(picker::checked)
-        assertEquals(listOf(0, 1, 2), checked())
+        assertEquals(listOf(0, 1, 2, 3), checked())
         picker.clear(); assertTrue(checked().isEmpty()); picker.selectSmart()
-        assertEquals(listOf(0, 1, 2), checked())
+        assertEquals(listOf(0, 1, 2, 3), checked())
         val saved = GroupDnsPolicy.parse(picker.editorText())
         assertEquals(mapOf("+.tx.bilibili.com" to chain), saved.serverRules)
-        assertTrue(saved.rules.isEmpty() && saved.servers.isEmpty())
+        assertTrue(saved.rules.isEmpty())
+        assertEquals(listOf(chain[1]), saved.servers)
         val unrelated = requireNotNull(source.dnsCandidates(listOf("nottx.bilibili.com", "tx.bilibili.com.invalid")))
         assertFalse(unrelated.matchesPrivateNode)
-        assertTrue(LocalDnsRowSelection(unrelated, "", true).endpoints().isEmpty())
+        assertEquals(listOf(chain[1]), LocalDnsRowSelection(unrelated, "", true).endpoints().toList())
     }
 
     @Test fun hostsMustApplyToNodeAndBeEnabledInTheSource() {
@@ -150,7 +151,7 @@ class GroupDnsTargetPolicyTest {
         val selection = LocalDnsRowSelection(profile, "", suggestDefaults = true)
         val smart = selection.editorText()
         assertEquals(mapOf("node.example" to listOf("tcp://192.0.2.53")), GroupDnsPolicy.parse(smart).rules)
-        assertTrue(GroupDnsPolicy.parse(smart).servers.isEmpty())
+        assertEquals(listOf("https://dns.google/dns-query"), GroupDnsPolicy.parse(smart).servers)
         assertTrue(GroupDnsPolicy.parse(smart).bootstrap.isEmpty())
         val manuallySelected = profile.rows.indices.filter {
             profile.rows[it].category != ClashDnsCandidates.Category.POLICY
