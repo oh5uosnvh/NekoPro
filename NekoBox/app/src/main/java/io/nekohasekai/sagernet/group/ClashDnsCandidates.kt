@@ -56,17 +56,18 @@ internal object ClashDnsCandidates {
         val enabled: Boolean = true,
         val privatePolicy: GroupDnsPolicy = GroupDnsPolicy.Empty,
         val matchesPrivateNode: Boolean = false,
+        val proxyAuto: List<String> = emptyList(),
     ) {
         /** A concrete private rule must apply to a node; ordinary/default DNS is not a candidate. */
         fun privateCandidates(): Profile? {
-            if (!matchesPrivateNode) return null
+            if (!matchesPrivateNode && proxyAuto.isEmpty()) return null
             fun rows(category: Category, rules: Map<String, List<String>>) = rules.flatMap { (pattern, servers) ->
                 servers.map { Row(category, pattern, it, Status.SELECTABLE) }
             }
             val choices = rows(Category.POLICY, privatePolicy.rules)
-            return Profile(choices, emptyList(), true, false,
+            return Profile(choices, proxyAuto, true, false,
                 smart = choices.mapNotNull(Row::selectable).distinct(), privatePolicy = privatePolicy,
-                matchesPrivateNode = true)
+                matchesPrivateNode = true, proxyAuto = proxyAuto)
         }
     }
 
@@ -319,6 +320,13 @@ internal object ClashDnsCandidates {
     private fun parseClashDns(dns: Map<*, *>, nodeAddresses: Collection<String>, fullProfile: Boolean): Profile {
         val listener = (dns["listen"] as? String)?.takeIf { dns["enable"] == true }
         val preferH3 = dns["prefer-h3"] == true
+        val proxyEntries = dns["proxy-server-nameserver"] as? List<*>
+        val proxyAuto = if (fullProfile && dns["enable"] != false &&
+            proxyEntries != null && proxyEntries.size in 1..GroupDnsPolicy.MAX_SERVERS) {
+            val inspected = proxyEntries.map { inspect(it, listener, preferH3) }
+            if (inspected.all { it.status == Status.SELECTABLE && !it.lossy })
+                inspected.map { checkNotNull(it.label) } else emptyList()
+        } else emptyList()
         val rows = mutableListOf<Row>()
         var truncated = false
 
@@ -384,9 +392,17 @@ internal object ClashDnsCandidates {
                 GroupHosts.bestMatch(policy.rules, node)?.let { it in privatePatterns } == true
             }
         // An excerpt can support review with known group nodes, but cannot prove the full configuration.
-        return Profile(rows, if (fullProfile) automatic else emptyList(), true, truncated,
+        val autoCandidates = if (fullProfile) (proxyAuto + automatic).distinct() else emptyList()
+        val autoPolicy = GroupDnsPolicy(
+            rules = policy.rules,
+            serverRules = serverRules,
+            servers = proxyAuto,
+            bootstrap = policy.bootstrap,
+        )
+        return Profile(rows, autoCandidates, true, truncated,
             recommended = if (fullProfile) recommended else emptyList(), smart = smart, enabled = dns["enable"] != false,
-            privatePolicy = GroupDnsPolicy(rules = policy.rules, serverRules = serverRules), matchesPrivateNode = matchesPrivateNode)
+            privatePolicy = autoPolicy, matchesPrivateNode = matchesPrivateNode || proxyAuto.isNotEmpty(),
+            proxyAuto = proxyAuto)
     }
 
     /**

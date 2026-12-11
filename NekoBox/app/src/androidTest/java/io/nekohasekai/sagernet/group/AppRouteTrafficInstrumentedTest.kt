@@ -276,6 +276,29 @@ class AppRouteTrafficInstrumentedTest {
         } }
     }
 
+    @Test fun globalTrafficFollowsSelectedNodeThroughSelector() = switchGlobalNode(selector = true)
+    @Test fun globalTrafficFollowsSelectedNodeThroughFullRebuild() = switchGlobalNode(selector = false)
+
+    private fun switchGlobalNode(selector: Boolean) {
+        Node("A").use { a -> Node("B", a.path).use { b -> withVpnFixture(a) { group, _ ->
+            SagerDatabase.groupDao.updateGroup(requireNotNull(SagerDatabase.groupDao.getById(group)).apply {
+                isSelector = selector
+            })
+            val (first, second) = importNodes(group, a, b)
+            DataStore.routeMode = 1
+            DataStore.selectedProxy = first
+            withRunningVpn {
+                awaitMarker(18080, "A")
+                DataStore.selectedProxy = second
+                SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(second))
+                awaitMarker(18080, "B")
+                DataStore.selectedProxy = first
+                SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(first))
+                awaitMarker(18080, "A")
+            }
+        } } }
+    }
+
     @Test fun firstAutomaticUrlTestAfterSelectorSwitch() = switchAutomatic(selector = true)
     @Test fun firstAutomaticUrlTestAfterFullRebuild() = switchAutomatic(selector = false)
 

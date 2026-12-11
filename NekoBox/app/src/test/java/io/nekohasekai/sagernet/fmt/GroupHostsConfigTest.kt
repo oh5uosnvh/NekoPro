@@ -161,6 +161,34 @@ class GroupHostsConfigTest {
         }
     }
 
+    @Test fun importedSubscriptionProxyResolversReachTheGeneratedNodeDialerInOrder() {
+        val first = "https://first.example/dns-query"
+        val second = "tls://second.example:853"
+        val group = ProxyGroup(id = 36, type = io.nekohasekai.sagernet.GroupType.SUBSCRIPTION,
+            subscription = io.nekohasekai.sagernet.database.SubscriptionBean().apply {
+                autoAdoptNodeDns = true
+                adoptedNodeDns = "$first\n$second"
+            }, importedDnsYaml = "enable: true\nproxy-server-nameserver: [$first, $second]")
+        for (test in listOf(false, true)) {
+            val root = build(group, bean(), test)
+            val dialer = outbound(root)
+            assertEquals("dns-group-36", dialer["domain_resolver"].asString)
+            val servers = root.getAsJsonObject("dns").getAsJsonArray("servers").map { it.asJsonObject }
+            val primary = servers.single { it["tag"].asString == "dns-group-36-1" }
+            val backup = servers.single { it["tag"].asString == "dns-group-36-2" }
+            assertEquals("first.example", primary["server"].asString)
+            assertEquals("second.example", backup["server"].asString)
+            assertEquals(listOf("dns-group-36-1", "dns-group-36-2"),
+                servers.single { it["tag"].asString == "dns-group-36" }.getAsJsonArray("servers").map { it.asString })
+        }
+        group.subscription?.autoAdoptNodeDns = false
+        val disabled = build(group, bean(), true)
+        assertFalse(disabled.toString().contains("first.example"))
+        group.subscription?.autoAdoptNodeDns = true
+        group.dohOverride = ""
+        assertFalse(build(group, bean(), true).toString().contains("first.example"))
+    }
+
     @Test fun publicJsonExportDoesNotContainPrivateHostsOrMappedAddresses() {
         val group = ProxyGroup(id = 33, hostsOverride = "node.example: 192.0.2.99\nprivate.internal: 192.0.2.100")
         val root = build(group, bean(), false, true)

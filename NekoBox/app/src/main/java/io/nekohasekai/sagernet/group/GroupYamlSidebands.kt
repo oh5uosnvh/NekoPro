@@ -8,6 +8,10 @@ internal class GroupYamlSidebands private constructor(
     fun merged(incoming: GroupYamlSidebands): GroupYamlSidebands {
         val mergedDns = merge(dns, incoming.dns)?.toMutableMap()
         if (mergedDns != null) {
+            // A present proxy resolver list replaces the old chain, including an explicit empty list.
+            if (incoming.dns?.containsKey("proxy-server-nameserver") == true) {
+                mergedDns["proxy-server-nameserver"] = incoming.dns["proxy-server-nameserver"]
+            }
             // These are maps of selectors, not a single configuration scalar. Never flatten the
             // chains or replace an ordered list with a union of different providers' endpoints.
             for (key in listOf(GroupDnsPolicy.POLICY, GroupDnsPolicy.SERVER_POLICY)) {

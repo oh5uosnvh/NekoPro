@@ -26,6 +26,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
+import io.nekohasekai.sagernet.GroupType
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyGroup
@@ -253,8 +254,11 @@ object PrivateDnsDialogHelper {
         }
         val initialHosts = if (includeHosts) readHosts() else null
         val preview = if (override != null) "" else profile?.let(::localDnsPreview).orEmpty()
-        return EditorTarget(Target(group, override.orEmpty(), initialHosts?.text.orEmpty(), preview,
-            hasClashSource = source != null), profile, readHosts, initialHosts)
+        val inherited = if (group.dohEnabled && group.type == GroupType.SUBSCRIPTION &&
+            group.subscription?.autoAdoptNodeDns == true) group.subscription?.adoptedNodeDns.orEmpty() else ""
+        return EditorTarget(Target(group, override ?: inherited, initialHosts?.text.orEmpty(), preview,
+            detectedDoh = profile?.let(::localDnsPreview).orEmpty(), hasClashSource = source != null),
+            profile, readHosts, initialHosts)
     }
 
     private fun hostsText(hosts: Map<String, List<String>>): String =
@@ -764,8 +768,16 @@ object PrivateDnsDialogHelper {
                 candidatePicker = showHostsCandidatePicker(activity, candidates, checked, dialog, actionsRow) { selection ->
                     if (!dialog.isShowing) return@showHostsCandidatePicker
                     val merged = GroupDnsManagement.mergeDetectedHosts(current, candidates, selection)
-                    draft.hosts.select(hostsText(merged), selection)
-                    showTab(hostsTab)
+                    val mergedText = hostsText(merged)
+                    draft.hosts.select(mergedText, selection)
+                    runChange(R.string.group_dns_manager_save_failed, {
+                        GroupDnsManagement.save(group.id, null, null, mergedText, baseline)
+                    }) { revision ->
+                        draft.hosts.markSaved(mergedText, mergedText)
+                        dialog.showNotice(R.string.group_dns_manager_saved)
+                        onSaved?.invoke(false, true, revision)
+                        showTab(hostsTab)
+                    }
                 }
             } else {
                 val profile = editorTarget.dns?.takeIf { source ->
@@ -789,7 +801,14 @@ object PrivateDnsDialogHelper {
                         return@showCandidatePickerDialog
                     }
                     draft.doh.select(selected, choices)
-                    showTab(hostsTab)
+                    runChange(R.string.group_dns_manager_save_failed, {
+                        GroupDnsManagement.saveDetectedDoh(group.id, selected)
+                    }) {
+                        draft.doh.markSaved(selected, selected)
+                        dialog.showNotice(R.string.group_dns_manager_saved)
+                        onSaved?.invoke(true, false, null)
+                        showTab(hostsTab)
+                    }
                 }
             }
             candidatePicker?.let { picker ->

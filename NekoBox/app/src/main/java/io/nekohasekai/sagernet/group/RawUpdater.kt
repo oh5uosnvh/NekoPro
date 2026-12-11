@@ -730,7 +730,8 @@ object RawUpdater : GroupUpdater() {
                     if (rawSource != null) GroupDnsManagement.rememberSidebands(currentGroup, parsedSidebands, previousSource,
                         editor = rawSource.second == SubscriptionConfigStore.LOCAL_EDIT_USER_AGENT)
                     subscription.adoptedNodeDns = adoptedNodeDnsCandidate.takeIf { it.isNotEmpty() }?.joinToString("\n")
-                        ?: currentGroup.subscription?.adoptedNodeDns
+                        ?: if (parsedSidebands.dns?.containsKey("proxy-server-nameserver") == true ||
+                            parsedSidebands.dns?.get("enable") == false) "" else currentGroup.subscription?.adoptedNodeDns
                     subscription.lastUpdated = (System.currentTimeMillis() / 1000).toInt()
                     proxyGroup.name = SubscriptionNames.afterRefresh(currentGroup.name, suggestedTitle)
                     proxyGroup.order = currentGroup.order

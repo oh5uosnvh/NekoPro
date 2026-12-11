@@ -23,6 +23,7 @@
     <string name="group_dns_manager_clear">清空</string>
     <string name="group_dns_manager_detect">检测</string>
     <string name="group_dns_manager_save_failed">无法保存 DoH 或 Hosts，请检查编辑内容后重试。</string>
+    <string name="group_dns_manager_saved">识别到的设置已生效。</string>
     <string name="group_dns_manager_invalid_doh">第 %1$d 行的 DNS 解析器地址无效。</string>
     <string name="group_dns_manager_invalid_hosts">请输入有效的 Hosts 映射。</string>
     <string name="group_dns_manager_preview">已从 nameserver-policy 填入规则。检查后保存，即可应用到当前分组。</string>

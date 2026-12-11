@@ -60,6 +60,7 @@ class GroupSettingsActivity(
     private lateinit var frontProxyPreference: OutboundPreference
     private lateinit var landingProxyPreference: OutboundPreference
     private var savedAdoptedDns: Boolean = false
+    private var initialNodeDnsText: String = ""
     private var savedSubscriptionLink: String = ""
     private val batchLinks by lazy { intent.getStringArrayListExtra(EXTRA_BATCH_LINKS).orEmpty() }
     private val batchFiles by lazy { IntentCompat.getParcelableArrayListExtra(intent, EXTRA_BATCH_FILES, Uri::class.java).orEmpty() }
@@ -134,7 +135,10 @@ class GroupSettingsActivity(
         ) 0 else subscription.userAgentPresetMask
         DataStore.subscriptionAutoUpdate = subscription.autoUpdate!!
         DataStore.subscriptionAutoUpdateDelay = subscription.autoUpdateDelay!!
-        DataStore.subscriptionNodeDns = manualNodeDns().orEmpty()
+        initialNodeDnsText = (manualNodeDns() ?: if (dohEnabled && dohOverride == null &&
+            type == GroupType.SUBSCRIPTION && subscription.autoAdoptNodeDns == true)
+            subscription.adoptedNodeDns else null).orEmpty()
+        DataStore.subscriptionNodeDns = initialNodeDnsText
         DataStore.groupDirectDns = directDnsOverride.orEmpty()
         DataStore.groupConnectionTestOverride = connectionTestOverride
         DataStore.subscriptionAutoAdoptNodeDns = subscription.autoAdoptNodeDns == true
@@ -183,7 +187,11 @@ class GroupSettingsActivity(
             autoUpdateDelay = DataStore.subscriptionAutoUpdateDelay
             autoAdoptNodeDns = DataStore.subscriptionAutoAdoptNodeDns
         }
-        saveManualNodeDns(DataStore.subscriptionNodeDns)
+        if (DataStore.subscriptionNodeDns.trim() != initialNodeDnsText.trim()) {
+            val editedDns = DataStore.subscriptionNodeDns
+            saveManualNodeDns(editedDns)
+            if (editedDns.isBlank()) dohOverride = ""
+        }
         directDnsOverride = DataStore.groupDirectDns.trim().takeIf { it.isNotEmpty() }
         connectionTestOverride = DataStore.groupConnectionTestOverride
     }

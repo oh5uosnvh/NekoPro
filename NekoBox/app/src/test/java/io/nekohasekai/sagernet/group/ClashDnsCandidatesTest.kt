@@ -49,20 +49,38 @@ class ClashDnsCandidatesTest {
             assertFalse(result.truncated)
             assertEquals(listOf(first, second), result.rows.mapNotNull { it.selectable })
             assertEquals(listOf(Category.POLICY, Category.POLICY), result.rows.map { it.category })
-            assertEquals(listOf(first, second), result.auto)
-            assertEquals(result.auto, result.recommended)
-            assertEquals(result.auto, result.smart)
+            assertEquals((if (nodeResolvers == "[https://ignored.example/dns-query]")
+                listOf("https://ignored.example/dns-query") else emptyList()) + listOf(first, second), result.auto)
+            assertEquals(listOf(first, second), result.recommended)
+            assertEquals(listOf(first, second), result.smart)
             assertEquals(mapOf("entry.example" to listOf(first, second)), result.privatePolicy.rules)
             assertEquals(listOf("https://ignored.example/dns-query"), result.privatePolicy.serverRules["entry.example"])
         }
         val ignoredOnly = profile("enable: true\n$unrelated\nproxy-server-nameserver: [$first]")
         assertTrue(ignoredOnly.hasDns)
         assertTrue(ignoredOnly.rows.isEmpty())
-        assertTrue(ignoredOnly.auto.isEmpty())
+        assertEquals(listOf(first), ignoredOnly.auto)
         assertTrue(ignoredOnly.recommended.isEmpty())
         assertTrue(ignoredOnly.smart.isEmpty())
         assertTrue(ignoredOnly.privatePolicy.rules.isEmpty())
         assertEquals(listOf("https://ignored.example/dns-query"), ignoredOnly.privatePolicy.serverRules["entry.example"])
+    }
+
+    @Test fun proxyServerNameserversAreAdoptedAsAnOrderedValidatedChain() {
+        val first = "https://one.example/dns-query"
+        val second = "tls://two.example:853"
+        val valid = profile("enable: true\nproxy-server-nameserver: [$first, $second]")
+        assertEquals(listOf(first, second), valid.proxyAuto)
+        assertEquals(listOf(first, second), valid.auto)
+        assertEquals(listOf(first, second), valid.privateCandidates()?.proxyAuto)
+
+        for (invalid in listOf(
+            "[system, $first]", "[udp://127.0.0.1:53, $first]", "[$first, null]",
+            (1..GroupDnsPolicy.MAX_SERVERS + 1).joinToString(prefix = "[", postfix = "]") { "https://r$it.example/dns-query" },
+        )) {
+            assertTrue(profile("enable: true\nproxy-server-nameserver: $invalid").proxyAuto.isEmpty())
+        }
+        assertTrue(profile("enable: false\\nproxy-server-nameserver: [$first]").proxyAuto.isEmpty())
     }
 
     @Test fun interactiveInspectionDoesNotRescanUnsupportedStructuredRowsOutOfContext() {
@@ -83,7 +101,7 @@ class ClashDnsCandidatesTest {
         val base = "proxies: [{server: edge.nodes.example}, {server: second.nodes.example}]\ndns:\n"
         fun parse(dns: String, nodes: List<String>? = null) = ClashDnsCandidates.parse(base +
             (if (dns.startsWith("enable:")) "" else "  enable: true\n") + dns.trimIndent().prependIndent("  "), nodes)
-        assertEquals(listOf(doh), parse("""
+        assertEquals(listOf("https://dns.google/dns-query", doh), parse("""
             proxy-server-nameserver: [https://dns.google/dns-query]
             nameserver-policy:
               '+.nodes.example': $doh
@@ -106,7 +124,7 @@ class ClashDnsCandidatesTest {
             "nameserver-policy: {'+.nodes.example': https://dns.google/dns-query}",
             "nameserver-policy: {'*': $doh}",
             "enable: false\nnameserver-policy: {'+.nodes.example': $doh}",
-        )) assertTrue(parse(dns).auto.isEmpty())
+        )) assertEquals(if (dns.startsWith("proxy-server-nameserver:")) listOf(doh) else emptyList(), parse(dns).auto)
         assertTrue(parse("nameserver-policy: {'+.nodes.example': $doh}", listOf("outside.example")).auto.isEmpty())
         assertTrue(parse("nameserver-policy: {'+.nodes.example': $doh}", emptyList()).auto.isEmpty())
         assertTrue(ClashDnsCandidates.parse(base + "  nameserver-policy: {'+.nodes.example': $doh}").auto.isEmpty())

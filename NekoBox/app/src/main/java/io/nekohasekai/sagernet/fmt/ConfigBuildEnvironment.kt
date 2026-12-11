@@ -63,7 +63,9 @@ internal interface ScopedDohBuildEnvironment {
 
 internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy =
     if (this is ScopedDohBuildEnvironment) resolvedScopedDoh(group) else group.effectiveDohPolicy {
-        if (group.manualNodeDns() != null || group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
+        if (group.manualNodeDns() != null) return@effectiveDohPolicy GroupDnsPolicy.Empty
+        if (group.dohOverride != null) return@effectiveDohPolicy group.effectiveDohPolicy()
+        if (group.type != GroupType.BASIC && (group.type != GroupType.SUBSCRIPTION ||
             group.subscription?.autoAdoptNodeDns != true)) return@effectiveDohPolicy GroupDnsPolicy.Empty
         val stored = importedGroupDohSource(group)
         val source = if (stored == null) groupDohSource(group) ?: return@effectiveDohPolicy GroupDnsPolicy.Empty else null
@@ -73,7 +75,11 @@ internal fun ConfigBuildEnvironment.scopedDoh(group: ProxyGroup): GroupDnsPolicy
         } else {
             ClashDnsCandidates.parse(checkNotNull(source), nodes, allowCachedFragment = group.type == GroupType.SUBSCRIPTION)
         }
-        profile?.privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+        val privatePolicy = profile?.let { candidate ->
+            candidate.privateCandidates()?.privatePolicy ?: GroupDnsPolicy.Empty
+        } ?: GroupDnsPolicy.Empty
+        val proxyServers = if (group.type == GroupType.SUBSCRIPTION) profile?.proxyAuto.orEmpty() else emptyList()
+        GroupDnsPolicy(privatePolicy.rules, privatePolicy.serverRules, proxyServers, privatePolicy.bootstrap)
     }
 
 internal fun ConfigBuildEnvironment.unscopedNodeDns(group: ProxyGroup, policy: GroupDnsPolicy): List<String> =
