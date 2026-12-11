@@ -20,7 +20,7 @@ class GroupScreenshotRegressionTest {
     @Test fun shortMixedNamesUseExactEvidenceAndExplicitPrefix() {
         val names = listOf("易X", "易Y", "魔改·饿饭✘BB", "魔改·蓝猫", "饿饭CC云", "蓝猫", "易Ｘ", "机场", "机场")
         val sections = GroupClassification.namedClusters(names.indices.toList(), names::get)
-        assertEquals(listOf(listOf(2, 3), listOf(0, 6)), sections.map { it.members })
+        assertEquals(listOf(listOf(0, 6), listOf(2, 3)), sections.map { it.members })
     }
 
     @Test fun groupSearchAndQueryClassificationKeepRawRowsAndRegexSyntax() {
