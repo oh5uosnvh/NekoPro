@@ -20,7 +20,7 @@ internal object GroupClassification {
     // Descriptors are removed as evidence, but scanning continues so a prefix
     // such as 机场· or 魔改· cannot hide the actual brand after it.
     private val descriptors = Regex(
-        "魔改|机场|网络|配置|订阅|直连|检测|备用|节点|自建|聚合|高速|流量|到期|套餐|剩余|专线|加速器?|vpn|cloud|network",
+        "魔改|机场|网络|配置|订阅|直连|检测|测试|测活|佛法|admin|fofa|test|备用|节点|自建|聚合|高速|流量|到期|套餐|剩余|专线|加速器?|vpn|cloud|network|net",
         RegexOption.IGNORE_CASE,
     )
     private val hanRun = Regex("[\\p{IsHan}]{2,}")
@@ -111,6 +111,26 @@ internal object GroupClassification {
         )
     }
 
+    /** Extract only a brand marker at the beginning of a card title.
+     * Generic suffixes and operational labels are never allowed to seed a family. */
+    private val seriesPrefix = Regex("""^([\p{IsHan}]+系)(?:[\p{P}\p{S}\s]|$)""")
+    private fun leadingBrandKeys(value: String): Set<String> {
+        val text = leadingPunctuation.replace(normalized(value), "")
+        // An explicit family marker such as 花系· or 奶系· is stronger than a
+        // shared substring inside another title (樱花云). Plain titles can still
+        // match their decorated variants in the ordinary brand pass below.
+        val prefix = seriesPrefix.find(text)?.groupValues?.get(1) ?: return emptySet()
+        return setOf(prefix)
+    }
+
+    private fun <T> leadingNameClusters(source: List<T>, name: (T) -> String): List<GroupNameOrder.Cluster<T>> {
+        val index = linkedMapOf<String, MutableList<T>>()
+        source.forEach { row -> leadingBrandKeys(name(row)).forEach { key -> index.getOrPut(key) { arrayListOf() }.add(row) } }
+        return index.entries.filter { it.value.size >= 2 }.map { (key, members) ->
+            GroupNameOrder.Cluster(key, members)
+        }.sortedBy { cluster -> source.indexOf(cluster.members.first()) }
+    }
+
     /** Contiguous Han sequences only: punctuation/Latin gaps cannot manufacture a match. */
     private fun hanTerms(value: String): Set<String> {
         val terms = linkedSetOf<String>()
@@ -152,16 +172,18 @@ internal object GroupClassification {
         return result
     }
 
-    /** Find explicit user prefixes first, then directly shared brands. */
+    /** Find explicit prefixes and repeated leading brand stems before substring matches. */
     fun <T> namedClusters(source: List<T>, name: (T) -> String): List<GroupNameOrder.Cluster<T>> {
         if (source.size < 2) return emptyList()
         val explicit = explicitPrefixClusters(source, name)
         val explicitMembers = explicit.flatMap { it.members }.toSet()
         val remaining = source.filterNot { it in explicitMembers }
-        val chinese = hanClusters(remaining, name)
+        val leading = leadingNameClusters(remaining, name)
+        val leadingMembers = leading.flatMap { it.members }.toSet()
+        val chinese = hanClusters(remaining.filterNot { it in leadingMembers }, name)
         val chineseMembers = chinese.flatMap { it.members }.toSet()
-        val latin = boundedClusters(remaining.filterNot { it in chineseMembers }, name)
-        return (explicit + chinese + latin).sortedBy { cluster ->
+        val latin = boundedClusters(remaining.filterNot { it in leadingMembers || it in chineseMembers }, name)
+        return (explicit + leading + chinese + latin).sortedBy { cluster ->
             source.indexOfFirst { it in cluster.members }
         }
     }

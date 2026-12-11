@@ -160,6 +160,7 @@ class BaseService {
         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
         override fun getProfileName(): String = data?.proxy?.displayProfileName ?: "Idle"
         override fun getServiceMode(): String = data?.serviceMode.orEmpty()
+        override fun getServiceGeneration(): Long = data?.generation ?: 0L
         override fun isVpnEstablished(): Boolean = data?.vpnEstablished == true
 
         override fun registerCallback(cb: ISagerNetServiceCallback, id: Int) {

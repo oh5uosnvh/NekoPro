@@ -12,6 +12,8 @@ interface ISagerNetService {
 
   // Zero while a selection/rebuild is pending; positive serials are scoped to this binder.
   long getControlProbeSession();
+  // Changes on a full stop/start rebuild; stable across selector hot switching.
+  long getServiceGeneration();
   ILatencyProbe createLatencyProbe(long session);
 
   // Mode of this bound service, not the current settings value.

@@ -2081,7 +2081,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                     latencyOverlay?.empty(getString(emptyLatencyMessage(request.scope)))
                     return@launch
                 }
-                val concurrency = withContext(Dispatchers.IO) { DataStore.connectionTestConcurrent }
+                val concurrency = withContext(Dispatchers.IO) {
+                    val configured = DataStore.connectionTestConcurrent
+                    if (isTcp) configured else LatencySettings.urlWorkers(configured, DataStore.serviceState.started)
+                }
                 val tcp = if (isTcp) withContext(Dispatchers.IO) {
                     SagerDatabase.groupDao.getById(request.groupId)?.let {
                         TcpLatencyTest(it, DataStore.connectionTestTimeoutMs)

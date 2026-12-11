@@ -270,13 +270,13 @@ class AppRouteTrafficInstrumentedTest {
                     awaitMarker(18081, b.marker)
 
                     fun rebuildTo(mode: Int, expectedDefault: String, expectedRule: String) {
-                        val oldSession = controlSession(activity)
+                        val oldGeneration = serviceGeneration(activity)
                         DataStore.routeMode = mode
                         SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.RouteModeChanged)
-                        await("route-mode reload did not establish a new VPN session") {
+                        await("route-mode reload did not establish a new VPN service") {
                             DataStore.serviceState == BaseService.State.Connected &&
                                 activity.connection.service?.isVpnEstablished == true &&
-                                controlSession(activity) != oldSession
+                                serviceGeneration(activity) != oldGeneration
                         }
                         awaitMarker(18080, expectedDefault)
                         awaitMarker(18081, expectedRule)
@@ -302,20 +302,20 @@ class AppRouteTrafficInstrumentedTest {
             DataStore.selectedProxy = first
             withRunningVpn { activity ->
                 awaitMarker(18080, "A")
-                var session = controlSession(activity)
+                var generation = serviceGeneration(activity)
                 DataStore.selectedProxy = second
                 SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(second))
                 awaitMarker(18080, "B")
-                val switchedToB = controlSession(activity)
-                if (selector) assertEquals("selector switch must stay in the same VPN session", session, switchedToB)
-                else assertNotEquals("disabled selector must rebuild the VPN", session, switchedToB)
-                session = switchedToB
+                val switchedToB = serviceGeneration(activity)
+                if (selector) assertEquals("selector switch must stay in the same VPN service", generation, switchedToB)
+                else assertNotEquals("disabled selector must rebuild the VPN", generation, switchedToB)
+                generation = switchedToB
                 DataStore.selectedProxy = first
                 SagerNet.reloadService(io.nekohasekai.sagernet.bg.ReloadReason.SelectorOnly(first))
                 awaitMarker(18080, "A")
-                val switchedToA = controlSession(activity)
-                if (selector) assertEquals("selector switch must stay in the same VPN session", session, switchedToA)
-                else assertNotEquals("disabled selector must rebuild the VPN", session, switchedToA)
+                val switchedToA = serviceGeneration(activity)
+                if (selector) assertEquals("selector switch must stay in the same VPN service", generation, switchedToA)
+                else assertNotEquals("disabled selector must rebuild the VPN", generation, switchedToA)
             }
         } } }
     }
@@ -379,6 +379,9 @@ class AppRouteTrafficInstrumentedTest {
         assertTrue(session > 0L)
         return session
     }
+
+    private fun serviceGeneration(activity: MainActivity): Long =
+        onUi("read service generation") { checkNotNull(activity.connection.service).serviceGeneration }
 
     @Test fun currentNodeRecoversFreshAppTrafficAndControlBarUrlTest() {
         Node("A-${UUID.randomUUID()}").use { a -> withVpnFixture(a) { group, _ ->

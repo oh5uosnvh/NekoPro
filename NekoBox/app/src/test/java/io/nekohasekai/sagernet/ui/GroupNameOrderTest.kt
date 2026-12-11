@@ -78,6 +78,18 @@ class GroupNameOrderTest {
         assertEquals(listOf(listOf(0, 1, 2, 3)), clusters.map { it.members })
     }
 
+    @Test fun genericNetDoesNotBridgeBitzAndDualNet() {
+        val names = listOf("Bitz+Net(1)", "bitznet·admin", "bitznet-400测活", "Dual Net")
+        val clusters = GroupClassification.namedClusters(names.indices.toList(), names::get)
+        assertEquals(listOf(listOf(0, 1, 2)), clusters.map { it.members })
+    }
+
+    @Test fun repeatedLeadingHanBrandWinsOverLongerOverlappingTerms() {
+        val names = listOf("花系·西数", "花系·花云TR", "花系·LinkCube", "花系·西数测活", "樱花云")
+        val clusters = GroupClassification.namedClusters(names.indices.toList(), names::get)
+        assertEquals(listOf(listOf(0, 1, 2, 3)), clusters.map { it.members })
+    }
+
     @Test fun searchPreservesExactInputAndIdleClosedCallbacksCannotReopenIt() {
         assertEquals(" [a] ", Search.ByName().type(" [a] ").query)
         assertTrue(Search.ByName().isOpen)

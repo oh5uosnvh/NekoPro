@@ -8,6 +8,11 @@ internal object LatencySettings {
     const val DEFAULT_CONCURRENCY = 5
     const val MAX_CONCURRENCY = 64
 
+    // Every URL worker owns a complete temporary core. Keep room for the active
+    // VPN core and prevent probe startup CPU/FD pressure from inflating RTT.
+    fun urlWorkers(configured: Int, serviceStarted: Boolean): Int =
+        concurrency(configured).coerceAtMost(if (serviceStarted) 4 else 8)
+
     enum class Preset(val origin: String) {
         CLOUDFLARE("http://cp.cloudflare.com"),
         GSTATIC("http://www.gstatic.com");

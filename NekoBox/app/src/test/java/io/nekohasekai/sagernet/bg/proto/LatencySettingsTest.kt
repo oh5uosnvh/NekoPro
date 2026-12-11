@@ -5,7 +5,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LatencySettingsTest {
-    @Test fun validUserConcurrencyIsNotReduced() {
+    @Test fun urlTestConcurrencyLeavesCapacityForTheRunningService() {
+        for (configured in 1..4) assertEquals(configured, LatencySettings.urlWorkers(configured, true))
+        assertEquals(4, LatencySettings.urlWorkers(5, true))
+        assertEquals(4, LatencySettings.urlWorkers(64, true))
+        assertEquals(8, LatencySettings.urlWorkers(64, false))
+        assertEquals(5, LatencySettings.urlWorkers(5, false))
         for (configured in 1..64) assertEquals(configured, LatencySettings.concurrency(configured))
     }
     @Test fun presetsUse204PathsAndBlankSelectsCloudflare() {
