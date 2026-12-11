@@ -317,11 +317,14 @@ class BaseService {
                             }
                             // Stop or a full rebuild won while the DAO lookup was suspended.
                             if (generation != data.generation || reason.profileId != DataStore.selectedProxy) return@launch
+                            val targetSelectorGroupId = ent?.let {
+                                ProxyInstance(it).apply { buildConfigTmp() }.lastSelectorGroupId
+                            } ?: -1L
                             if (data.state == State.Connected && data.proxy === proxy && proxy.isInitialized() &&
                                 ent != null && ReloadDecision.shouldSelectOnly(
                                     reason,
-                                    runningGroupId.toString(),
-                                    ent.groupId.toString()
+                                    proxy.lastSelectorGroupId.toString(),
+                                    targetSelectorGroupId.toString()
                                 )
                             ) {
                                 val tag = proxy.config.profileTagMap[reason.profileId].orEmpty()
