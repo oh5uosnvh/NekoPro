@@ -98,6 +98,7 @@ data class ProxyGroup(
             subscriptionDescriptor.serializeForShare(output)
         } else {
             val version = when {
+                subscription != null && type != GroupType.SUBSCRIPTION -> 7
                 importedDnsYaml != null || importedHostsYaml != null -> 6
                 connectionTestOverride != null -> 5
                 else -> 4
@@ -109,7 +110,7 @@ data class ProxyGroup(
             output.writeString(name)
             output.writeInt(type)
 
-            if (type == GroupType.SUBSCRIPTION) {
+            if (type == GroupType.SUBSCRIPTION || version >= 7) {
                 val sub = subscription
                 output.writeBoolean(sub != null)
                 sub?.serializeToBuffer(output)
@@ -156,7 +157,7 @@ data class ProxyGroup(
             subscription.deserializeFromShare(input)
         } else {
             val version = input.readInt()
-            require(version in 0..6) { "Unsupported ProxyGroup serialization version: $version" }
+            require(version in 0..7) { "Unsupported ProxyGroup serialization version: $version" }
 
             id = input.readLong()
             userOrder = input.readLong()
@@ -164,16 +165,17 @@ data class ProxyGroup(
             name = input.readString()
             type = input.readInt()
 
-            if (type == GroupType.SUBSCRIPTION) {
+            if (type == GroupType.SUBSCRIPTION || version >= 7) {
                 val hasSubscription = if (version >= 1) input.readBoolean() else true
                 if (hasSubscription) {
                     val subscription = SubscriptionBean()
                     this.subscription = subscription
-
                     subscription.deserializeFromBuffer(input)
                 } else {
                     this.subscription = null
                 }
+            } else {
+                this.subscription = null
             }
             order = input.readInt()
             if (version >= 1) {

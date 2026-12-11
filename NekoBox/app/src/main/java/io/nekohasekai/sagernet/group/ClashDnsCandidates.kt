@@ -38,8 +38,11 @@ internal object ClashDnsCandidates {
         val isNodePolicy: Boolean get() = category == Category.POLICY || category == Category.PROXY_POLICY
         // Ordinary nameserver-policy candidates retain their established picker defaults.
         // For the node-specific table only propose rules that actually address a group node.
-        val defaultInLocalPicker: Boolean get() = selectable != null &&
-            (category == Category.POLICY || category == Category.PROXY_POLICY && matchesNode)
+        val defaultInLocalPicker: Boolean get() = selectable != null && when (category) {
+            Category.POLICY, Category.PROXY -> true
+            Category.PROXY_POLICY -> matchesNode
+            else -> false
+        }
     }
 
     class Profile(

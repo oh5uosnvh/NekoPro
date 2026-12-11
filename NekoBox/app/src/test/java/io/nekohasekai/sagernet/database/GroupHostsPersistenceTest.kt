@@ -26,6 +26,28 @@ class GroupHostsPersistenceTest {
         assertNull(imported.hostsOverride)
         assertTrue(imported.applyHosts)
     }
+    @Test fun localGroupRetainsSubscriptionMetadataAcrossTypeChanges() {
+        val subscription = SubscriptionBean().apply {
+            initializeDefaultValues()
+            link = "https://subscription.example/config"
+            customUserAgent = "fixture-agent"
+        }
+        val local = ProxyGroup(id = 43, type = GroupType.BASIC, name = "Local",
+            subscription = subscription, hostsOverride = "host.example: 192.0.2.43")
+        val bytes = ByteBufferOutput(2048, -1).also(local::serializeToBuffer).toBytes()
+        val restored = ProxyGroup().apply { deserializeFromBuffer(ByteBufferInput(bytes)) }
+        assertEquals(GroupType.BASIC, restored.type)
+        assertEquals("https://subscription.example/config", restored.subscription?.link)
+        assertEquals("fixture-agent", restored.subscription?.customUserAgent)
+        assertEquals(local.hostsOverride, restored.hostsOverride)
+
+        restored.type = GroupType.SUBSCRIPTION
+        val switchedBack = ProxyGroup().apply {
+            deserializeFromBuffer(ByteBufferInput(ByteBufferOutput(2048, -1).also(restored::serializeToBuffer).toBytes()))
+        }
+        assertEquals("https://subscription.example/config", switchedBack.subscription?.link)
+    }
+
     @Test fun legacyVersionTwoGetsSafeDefaultsWithoutReadingNextRecord() {
         val output = ByteBufferOutput(2048, -1)
         output.writeInt(2); output.writeLong(7); output.writeLong(8); output.writeBoolean(false)

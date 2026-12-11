@@ -144,7 +144,6 @@ class GroupSettingsActivity(
 
     /** Store the group preference independently of the subscription source. */
     fun ProxyGroup.serialize() {
-        val wasSubscription = type == GroupType.SUBSCRIPTION
         type = batchType ?: DataStore.groupType
         if (order != GroupOrder.CUSTOM_MANUAL || DataStore.groupOrder != GroupOrder.CUSTOM) {
             order = DataStore.groupOrder
@@ -157,37 +156,32 @@ class GroupSettingsActivity(
         val isSubscription = type == GroupType.SUBSCRIPTION
         name = SubscriptionNames.explicitTitle(DataStore.groupName) ?: if (isSubscription) {
             SubscriptionNames.fromUrl(DataStore.subscriptionLink)
+        } else name
+        // Keep the subscription source and its settings independently of the active
+        // group type. Switching to Local must not destroy the URL or its preferences.
+        val savedSubscription = subscription ?: if (DataStore.subscriptionLink.isNotBlank()) {
+            SubscriptionBean().applyDefaultValues()
         } else null
-        if (isSubscription) {
-            subscription = (subscription ?: SubscriptionBean().applyDefaultValues()).apply {
-                if (link != DataStore.subscriptionLink) {
-                    // An adopted resolver and cached raw config belong to the exact old source.
-                    adoptedNodeDns = ""
-                    subscriptionUserinfo = ""
-                    if (id > 0L) {
-                        io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(id)
-                    }
-                }
-                link = DataStore.subscriptionLink
-                forceResolve = DataStore.subscriptionForceResolve
-                deduplication = DataStore.subscriptionDeduplication
-                updateWhenConnectedOnly = DataStore.subscriptionUpdateWhenConnectedOnly
-                userAgentPresetMask = DataStore.subscriptionGroupUaMask
-                customUserAgent = if (userAgentPresetMask == SubscriptionUserAgentDialog.INHERIT_GLOBAL) {
-                    ""
-                } else {
-                    DataStore.subscriptionUserAgent
-                }
-                autoUpdate = DataStore.subscriptionAutoUpdate
-                autoUpdateDelay = DataStore.subscriptionAutoUpdateDelay
-                autoAdoptNodeDns = DataStore.subscriptionAutoAdoptNodeDns
+        subscription = savedSubscription?.apply {
+            if (link != DataStore.subscriptionLink) {
+                // An adopted resolver and cached raw config belong to the exact old source.
+                adoptedNodeDns = ""
+                subscriptionUserinfo = ""
+                if (id > 0L) io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(id)
             }
-        } else {
-            // Keep local-file Hosts snapshots when editing an existing basic group.
-            subscription = null
-            if (id > 0L && wasSubscription) {
-                io.nekohasekai.sagernet.group.SubscriptionConfigStore.delete(id)
+            link = DataStore.subscriptionLink
+            forceResolve = DataStore.subscriptionForceResolve
+            deduplication = DataStore.subscriptionDeduplication
+            updateWhenConnectedOnly = DataStore.subscriptionUpdateWhenConnectedOnly
+            userAgentPresetMask = DataStore.subscriptionGroupUaMask
+            customUserAgent = if (userAgentPresetMask == SubscriptionUserAgentDialog.INHERIT_GLOBAL) {
+                ""
+            } else {
+                DataStore.subscriptionUserAgent
             }
+            autoUpdate = DataStore.subscriptionAutoUpdate
+            autoUpdateDelay = DataStore.subscriptionAutoUpdateDelay
+            autoAdoptNodeDns = DataStore.subscriptionAutoAdoptNodeDns
         }
         saveManualNodeDns(DataStore.subscriptionNodeDns)
         directDnsOverride = DataStore.groupDirectDns.trim().takeIf { it.isNotEmpty() }
@@ -575,12 +569,23 @@ class GroupSettingsActivity(
         } else if (needSave()) {
             val entity = SagerDatabase.groupDao.getById(editingId)
             if (entity != null) {
+                val oldType = entity.type
+                val oldLink = entity.subscription?.link.orEmpty()
                 val oldServerDns = entity.manualNodeDns()
                 val oldDirectDns = entity.directDnsOverride
                 GroupManager.updateGroup(entity.apply { serialize() })
+                if (oldType == GroupType.SUBSCRIPTION && entity.type != GroupType.SUBSCRIPTION) {
+                    SubscriptionUpdater.reconfigureUpdater()
+                }
                 if (DataStore.serviceState.connected &&
                     (oldServerDns != entity.manualNodeDns() || oldDirectDns != entity.directDnsOverride)
                 ) onMainDispatcher { SagerNet.reloadService() }
+                val linkChanged = entity.type == GroupType.SUBSCRIPTION &&
+                    entity.subscription?.link.orEmpty() != oldLink
+                val becameSubscription = entity.type == GroupType.SUBSCRIPTION && oldType != GroupType.SUBSCRIPTION
+                if ((linkChanged || becameSubscription) && !entity.subscription?.link.isNullOrBlank()) {
+                    GroupUpdater.startUpdate(entity, true)
+                }
             }
         }
         finish()

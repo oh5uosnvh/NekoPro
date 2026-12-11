@@ -33,15 +33,17 @@ class LocalGroupDnsSourceTest {
         assertEquals(tcp, rows[0].selectable)
         val chosen = LocalDnsRowSelection(detected, "", suggestDefaults = true)
         assertTrue(chosen.checked(0) && chosen.checked(1))
-        assertEquals(listOf("proxy-server-nameserver-policy"), rows.indices.drop(2).filter(chosen::checked).map { rows[it].category.key })
+        assertEquals(listOf("proxy-server-nameserver-policy", "proxy-server-nameserver"),
+            rows.indices.drop(2).filter(chosen::checked).map { rows[it].category.key })
         val policy = GroupDnsPolicy.parse(chosen.editorText())
         assertEquals(listOf(tcp), policy.rules["+.entry.example.test"])
         assertEquals(mapOf("edge.entry.example.test" to listOf(tcp)), policy.serverRules)
-        assertTrue(policy.servers.isEmpty() && policy.bootstrap.isEmpty())
-        chosen.setChecked(rows.indexOfFirst { it.category.key == "proxy-server-nameserver" }, true)
-        assertEquals(listOf(tcp), GroupDnsPolicy.parse(chosen.editorText()).servers)
-        chosen.selectSmart()
+        assertEquals(listOf(tcp), policy.servers)
+        assertTrue(policy.bootstrap.isEmpty())
+        chosen.setChecked(rows.indexOfFirst { it.category.key == "proxy-server-nameserver" }, false)
         assertTrue(GroupDnsPolicy.parse(chosen.editorText()).servers.isEmpty())
+        chosen.selectSmart()
+        assertEquals(listOf(tcp), GroupDnsPolicy.parse(chosen.editorText()).servers)
 
         val single = requireNotNull(LocalGroupDnsSource.parse("dns: {nameserver-policy: {'+.unknown.example': '$tcp'}}\n" +
             "proxies: [{server: no-match.example.test}]"))
