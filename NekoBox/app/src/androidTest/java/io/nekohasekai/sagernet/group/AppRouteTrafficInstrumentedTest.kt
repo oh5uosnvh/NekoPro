@@ -492,8 +492,13 @@ class AppRouteTrafficInstrumentedTest {
                 val timeout = store.getString(Key.CONNECTION_TEST_TIMEOUT)
                 val concurrency = store.getInt("connectionTestConcurrent")
                 val savedLevel = store.getString(Key.LOG_LEVEL)
+                val networkReset = DataStore.networkChangeResetConnections
                 try {
                     DataStore.logLevel = 3 // include TUN and outbound events for this disposable fixture
+                    // The emulator can switch its default Wi-Fi/cellular network during this
+                    // long overlap test. Keep this fixture focused on route/connection behavior;
+                    // handover-triggered box resets are covered by NetworkRecoveryTest.
+                    DataStore.networkChangeResetConnections = false
                     DataStore.connectionTestTimeoutMs = 60_000
                     DataStore.connectionTestConcurrent = 2
                     withRunningVpn { activity ->
@@ -556,6 +561,7 @@ class AppRouteTrafficInstrumentedTest {
                     store.putString(Key.LOG_LEVEL, savedLevel)
                     store.putString(Key.CONNECTION_TEST_TIMEOUT, timeout)
                     store.putInt("connectionTestConcurrent", concurrency)
+                    DataStore.networkChangeResetConnections = networkReset
                 }
             }
         } }
