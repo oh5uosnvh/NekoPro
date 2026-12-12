@@ -173,6 +173,7 @@ class VpnControlBarInstrumentedTest {
         override fun getServiceMode() = io.nekohasekai.sagernet.Key.MODE_VPN
         override fun isVpnEstablished() = false
         override fun getControlProbeSession() = 0L
+        override fun getServiceGeneration() = 0L
         override fun createLatencyProbe(session: Long): ILatencyProbe? = null
         override fun queryExitReport(profileId: Long): ByteArray? = null
     }
