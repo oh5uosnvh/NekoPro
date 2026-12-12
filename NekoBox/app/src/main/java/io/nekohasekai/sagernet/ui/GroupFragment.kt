@@ -851,10 +851,12 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     private var pendingExportGroupId: Long? = null
+    private var pendingExportOrderToken: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingExportGroupId = savedInstanceState?.getLong(EXPORT_GROUP_STATE)?.takeIf { it > 0L }
+        pendingExportOrderToken = savedInstanceState?.getString(EXPORT_ORDER_STATE)
         savedInstanceState?.let { state ->
             if (state.getBoolean(SEARCH_OPEN_STATE)) {
                 searchState = GroupNameOrder.Search.ByName(state.getString(SEARCH_QUERY_STATE).orEmpty())
@@ -868,6 +870,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingExportGroupId?.let { outState.putLong(EXPORT_GROUP_STATE, it) }
+        pendingExportOrderToken?.let { outState.putString(EXPORT_ORDER_STATE, it) }
         outState.putBoolean(SEARCH_OPEN_STATE, searchState.isOpen)
         if (searchState.isOpen) {
             outState.putString(SEARCH_QUERY_STATE, searchState.query)
@@ -884,6 +887,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
         const val SEARCH_HEADING = 1
         val ProgressPayload = Any()
         const val EXPORT_GROUP_STATE = "groupExport.id"
+        const val EXPORT_ORDER_STATE = "groupExport.order"
         const val SEARCH_OPEN_STATE = "groupSearch.open"
         const val SEARCH_QUERY_STATE = "groupSearch.query"
         const val SEARCH_ANCHOR_ID = "groupSearch.anchorId"
@@ -892,10 +896,11 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     }
 
     /** Build a single resolver snapshot for a deliberate group export. */
-    private suspend fun groupExport(groupId: Long, clipboardOnly: Boolean = false): Pair<String?, Int> {
+    private suspend fun groupExport(groupId: Long, clipboardOnly: Boolean = false, frozenOrder: LongArray? = null): Pair<String?, Int> {
         val context = requireContext().applicationContext
         val hideFailed = DataStore.hideFailedNodeCards
         val customFilter = templateGroups.filters().enabled(groupId)
+        NodeCardOrderStore.awaitPending()
         return withContext(Dispatchers.IO) {
             val group = SagerDatabase.groupDao.getById(groupId)
                 ?: error("The selected group no longer exists")
@@ -906,9 +911,13 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             val rows = dao.getByGroup(groupId)
             // The group-card limit uses the full count; filters still control file contents.
             if (clipboardOnly && !GroupClipboardExport.canEncode(rows.size.toLong())) return@withContext null to 0
-            val nodes = rows.filter { node ->
+            val visible = rows.filter { node ->
                 selection.includes(node.id, node.groupId, node.status, node::displayName)
             }
+            val nodes = if (frozenOrder != null) {
+                val byId = visible.associateBy { it.id }
+                frozenOrder.mapNotNull(byId::get)
+            } else orderedGroupExportRows(context, group, visible)
             val snapshot = NodeShareExport(group.effectiveNodeDnsList())
             val links = mutableListOf<String>()
             for (node in nodes) {
@@ -925,12 +934,21 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
     private val exportProfiles =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { data ->
             val groupId = pendingExportGroupId
+            val orderToken = pendingExportOrderToken
             pendingExportGroupId = null
-            if (data == null || groupId == null) return@registerForActivityResult
+            pendingExportOrderToken = null
+            if (data == null || groupId == null) {
+                orderToken?.let { GroupExportOrderSnapshot.delete(requireContext().cacheDir, it) }
+                return@registerForActivityResult
+            }
             val resolver = requireContext().contentResolver
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
-                    val (links, unresolved) = groupExport(groupId)
+                    val order = orderToken?.let {
+                        try { GroupExportOrderSnapshot.read(requireContext().cacheDir, it) }
+                        finally { GroupExportOrderSnapshot.delete(requireContext().cacheDir, it) }
+                    } ?: return@launch
+                    val (links, unresolved) = groupExport(groupId, frozenOrder = order)
                     withContext(Dispatchers.IO) {
                         checkNotNull(resolver.openOutputStream(data)).bufferedWriter().use { it.write(checkNotNull(links)) }
                     }
@@ -945,15 +963,45 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
 
     private fun openGroupExportDocument(groupId: Long, name: String) {
         if (pendingExportGroupId != null || view == null || isHidden || !isResumed) return
-        pendingExportGroupId = groupId
-        try {
-            exportProfiles.launch(groupExportFileName(name, "TXT"))
-        } catch (_: android.content.ActivityNotFoundException) {
-            pendingExportGroupId = null
-            snackbar(R.string.file_manager_missing).show()
-        } catch (_: SecurityException) {
-            pendingExportGroupId = null
-            snackbar(R.string.file_manager_missing).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val orderToken = withContext(Dispatchers.IO) {
+                    NodeCardOrderStore.awaitPending()
+                    val group = checkNotNull(SagerDatabase.groupDao.getById(groupId))
+                    val hidden = templateGroups.filters().enabled(groupId)
+                    val blocked = if (hidden) nodeFilterKeywords(requireContext().applicationContext) else emptyList()
+                    val rows = SagerDatabase.proxyDao.getByGroup(groupId).filter {
+                        !(DataStore.hideFailedNodeCards && NodeNameSearch.isFailed(it.status)) &&
+                            (blocked.isEmpty() || !NodeNameSearch.hidden(it.displayName(), blocked))
+                    }
+                    val ordered = orderedGroupExportRows(requireContext().applicationContext, group, rows)
+                    GroupExportOrderSnapshot.write(requireContext().cacheDir, ordered.map { it.id })
+                }
+                if (view == null || isHidden || !isResumed) {
+                    GroupExportOrderSnapshot.delete(requireContext().cacheDir, orderToken)
+                    return@launch
+                }
+                pendingExportGroupId = groupId
+                pendingExportOrderToken = orderToken
+                exportProfiles.launch(groupExportFileName(name, "TXT"))
+            } catch (_: android.content.ActivityNotFoundException) {
+                pendingExportGroupId = null
+                pendingExportOrderToken?.let { GroupExportOrderSnapshot.delete(requireContext().cacheDir, it) }
+                pendingExportOrderToken = null
+                snackbar(R.string.file_manager_missing).show()
+            } catch (_: SecurityException) {
+                pendingExportGroupId = null
+                pendingExportOrderToken?.let { GroupExportOrderSnapshot.delete(requireContext().cacheDir, it) }
+                pendingExportOrderToken = null
+                snackbar(R.string.file_manager_missing).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                pendingExportGroupId = null
+                pendingExportOrderToken?.let { GroupExportOrderSnapshot.delete(requireContext().cacheDir, it) }
+                pendingExportOrderToken = null
+                snackbar(R.string.action_export_err).show()
+            }
         }
     }
 

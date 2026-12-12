@@ -1601,10 +1601,12 @@ class ConfigurationFragment @JvmOverloads constructor(
             val hiddenIds = pendingNodeDeletion.hiddenIds
             val owner = viewLifecycleOwnerLiveData.value ?: return
             owner.lifecycleScope.launch {
+                groupFragment(group.id)?.awaitOrderWrite()
+                val ordered = if (query.isBlank()) groupFragment(group.id)?.adapter?.exportOrder(group.id) else null
                 val blocked = if (customFilter) withContext(Dispatchers.IO) {
                     nodeFilterKeywords(context.applicationContext)
                 } else emptyList()
-                if (valid()) action(GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked))
+                if (valid()) action(GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked, ordered))
             }
         }
 
@@ -2518,6 +2520,11 @@ class ConfigurationFragment @JvmOverloads constructor(
 
         internal fun menuOrder(fallback: Int) = templateGroups.order(localMenuOrder(fallback))
 
+        internal suspend fun awaitOrderWrite() {
+            menuOrderWrite?.second?.join()
+            NodeCardOrderStore.awaitPending()
+        }
+
         internal fun toggleCustomOrder(menu: Menu) {
             if (!::proxyGroup.isInitialized) return
             val local = localMenuOrder(proxyGroup.order)
@@ -3054,6 +3061,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                 if (!query.isGlobal && id != query.groupId) return LongArray(0)
                 return configurationIdList.toLongArray()
             }
+            fun exportOrder(id: Long): LongArray? = if (id == proxyGroup.id && !coldStart &&
+                beforeMove == null && menuOrderWrite?.second?.isCompleted != false && hasCurrentUnfilteredResult())
+                configurationIdList.toLongArray() else null
             val awaitingColdRows: Boolean get() = coldStart
             fun hasCurrentUnfilteredResult() = hasCurrentSearchResult() && appliedSearch?.query == pageQuery("", false)
             internal fun resultGestureRequest(host: ConfigurationFragment): ProfileSearchGeneration.Request? =

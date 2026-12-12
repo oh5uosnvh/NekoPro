@@ -41,6 +41,23 @@ class GroupExportVisibilityTest {
         assertTrue(select(longArrayOf(1, 6, 8, 9, 4)).isEmpty())
     }
 
+    @Test fun ordinarySnapshotSurvivesDatabaseReorderingAndRechecksVisibility() {
+        val selection = GroupExportSelection(10, null, setOf(9L), true, listOf("advert"), longArrayOf(2, 5, 6, 9, 1, 8))
+        val reordered = storedOrder.reversed()
+        val result = selection.rows(
+            byGroup = { error("snapshot must not reload group order") },
+            byIds = { ids -> reordered.filter { it.id in ids } },
+            idOf = Row::id,
+        ) { selection.includes(it.id, it.owner, it.status) { it.name } }
+        assertEquals(listOf(2L, 5L), result.map(Row::id))
+    }
+
+    @Test fun searchSnapshotTakesPrecedenceOverOrdinarySnapshot() {
+        val selection = GroupExportSelection(10, longArrayOf(5, 2), emptySet(), false, emptyList(), longArrayOf(2, 5))
+        val result = selection.rows({ error("unexpected group read") }, { ids -> storedOrder.filter { it.id in ids } }, Row::id) { true }
+        assertEquals(listOf(5L, 2L), result.map(Row::id))
+    }
+
     @Test fun searchHydrationIsBoundedAndRestoresOrderAcrossChunks() {
         val ids = (500L downTo 1L).toList()
         val selection = GroupExportSelection(10, ids.toLongArray(), emptySet(), false, emptyList())
@@ -59,18 +76,26 @@ class GroupExportVisibilityTest {
         val fragment = File(root, "ConfigurationFragment.kt").readText()
         val menu = fragment.substringAfter("private fun showTabGroupMenu(").substringBefore("fun dp(")
         assertTrue(menu.contains("source?.exportMatches(group.id, query, global)"))
-        assertTrue(menu.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked)"))
+        assertTrue(menu.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked, ordered)"))
         for (format in listOf("toClipboard", "toFile", "toYaml")) {
             assertTrue(fragment.contains("export { groupActions.$format(group.displayName(), it) }"))
         }
         val actions = File(root, "ConfigurationGroupActions.kt").readText()
         val yaml = actions.substringAfter("private suspend fun buildYaml(").substringBefore("fun toClipboard(")
         assertTrue(yaml.contains("val rows = profiles(selection)"))
-        assertTrue(yaml.contains("GroupYamlExport.visibleGroup("))
+        assertTrue(yaml.contains("GroupYamlExport.visibleGroupFromSource("))
         assertFalse(yaml.contains("stored?.content"))
         assertTrue(yaml.contains("GroupDnsManagement.yamlOverrides(group, stored)"))
         assertTrue(actions.contains("openDocument(name, ExportFormat.LINKS, selection)"))
         assertTrue(actions.contains("profiles(pending.selection)"))
         assertTrue(actions.contains("buildYaml(pending.selection)"))
+        assertTrue(actions.contains("selection.searchMatches != null || selection.orderedIds != null"))
+        assertTrue(actions.contains("BuiltInTemplates.orderedIds(rows.map"))
+        assertTrue(actions.contains("NodeCardOrderStore.awaitPending()"))
+        val groups = File(root, "GroupFragment.kt").readText()
+        val groupExport = groups.substringAfter("private suspend fun groupExport(").substringBefore("private val exportProfiles")
+        assertTrue(groupExport.contains("NodeCardOrderStore.awaitPending()"))
+        assertTrue(groupExport.contains("orderedGroupExportRows(context, group, visible)"))
+        assertTrue(groupExport.contains("frozenOrder.mapNotNull(byId::get)"))
     }
 }

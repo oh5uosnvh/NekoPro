@@ -206,7 +206,7 @@ class NativeConfigurationBehaviorTest {
         }
         assertTrue(dispatch.contains("R.id.action_quick_replace_credentials -> showGroupCredentialSheet("))
         assertTrue(section.contains("GroupCredentialStore.available(group.id) && tabGroupPopup === popup && valid()"))
-        assertTrue(section.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked)"))
+        assertTrue(section.contains("GroupExportSelection(group.id, matches, hiddenIds, hideFailed, blocked, ordered)"))
     }
 
     @Test fun tabGroupExportsAreOneSectionBetweenEditingAndCleanup() {

@@ -30,7 +30,8 @@ class GroupYamlSidebandsTest {
         val auto = groups[1] as Map<*, *>
         assertEquals(listOf("Visible", "DIRECT"), select["proxies"])
         assertFalse(select.containsKey("use"))
-        assertEquals(true, auto["include-all-proxies"])
+        assertEquals(listOf("Visible"), auto["proxies"])
+        assertFalse(auto.containsKey("include-all-proxies"))
         assertFalse(auto.containsKey("include-all"))
         assertNotNull(root["hosts"])
     }

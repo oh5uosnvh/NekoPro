@@ -70,6 +70,23 @@ internal object GroupYamlExport {
 
     fun build(beans: List<AbstractBean>, template: String? = null): Result = build(beans.asSequence(), { template })
 
+    /** Whole-group exports reuse a stored Clash document; subsets are rendered from their rows. */
+    fun visibleGroupFromSource(
+        source: String?, wholeGroup: Boolean, beans: List<AbstractBean>, template: String,
+        sidebands: Map<String, Any?>,
+    ): Result {
+        if (wholeGroup) {
+            source?.let(GroupYamlDocument::originalClashYaml)?.let { original ->
+                val root = GroupHosts.loadDocument(original)
+                // Stored imported sidebands often mirror the source itself. Avoid re-dumping
+                // those fields so comments, key order, and scalar spelling remain byte-for-byte.
+                val changed = sidebands.filter { (key, value) -> root[key] != value }
+                return Result(GroupYamlDocument.overlaySidebands(original, changed), 0)
+            }
+        }
+        return visibleGroup(beans, template, sidebands)
+    }
+
     // Explicit group exports use only their selected database rows. Conversion scripts
     // and template providers can introduce extra nodes, so they are not node sources here.
     fun visibleGroup(beans: List<AbstractBean>, template: String, sidebands: Map<String, Any?>): Result =

@@ -249,13 +249,69 @@ class GroupExportTest {
         assertEquals(original - "proxy-groups", config - "proxy-groups" - "proxies")
         val groups = (config["proxy-groups"] as List<*>).map { it as Map<*, *> }
         val originalGroups = (original["proxy-groups"] as List<*>).map { it as Map<*, *> }
-        assertEquals(originalGroups[0] + ("include-all-proxies" to true), groups[0])
+        assertEquals(originalGroups[0] + ("proxies" to listOf("Mapped")), groups[0])
         assertEquals(originalGroups[1], groups[1])
         assertEquals(originalGroups[2] + ("include-all-proxies" to true), groups[2])
         assertEquals(originalGroups.drop(3), groups.drop(3))
         assertEquals("192.0.2.7", proxies(config).single()["server"])
         assertEquals("192.0.2.7", http.serverAddress)
         assertThrows(IllegalStateException::class.java) { GroupYamlExport.build(listOf(http), "broken: [") }
+    }
+
+    @Test fun wholeGroupKeepsOriginalClashYamlWhilePlainLinksUseTemplate() = runBlocking {
+        val source = "# preserve comments and scalar spelling\r\n" +
+            "mode: rule\r\nproxies: [{name: Existing, type: socks5, server: old.example, port: 1080}]\r\n" +
+            "dns: {enable: true, nameserver-policy: {'+.example': ['https://dns.example/query']}}\r\n" +
+            "hosts: {node.example: '192.0.2.8'}\r\nproxy-groups: [{name: Main, type: select, proxies: [Existing]}]\r\n"
+        assertEquals(source, GroupYamlExport.visibleGroupFromSource(
+            source, wholeGroup = true, beans = emptyList(), template = error("Existing Clash YAML must be reused"),
+            sidebands = mapOf("dns" to Yaml().load<Map<*, *>>(source)["dns"],
+                "hosts" to Yaml().load<Map<*, *>>(source)["hosts"]),
+        ).document)
+
+        val bean = SOCKSBean().endpoint("Plain link node")
+        val generated = GroupYamlExport.visibleGroupFromSource(
+            "socks5://node.example.test:1080#Plain%20link%20node", wholeGroup = true,
+            beans = listOf(bean), template = "mode: rule\\nproxies: []\\n", sidebands = emptyMap(),
+        )
+        assertEquals("rule", read(generated)["mode"])
+        assertEquals("Plain link node", proxies(read(generated)).single()["name"])
+
+        val subset = GroupYamlExport.visibleGroupFromSource(
+            source, wholeGroup = false, beans = listOf(bean), template = "mode: rule\\nproxies: []\\n",
+            sidebands = emptyMap(),
+        )
+        assertFalse(checkNotNull(subset.document).contains("Existing"))
+    }
+
+    @Test fun visibleYamlGroupsReferenceOnlySuccessfullyExportedNodes() {
+        val template = """
+            proxy-providers: {external: {type: file, path: './nodes.yaml'}}
+            proxies: [{name: Template, type: socks5, server: template.test, port: 1080}]
+            proxy-groups:
+              - {name: Main, type: select, proxies: null, include-all-proxies: true}
+              - {name: Combined, type: select, proxies: [DIRECT, Main], include-all-proxies: true}
+              - {name: Filtered, type: url-test, proxies: [], filter: '香港', include-all-proxies: true}
+              - {name: Routed, type: select, proxies: [Main, Missing]}
+            rules: ['MATCH,Routed']
+        """.trimIndent()
+        val unsupported = SOCKSBean().endpoint("Unsupported").apply { protocol = SOCKSBean.PROTOCOL_SOCKS4 }
+        val result = GroupYamlExport.visibleGroup(listOf(
+            SOCKSBean().endpoint("香港"), unsupported, SOCKSBean().endpoint("香港"),
+            SOCKSBean().endpoint("Main"),
+        ), template, emptyMap())
+        assertEquals(1, result.omitted)
+        val config = read(result)
+        assertFalse(config.containsKey("proxy-providers"))
+        val names = proxies(config).map { it["name"] }
+        assertEquals(listOf("香港 01", "香港 02", "Main 01"), names)
+        val groups = (config["proxy-groups"] as List<*>).map { it as Map<*, *> }.associateBy { it["name"] }
+        assertEquals(names, groups["Main"]?.get("proxies"))
+        assertFalse(checkNotNull(groups["Main"]).containsKey("include-all-proxies"))
+        assertEquals(listOf("DIRECT", "Main") + names, groups["Combined"]?.get("proxies"))
+        assertEquals(true, groups["Filtered"]?.get("include-all-proxies"))
+        assertEquals(listOf("Main"), groups["Routed"]?.get("proxies"))
+        assertEquals(listOf("MATCH,Routed"), config["rules"])
     }
 
     @Test fun bundledConfigRetainsRuleTargetsAndExposesGeneratedNodes() {
@@ -271,7 +327,8 @@ class GroupExportTest {
         assertEquals(listOf("香港 01", "香港 02"), proxies(config).map { it["name"] })
         val groups = (config["proxy-groups"] as List<*>).map { it as Map<*, *> }.associateBy { it["name"] }
         val entry = checkNotNull(groups["🚀 节点选择"])
-        assertEquals(true, entry["include-all-proxies"])
+        assertEquals(listOf("香港 01", "香港 02"), entry["proxies"])
+        assertFalse(entry.containsKey("include-all-proxies"))
         assertNull(entry["filter"])
         assertNull(entry["exclude-filter"])
         assertTrue((groups["📲 Telegram"]?.get("proxies") as List<*>).contains(entry["name"]))

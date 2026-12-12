@@ -1,6 +1,8 @@
 package io.nekohasekai.sagernet.ui
 
+import android.content.Context
 import android.net.Uri
+import io.nekohasekai.sagernet.GroupOrder
 import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -17,6 +19,8 @@ import io.nekohasekai.sagernet.template.BuiltInTemplates
 import io.nekohasekai.sagernet.widget.DurableUndoSnackbar
 import kotlinx.coroutines.*
 import java.io.Writer
+import java.io.File
+import java.util.UUID
 
 /** A null search snapshot means all group candidates, not an unfiltered export. */
 internal class GroupExportSelection(
@@ -25,6 +29,7 @@ internal class GroupExportSelection(
     val pendingDeletionIds: Set<Long>,
     val hideFailed: Boolean,
     val blockedKeywords: List<String>,
+    val orderedIds: LongArray? = null,
 ) {
     val hasRowRestrictions: Boolean
         get() = searchMatches != null || pendingDeletionIds.isNotEmpty() || hideFailed || blockedKeywords.isNotEmpty()
@@ -40,7 +45,7 @@ internal class GroupExportSelection(
         idOf: (T) -> Long,
         visible: (T) -> Boolean,
     ): List<T> {
-        val ids = searchMatches?.asList() ?: return byGroup(groupId).filter(visible)
+        val ids = (searchMatches ?: orderedIds)?.asList() ?: return byGroup(groupId).filter(visible)
         return buildList {
             for (start in ids.indices step 128) {
                 val page = ids.subList(start, minOf(start + 128, ids.size))
@@ -51,10 +56,54 @@ internal class GroupExportSelection(
     }
 }
 
+internal fun orderedGroupExportRows(context: Context, group: ProxyGroup, rows: List<ProxyEntity>): List<ProxyEntity> {
+    if (templateGroups.order(group.order) != GroupOrder.CUSTOM) return rows
+    val key = BuiltInTemplates.ordering(context.applicationContext)
+    val byId = rows.associateBy { it.id }
+    return BuiltInTemplates.orderedIds(rows.map { it.id to key(it.displayName(), it.displayType()) })
+        .mapNotNull(byId::get)
+}
+
 /** Stable-ID commands for the tab being held, never DataStore.currentGroup(). */
 internal class ConfigurationGroupActions(private val host: ConfigurationFragment) {
     private enum class ExportFormat(val extension: String) { LINKS("TXT"), YAML("yaml") }
-    private data class PendingExport(val selection: GroupExportSelection, val format: ExportFormat)
+    private data class PendingExport(val selection: GroupExportSelection, val format: ExportFormat, val snapshot: String)
+
+    private fun snapshotFile(name: String): File {
+        require(name.matches(Regex("[0-9a-f-]{36}")))
+        return File(host.requireContext().cacheDir, "group-export-$name")
+    }
+
+    private fun writeSnapshot(selection: GroupExportSelection): String {
+        val name = UUID.randomUUID().toString()
+        val file = snapshotFile(name)
+        try {
+            file.outputStream().buffered().let { java.io.DataOutputStream(it) }.use { out ->
+                val ids = selection.searchMatches ?: selection.orderedIds
+                out.writeInt(if (selection.searchMatches != null) 1 else if (ids != null) 2 else 0)
+                out.writeInt(ids?.size ?: 0)
+                ids?.forEach(out::writeLong)
+                out.writeInt(selection.pendingDeletionIds.size)
+                selection.pendingDeletionIds.forEach(out::writeLong)
+            }
+        } catch (e: Exception) { file.delete(); throw e }
+        return name
+    }
+
+    private fun readSnapshot(name: String): Triple<LongArray?, LongArray?, Set<Long>> =
+        java.io.DataInputStream(snapshotFile(name).inputStream().buffered()).use { input ->
+            val kind = input.readInt()
+            val count = input.readInt()
+            val length = snapshotFile(name).length()
+            require(kind in 0..2 && count >= 0 && (kind != 0 || count == 0))
+            require(count.toLong() * 8L <= length - 12L)
+            val ids = LongArray(count) { input.readLong() }
+            val deletedCount = input.readInt()
+            require(deletedCount >= 0 && (count.toLong() + deletedCount) * 8L == length - 12L)
+            val deleted = HashSet<Long>()
+            repeat(deletedCount) { deleted.add(input.readLong()) }
+            Triple(if (kind == 1) ids else null, if (kind == 2) ids else null, deleted)
+        }
 
     private var pendingExport: PendingExport? = null
     private var preparedYaml: GroupYamlExport.Result? = null
@@ -72,6 +121,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         val prepared = preparedYaml
         pendingExport = null
         preparedYaml = null
+        snapshotFile(pending.snapshot).delete()
         if (uri == null) return
         launchExport {
             if (format == ExportFormat.LINKS) {
@@ -98,12 +148,13 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         val id = state.getLong("native.group.export").takeIf { it > 0L } ?: return
         val format = if (state.getBoolean("native.group.export.yaml")) ExportFormat.YAML else ExportFormat.LINKS
         val keywords = state.getStringArrayList("native.group.export.blocked") ?: return
+        val snapshot = state.getString("native.group.export.snapshot") ?: return
+        val (matches, ordered, deleted) = try { readSnapshot(snapshot) } catch (_: Exception) { return }
         val selection = GroupExportSelection(
-            id, state.getLongArray("native.group.export.matches"),
-            state.getLongArray("native.group.export.pendingDeletion")?.toSet().orEmpty(),
-            state.getBoolean("native.group.export.hideFailed"), keywords,
+            id, matches, deleted,
+            state.getBoolean("native.group.export.hideFailed"), keywords, ordered,
         )
-        pendingExport = PendingExport(selection, format)
+        pendingExport = PendingExport(selection, format, snapshot)
     }
 
     fun saveState(state: Bundle) {
@@ -111,8 +162,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
             val selection = it.selection
             state.putLong("native.group.export", selection.groupId)
             state.putBoolean("native.group.export.yaml", it.format == ExportFormat.YAML)
-            state.putLongArray("native.group.export.matches", selection.searchMatches)
-            state.putLongArray("native.group.export.pendingDeletion", selection.pendingDeletionIds.toLongArray())
+            state.putString("native.group.export.snapshot", it.snapshot)
             state.putBoolean("native.group.export.hideFailed", selection.hideFailed)
             state.putStringArrayList("native.group.export.blocked", ArrayList(selection.blockedKeywords))
         }
@@ -128,7 +178,7 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
     }
 
     private fun launchExport(block: suspend () -> Unit) = host.lifecycleScope.launch {
-        try { block() }
+        try { NodeCardOrderStore.awaitPending(); block() }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) {
             // Conversion and I/O exceptions may contain node addresses or credentials.
@@ -138,11 +188,20 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
 
     private fun profiles(selection: GroupExportSelection): List<ProxyEntity> {
         val id = selection.groupId
-        check(SagerDatabase.groupDao.getById(id) != null)
+        val group = checkNotNull(SagerDatabase.groupDao.getById(id))
         val dao = SagerDatabase.proxyDao
-        return selection.rows(dao::getByGroup, dao::getEntities, ProxyEntity::id) { row ->
+        val rows = selection.rows(dao::getByGroup, dao::getEntities, ProxyEntity::id) { row ->
             selection.includes(row.id, row.groupId, row.status, row::displayName)
         }
+        return if (selection.searchMatches != null || selection.orderedIds != null) rows
+        else orderedGroupExportRows(host.requireContext(), group, rows)
+    }
+
+    private suspend fun freeze(selection: GroupExportSelection): GroupExportSelection {
+        if (selection.searchMatches != null || selection.orderedIds != null) return selection
+        val ids = withContext(Dispatchers.IO) { profiles(selection).map { it.id }.toLongArray() }
+        return GroupExportSelection(selection.groupId, null, selection.pendingDeletionIds,
+            selection.hideFailed, selection.blockedKeywords, ids)
     }
 
     private fun nodeLinks(rows: List<ProxyEntity>): Sequence<String> =
@@ -158,15 +217,19 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
             // Keep its DNS/hosts sidebands, but never use it as the node source for this action.
             val rows = profiles(selection)
             if (rows.isEmpty()) return@withContext GroupYamlExport.Result(null, 0)
-            GroupYamlExport.visibleGroup(
-                rows.map { it.requireBean() },
-                BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG),
-                GroupDnsManagement.yamlOverrides(group, stored),
+            val sidebands = GroupDnsManagement.yamlOverrides(group, stored)
+            GroupYamlExport.visibleGroupFromSource(
+                source = stored?.configurationText,
+                wholeGroup = !selection.hasRowRestrictions && selection.searchMatches == null,
+                beans = rows.map { it.requireBean() },
+                template = BuiltInTemplates.read(ctx, BuiltInTemplates.Kind.CONFIG),
+                sidebands = sidebands,
             )
         }
     }
 
-    fun toClipboard(name: String, selection: GroupExportSelection) { launchExport {
+    fun toClipboard(name: String, input: GroupExportSelection) { launchExport {
+        val selection = freeze(input)
         val text = withContext(Dispatchers.IO) {
             // Count the eligible rows for filtered/search exports, not the whole group or global result.
             if (!selection.hasRowRestrictions &&
@@ -188,7 +251,8 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         }
     } }
 
-    fun toFile(name: String, selection: GroupExportSelection) { launchExport {
+    fun toFile(name: String, input: GroupExportSelection) { launchExport {
+        val selection = freeze(input)
         val empty = withContext(Dispatchers.IO) {
             if (selection.hasRowRestrictions) profiles(selection).isEmpty()
             else SagerDatabase.proxyDao.countByGroup(selection.groupId) == 0L
@@ -200,8 +264,9 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         openDocument(name, ExportFormat.LINKS, selection)
     } }
 
-    fun toYaml(name: String, selection: GroupExportSelection) { launchExport {
+    fun toYaml(name: String, input: GroupExportSelection) { launchExport {
         if (pendingExport != null) return@launchExport
+        val selection = freeze(input)
         val yaml = buildYaml(selection)
         confirmYaml(yaml) { openDocument(name, ExportFormat.YAML, selection, yaml) }
     } }
@@ -228,11 +293,15 @@ internal class ConfigurationGroupActions(private val host: ConfigurationFragment
         name: String, format: ExportFormat, selection: GroupExportSelection, yaml: GroupYamlExport.Result? = null,
     ) {
         if (pendingExport != null || !host.isAdded || host.view == null) return
-        pendingExport = PendingExport(selection, format)
+        val snapshot = writeSnapshot(selection)
+        pendingExport = PendingExport(selection, format, snapshot)
         preparedYaml = yaml
         val filename = groupExportFileName(name, format.extension)
         try { (if (format == ExportFormat.YAML) yamlFile else file).launch(filename) }
-        catch (e: Exception) { pendingExport = null; preparedYaml = null; throw e }
+        catch (e: Exception) {
+            snapshotFile(snapshot).delete()
+            pendingExport = null; preparedYaml = null; throw e
+        }
     }
 
     private suspend fun writeYaml(uri: Uri, yaml: GroupYamlExport.Result) {

@@ -351,8 +351,9 @@ internal object SubscriptionEditorFormat {
     private fun exportNodeLink(entity: ProxyEntity, allowNekoEch: Boolean): String? {
         val nekoEch = allowNekoEch && (entity.requireBean() as? StandardV2RayBean)?.hasAutomaticVlessXhttpEch() == true
         if (!entity.haveLink() || (!nekoEch && !entity.haveStandardLink())) return null
-        // Use the clipboard encoder. checkedLink rejects a public projection that drops local state.
-        val link = if (nekoEch) entity.localStandardLink(allowNekoEch = true) else entity.toStdLink(compact = true)
+        // Reuse the same public node-link encoder used by clipboard/file exports. The round-trip
+        // check below rejects any encoder projection that would silently discard editor state.
+        val link = entity.exportLink(false, null, allowNekoEch)
         return link.takeIf {
             startsWithLink(it, 0, it.length) && '\r' !in it && '\n' !in it &&
                 !it.startsWith("sn://", ignoreCase = true)

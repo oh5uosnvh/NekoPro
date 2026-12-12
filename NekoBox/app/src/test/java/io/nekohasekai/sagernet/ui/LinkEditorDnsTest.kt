@@ -29,6 +29,33 @@ class LinkEditorDnsTest {
         assertNull(LocalGroupDnsSource.parse(fragment)) // Not an eligible standalone Clash source.
     }
 
+    @Test fun convertedLinkSidecarRestoresDohAndHostsIntoTheirOwnEditorFields() = runBlocking {
+        val sourceYaml = "proxies: [{type: anytls, name: Node, server: node.example.test, port: 443, password: test}]\n" +
+            "dns: {nameserver-policy: {node.example.test: ['$endpoint']}}\n" +
+            "hosts: {node.example.test: '192.0.2.44'}\n"
+        val linksDraft = SubscriptionEditorFormat.convert(SubscriptionEditorFormat.open(sourceYaml)) {
+            error("YAML to links conversion does not need a template")
+        }
+        assertEquals(Format.LINKS, linksDraft.format)
+        val stored = SubscriptionConfigFileStore(temp.newFolder("roundtrip"))
+        stored.save(1L, linksDraft.text, "test", editorYaml = linksDraft.yamlContext)
+        val reopened = SubscriptionEditorFormat.open(
+            requireNotNull(stored.read(1L)).content, requireNotNull(stored.read(1L)).editorYaml,
+        )
+        val source = requireNotNull(LocalGroupDnsSource.forEditor(reopened.format, reopened.yamlContext) {
+            error("Links editor must not parse node URIs as YAML")
+        })
+        val doh = requireNotNull(source.matchingDnsPolicy { listOf("node.example.test") })
+            .privatePolicy.toEditorText()
+        val hosts = source.sidebands.hostsProjection().mapValues { (_, values) ->
+            values.singleOrNull() ?: values
+        }
+        assertTrue(doh.contains(endpoint))
+        assertEquals(listOf("192.0.2.44"), hosts["node.example.test"])
+        assertTrue(GroupDnsEditorDraft(null, doh, true, null,
+            "node.example.test: 192.0.2.44").doh.text.contains(endpoint))
+    }
+
     @Test fun manualSettingsRoundTripOffScreenAndClearDoesNotTouchLinks() = runBlocking {
         val blank = SubscriptionEditorFormat.open(links)
         val edited = blank.copy(text = links.replace("#proxies-dns", "#unsaved"))

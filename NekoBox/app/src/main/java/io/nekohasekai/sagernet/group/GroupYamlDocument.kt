@@ -110,6 +110,8 @@ internal object GroupYamlDocument {
             reservedNames + groups.mapNotNull { it["name"] as? String } +
                 (config["proxies"] as? List<*>).orEmpty().mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
         } else null
+        val exportedNames = (config["proxies"] as? List<*>).orEmpty()
+            .mapNotNull { (it as? Map<*, *>)?.get("name") as? String }
         for (group in groups) {
             if (allowed != null) {
                 val members = group["proxies"] as? List<*>
@@ -118,11 +120,18 @@ internal object GroupYamlDocument {
                 group.remove("include-all-providers")
                 if (group.remove("include-all") == true) group["include-all-proxies"] = true
             }
-            // Empty groups are template slots. Leave explicit members, provider sources, and
-            // include-all choices in place. Mihomo applies its own filters to automatic membership.
-            if (group.isEmptyList("proxies") && group.isEmptyList("use") &&
+            val slot = group.isEmptyList("proxies") && group.isEmptyList("use") &&
                 listOf("include-all", "include-all-proxies", "include-all-providers").none(group::containsKey)
-            ) {
+            // Leave filtered and provider-backed groups to Mihomo's own expansion semantics.
+            val canExpand = !editor && (group["proxies"] == null || group["proxies"] is List<*>) &&
+                group.isEmptyList("use") &&
+                listOf("include-all", "include-all-providers").none { group[it] == true } &&
+                listOf("filter", "exclude-filter", "exclude-type").none { (group[it] as? String)?.isNotEmpty() == true }
+            if (canExpand && (slot || group["include-all-proxies"] == true)) {
+                val members = (group["proxies"] as? List<*>).orEmpty()
+                group["proxies"] = members + exportedNames
+                group.remove("include-all-proxies")
+            } else if (slot) {
                 group["include-all-proxies"] = true
             }
         }
