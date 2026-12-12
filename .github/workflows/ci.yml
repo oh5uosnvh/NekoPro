@@ -424,12 +424,16 @@ jobs:
           make_latest="true"
           display_tag="$tag_name"
           release_name=""
-          # WHY: Any tag outside strict stable `vX.Y.Z` (e.g. `test-v1.4.6-rc1`, `v1.4.6-rc1`)
-          # or any manual dispatch from a non-main branch must stay a Pre-release and never
-          # overwrite the repository's `latest` stable release.
+          # WHY: Explicit prerelease tags and any manual dispatch from a non-main branch
+          # must stay a Pre-release and never overwrite the repository's stable `latest`.
+          # Main may publish the repository's numeric MG train tags as stable releases.
           if [[ -n "$tag_name" ]]; then
             display_tag="${tag_name#test-}"
-            if [[ ! "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$GITHUB_REF_STR" == refs/heads/* && "$GITHUB_REF_STR" != "refs/heads/main" ]]; then
+            stable_tag="false"
+            if [[ "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$GITHUB_REF_STR" == "refs/heads/main" && "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-mg\.[0-9]+$ ]] || [[ "$GITHUB_REF_STR" == refs/tags/v* && "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-mg\.[0-9]+$ ]]; then
+              stable_tag="true"
+            fi
+            if [[ "$tag_name" =~ (rc|beta|alpha|test) ]] || [[ "$stable_tag" != "true" ]] || [[ "$GITHUB_REF_STR" == refs/heads/* && "$GITHUB_REF_STR" != "refs/heads/main" ]]; then
               is_prerelease="true"
               make_latest="false"
               release_name="Neko Pro ${display_tag} (Pre-release)"

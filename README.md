@@ -34,10 +34,10 @@ NekoPro 是一个独立维护、面向 Android 的个人代理客户端开源派
 
 ## 当前版本
 
-`Neko-Pro-1.5.0`（最新正式版 `Latest`）
+`Neko-Pro-1.5.0-mg-starifly.9`（正式版 `v1.15.0-mg.19`，versionCode 860）
 
-- [最新正式版 v1.5.0 Release](https://github.com/Siu-Leung/NekoPro/releases/tag/v1.5.0)
-- 主力推荐 APK：`NekoBox-Neko-Pro-1.5.0-arm64-v8a.apk`
+- 最新正式版 Release：`v1.15.0-mg.19`
+- 主力推荐 APK：arm64-v8a，包名 `mod.nb4a.mg`
 - 历史版本完整记录：[`CHANGELOG.md`](CHANGELOG.md)
 
 ### v1.5.0 正式版改动日志 (2026-11-29)
