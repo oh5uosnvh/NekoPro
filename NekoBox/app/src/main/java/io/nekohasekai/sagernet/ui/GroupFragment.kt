@@ -916,7 +916,7 @@ class GroupFragment : ToolbarFragment(R.layout.layout_group),
             }
             val nodes = if (frozenOrder != null) {
                 val byId = visible.associateBy { it.id }
-                frozenOrder.mapNotNull(byId::get)
+                frozenOrder.asSequence().mapNotNull(byId::get).toList()
             } else orderedGroupExportRows(context, group, visible)
             val snapshot = NodeShareExport(group.effectiveNodeDnsList())
             val links = mutableListOf<String>()

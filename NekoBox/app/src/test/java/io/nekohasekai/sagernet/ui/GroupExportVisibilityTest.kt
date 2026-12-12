@@ -96,6 +96,6 @@ class GroupExportVisibilityTest {
         val groupExport = groups.substringAfter("private suspend fun groupExport(").substringBefore("private val exportProfiles")
         assertTrue(groupExport.contains("NodeCardOrderStore.awaitPending()"))
         assertTrue(groupExport.contains("orderedGroupExportRows(context, group, visible)"))
-        assertTrue(groupExport.contains("frozenOrder.mapNotNull(byId::get)"))
+        assertTrue(groupExport.contains("frozenOrder.asSequence().mapNotNull(byId::get).toList()"))
     }
 }
