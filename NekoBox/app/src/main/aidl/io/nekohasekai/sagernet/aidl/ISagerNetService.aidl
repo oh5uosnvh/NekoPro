@@ -20,6 +20,8 @@ interface ISagerNetService {
   String getServiceMode();
   // Successful Android TUN handoff + native startup for this connection, not an HTTP probe.
   boolean isVpnEstablished();
+  // True while a full teardown has published Stopped but has not decided whether to restart.
+  boolean isRestartPending();
 
   // Fixed HTTPS IPX self report over the active proxy outbound.
   byte[] queryExitReport(long profileId);

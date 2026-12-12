@@ -102,6 +102,7 @@ class MainActivity : ThemedActivity(),
     private var pendingConfigurationGroupId = 0L
     private var pageNavigationResumed = false
     private var renderedServiceState = BaseService.State.Idle
+    private var renderedRestartPending = false
     private val controlRuns = ControlLatencyRun<ISagerNetService>()
     private var controlLatencyTest: Job? = null
     private var vpnStartPending = false
@@ -883,8 +884,10 @@ class MainActivity : ThemedActivity(),
             service?.isVpnEstablished == true
         } catch (_: RemoteException) { false }
         val visibleState = if (tunnelReady) state else BaseService.State.Stopped
+        renderedRestartPending = (state == BaseService.State.Stopping || state == BaseService.State.Stopped) &&
+            try { service?.isRestartPending == true } catch (_: RemoteException) { false }
         binding.vpnControlBar.renderState(visibleState, failed || !tunnelReady, pendingStart, proxyOnly,
-            canStopService = state.canStop, delayed = transitionDelayed)
+            canStopService = state.canStop, delayed = transitionDelayed, restartPending = renderedRestartPending)
     }
 
     override fun snackbarInternal(text: CharSequence): Snackbar {
@@ -933,6 +936,11 @@ class MainActivity : ThemedActivity(),
         val state = commandState() ?: return
         if (vpnStartPending || permissionService != null) return
         Logs.i("vpn-ui tap=toggle state=$state")
+        if (renderedRestartPending) {
+            // Never reinterpret a stale Cancel button as Start, even if a second client just canceled.
+            SagerNet.stopService()
+            return
+        }
         if (state.canStop) SagerNet.stopService()
         else if (state == BaseService.State.Stopped) {
             permissionService = connection.service

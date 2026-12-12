@@ -222,7 +222,6 @@ class VpnService : BaseVpnService(),
 
     override fun onDestroy() {
         invalidateStartup()
-        releaseProtectServer()
         data.close()
         data.binder.close()
         super.onDestroy()

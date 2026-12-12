@@ -215,12 +215,15 @@ class VpnControlBar @JvmOverloads constructor(
     }
 
     fun renderState(next: BaseService.State, failed: Boolean = false, pendingStart: Boolean = false,
-                    proxyOnly: Boolean = false, canStopService: Boolean = next.canStop, delayed: Boolean = false) {
+                    proxyOnly: Boolean = false, canStopService: Boolean = next.canStop, delayed: Boolean = false,
+                    restartPending: Boolean = false) {
         val starting = next == BaseService.State.Connecting || pendingStart
-        val running = starting || canStopService
+        val stopping = next == BaseService.State.Stopping || restartPending
+        val running = starting || canStopService  // a pending restart is not a running tunnel
         toggle.setRunning(running)
-        toggle.isEnabled = !pendingStart && (next != BaseService.State.Stopping || delayed)
+        toggle.isEnabled = !pendingStart && (!stopping || delayed || restartPending)
         toggle.contentDescription = context.getString(when {
+            restartPending -> R.string.vpn_bar_cancel_restart
             next == BaseService.State.Idle || next == BaseService.State.Stopping -> R.string.vpn_bar_refresh
             pendingStart -> R.string.vpn_bar_connecting
             proxyOnly && running -> R.string.vpn_bar_proxy_stop
@@ -230,7 +233,7 @@ class VpnControlBar @JvmOverloads constructor(
         })
         val statusText = context.getString(when {
             failed -> R.string.vpn_bar_failed
-            delayed && next == BaseService.State.Stopping -> R.string.vpn_bar_stop_delayed
+            delayed && (next == BaseService.State.Stopping || restartPending) -> R.string.vpn_bar_stop_delayed
             delayed && starting -> R.string.vpn_bar_start_delayed
             starting -> R.string.vpn_bar_connecting
             next == BaseService.State.Idle -> R.string.vpn_bar_sync

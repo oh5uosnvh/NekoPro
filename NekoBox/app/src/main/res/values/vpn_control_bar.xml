@@ -8,6 +8,7 @@
     <color name="vpn_bar_green">#168449</color>
     <color name="vpn_bar_yellow">#886100</color>
     <color name="vpn_bar_red">#C63636</color>
+    <string name="vpn_bar_cancel_restart">Cancel restart</string>
     <string name="vpn_bar_start">Start VPN</string>
     <string name="vpn_bar_stop">Stop VPN</string>
     <string name="vpn_bar_proxy_start">Start local proxy</string>

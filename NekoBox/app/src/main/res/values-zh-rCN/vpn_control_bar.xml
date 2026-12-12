@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="vpn_bar_cancel_restart">取消重启</string>
     <string name="vpn_bar_start">启动 VPN</string>
     <string name="vpn_bar_stop">关闭 VPN</string>
     <string name="vpn_bar_proxy_start">启动本地代理</string>

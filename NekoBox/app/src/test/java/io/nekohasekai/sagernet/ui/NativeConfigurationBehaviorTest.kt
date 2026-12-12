@@ -162,6 +162,8 @@ class NativeConfigurationBehaviorTest {
         assertTrue(batch.indexOf("if (!test.canPublish()) return@launch", live) in (live + 1) until workers)
         assertTrue(batch.substring(workers).contains("getById(id)?.takeIf { it.groupId == request.groupId }"))
         assertTrue(batch.contains("request.method == LatencyTestMethod.TCP"))
+        assertTrue(batch.contains("val concurrency = withContext(Dispatchers.IO) { DataStore.connectionTestConcurrent }"))
+        assertFalse(batch.contains("urlWorkers"))
         assertFalse(batch.contains("GlobalScope"))
         assertFalse(batch.contains("getByGroup(request.groupId)"))
         assertTrue(batch.substringAfter("} finally {").contains("finishLatencyTest(test, request.groupId, completed, recording)"))

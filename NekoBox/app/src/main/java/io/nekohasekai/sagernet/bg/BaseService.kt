@@ -37,6 +37,10 @@ class BaseService {
     companion object {
         // Both Android services share the native main instance in :bg. Main thread only.
         private var coreOwner: Interface? = null
+        private var coreCleanupFailed = false
+        private const val EXTRA_RESTART_TICKET = "restart_ticket"
+        // Keep a real stopped window between teardown and a requested restart.
+        private const val RESTART_STOPPED_GAP_MS = 700L
         private const val EXTRA_REASON = "reload_reason"
         private const val EXTRA_PROFILE_ID = "reload_profile_id"
 
@@ -115,12 +119,29 @@ class BaseService {
         val binder = Binder(this)
         var connectingJob: Job? = null
         var stoppingJob: Job? = null
+        var restartTicket: String? = null
+        var pluginPool: GuardedProcessPool? = null
+
+        fun finishStopped() {
+            restartTicket = null
+            pendingRestart = false
+            val context = service as Service
+            if (closeReceiverRegistered) {
+                runCatching { context.unregisterReceiver(receiver) }.onFailure { Logs.w(it) }
+                closeReceiverRegistered = false
+            }
+            notification?.destroy()
+            notification = null
+            if (!destroyed) context.stopSelf()
+        }
         private val serviceJob = SupervisorJob()
         val serviceScope = CoroutineScope(serviceJob + Dispatchers.Main.immediate)
         internal val controlRoute = ControlProbeRoute()
         var generation = 0L
         @Volatile
         var pendingRestart = false
+        @Volatile
+        var destroyed = false
 
         /** Detach first, then join any in-flight native reset before closing/replacing the core. */
         internal fun detachNetwork(): Job? {
@@ -132,8 +153,16 @@ class BaseService {
         }
 
         fun close() {
-            detachNetwork()
-            serviceJob.cancel()
+            destroyed = true
+            pendingRestart = false
+            if (state != State.Stopped && state != State.Stopping) service.stopRunner()
+            val stopping = stoppingJob
+            if (stopping != null) stopping.invokeOnCompletion { serviceJob.cancel() }
+            else {
+                finishStopped()
+                detachNetwork()
+                serviceJob.cancel()
+            }
         }
 
         fun changeState(s: State, msg: String? = null) {
@@ -162,6 +191,7 @@ class BaseService {
         override fun getServiceMode(): String = data?.serviceMode.orEmpty()
         override fun getServiceGeneration(): Long = data?.generation ?: 0L
         override fun isVpnEstablished(): Boolean = data?.vpnEstablished == true
+        override fun isRestartPending(): Boolean = data?.pendingRestart == true
 
         override fun registerCallback(cb: ISagerNetServiceCallback, id: Int) {
             if (id == SagerConnection.CONNECTION_ID_RESTART_BG) {
@@ -336,8 +366,8 @@ class BaseService {
                 }
                 val s = data.state
                 when {
-                    s == State.Stopped -> startRunner()
-                    s == State.Stopping -> data.pendingRestart = true
+                    // Coalesce configuration changes; never re-arm an explicit Stop.
+                    data.destroyed || s == State.Stopping || s == State.Stopped -> Unit
                     s.canStop -> stopRunner(true)
                     else -> Logs.w("Illegal state $s when invoking use")
                 }
@@ -348,10 +378,10 @@ class BaseService {
             data.proxy!!.launch()
         }
 
-        fun startRunner() {
+        fun startRunner(ticket: String) {
             this as Context
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(Intent(this, javaClass))
-            else startService(Intent(this, javaClass))
+            val intent = Intent(this, javaClass).putExtra(EXTRA_RESTART_TICKET, ticket)
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         }
 
         fun killProcesses() {
@@ -368,13 +398,19 @@ class BaseService {
             if (DataStore.baseService === this) DataStore.baseService = null
             invalidateStartup()
 
-            if (data.state == State.Stopping) {
-                // WHY: Honor explicit user Stop (`restart = false`) even if a reload had previously
-                // set `pendingRestart = true`.
-                data.pendingRestart = restart
+            if (data.state == State.Stopping || (data.state == State.Stopped &&
+                    (data.stoppingJob != null || data.restartTicket != null))) {
+                if (!restart && data.pendingRestart) {
+                    data.pendingRestart = false
+                    data.restartTicket = null
+                    if (data.state == State.Stopped) {
+                        data.binder.stateChanged(State.Stopped, null) // same state, new button action
+                        if (data.stoppingJob == null) data.finishStopped()
+                    }
+                }
                 return
             }
-            data.pendingRestart = restart
+            data.pendingRestart = restart && !data.destroyed
             data.notification?.destroy()
             data.notification = null
             this as Service
@@ -387,27 +423,45 @@ class BaseService {
             val stopping = data.serviceScope.launch(start = CoroutineStart.LAZY) {
                 resetJob?.join()
                 data.connectingJob?.cancelAndJoin() // ensure stop connecting first
-                // run blocking teardown off the main thread
-                // Never strand State.Stopping if native close or plugin teardown fails.
-                withContext(Dispatchers.IO) {
-                    runCatching { killProcesses() }.onFailure { Logs.w(it) }
+                // Run blocking teardown off the main thread and make restart fail closed.
+                val pool = data.pluginPool
+                val cleanup = withContext(Dispatchers.IO) {
+                    runCatching {
+                        try { killProcesses() } finally { pool?.closeAndJoin() }
+                    }
                 }
+                data.pluginPool = null
+                cleanup.exceptionOrNull()?.let { Logs.w(it) }
                 val data = data
-                if (data.closeReceiverRegistered) {
-                    unregisterReceiver(data.receiver)
-                    data.closeReceiverRegistered = false
-                }
                 data.proxy = null
-                if (coreOwner === this@Interface) coreOwner = null
-
-                val shouldRestart = data.pendingRestart
-                data.pendingRestart = false
-                // change the state
-                data.changeState(State.Stopped, msg)
-                // stop the service if nothing has bound to it
-                if (shouldRestart && DataStore.serviceMode == serviceMode) startRunner() else {
-                    stopSelf()
+                if (cleanup.isSuccess) {
+                    if (coreOwner === this@Interface) coreOwner = null
+                } else {
+                    coreCleanupFailed = true
+                    data.pendingRestart = false
                 }
+
+                // Keep the receiver registered while Stopped is visible. This is the explicit
+                // stop escape hatch for a queued restart and also makes the gap observable.
+                data.changeState(State.Stopped, msg ?: cleanup.exceptionOrNull()?.let {
+                    "${getString(R.string.service_failed)}: ${Protocols.sanitizeErrorMessage(it.readableMessage)}"
+                })
+                if (data.pendingRestart && !data.destroyed && cleanup.isSuccess) {
+                    delay(RESTART_STOPPED_GAP_MS)
+                }
+                val shouldRestart = data.pendingRestart && !data.destroyed && cleanup.isSuccess &&
+                    DataStore.serviceMode == serviceMode
+                if (shouldRestart) {
+                    // Keep CLOSE live even between startForegroundService and Android delivering
+                    // onStartCommand. A bound Service can survive stopSelf; identity is not a ticket.
+                    val ticket = java.util.UUID.randomUUID().toString()
+                    data.restartTicket = ticket
+                    try { startRunner(ticket) } catch (e: RuntimeException) {
+                        Logs.w(e)
+                        data.finishStopped()
+                        data.changeState(State.Stopped, getString(R.string.service_failed))
+                    }
+                } else data.finishStopped()
             }
             data.stoppingJob = stopping
             stopping.invokeOnCompletion {
@@ -456,33 +510,42 @@ class BaseService {
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             this as Service
             val data = data
+            val ticket = intent?.getStringExtra(EXTRA_RESTART_TICKET)
+            if (ticket != null && (ticket != data.restartTicket || !data.pendingRestart || data.destroyed)) {
+                // Android still requires foreground acknowledgement for a canceled delivery.
+                if (data.notification == null) data.notification = createNotification("").apply { showImmediate() }
+                if (data.state == State.Stopped && data.stoppingJob == null && !data.pendingRestart) {
+                    data.finishStopped()
+                }
+                return Service.START_NOT_STICKY
+            }
             if (DataStore.serviceMode != serviceMode) {
                 // An old explicit intent can arrive after the user switches modes.
                 // Satisfy the FGS start contract without publishing state for an inactive service.
                 if (data.notification == null) data.notification = createNotification("").apply { showImmediate() }
                 if (data.state == State.Stopped) {
-                    data.notification?.destroy()
-                    data.notification = null
-                    stopSelf(startId)
+                    data.finishStopped()
+                    data.binder.stateChanged(State.Stopped, null)
                 } else {
                     stopRunner()
                 }
                 return Service.START_NOT_STICKY
             }
-            if (data.state != State.Stopped) {
-                // WHY: If `startForegroundService()` was called while `State.Stopping` had already
-                // destroyed the previous notification, we MUST call `startForeground()` synchronously
-                // before returning so Android 8+ never throws `ForegroundServiceDidNotStartInTimeException`.
+            if (data.state != State.Stopped || data.stoppingJob != null) {
+                // WHY: If `startForegroundService()` was called while teardown was active, we
+                // must keep the old instance until its stop window has completed. Also satisfy
+                // the Android 8+ foreground-start contract synchronously.
                 if (data.notification == null) {
                     data.notification = createNotification("").apply { showImmediate() }
                 } else {
                     data.notification?.showImmediate()
                 }
-                if (data.state == State.Stopping) {
-                    data.pendingRestart = true
-                }
                 return Service.START_NOT_STICKY
             }
+            data.pendingRestart = false
+            data.restartTicket = null
+            data.notification?.destroy()
+            data.notification = null
             val oldOwner = coreOwner?.takeUnless { it === this }
             if (oldOwner != null && oldOwner.data.state != State.Stopping) oldOwner.stopRunner()
             val oldTeardown = oldOwner?.data?.stoppingJob
@@ -542,6 +605,7 @@ class BaseService {
                         stopRunner()
                         return@launch
                     }
+                    check(!coreCleanupFailed) { "Previous core cleanup failed; restart the app process" }
                     check(coreOwner == null || coreOwner === this@Interface)
                     coreOwner = this@Interface
                     DataStore.baseService = this@Interface
@@ -550,9 +614,11 @@ class BaseService {
                     proxy.init()
 
                     proxy.processes = GuardedProcessPool {
-                        Logs.w(it)
-                        stopRunner(false, Protocols.sanitizeErrorMessage(it.readableMessage))
-                    }
+                        if (startGeneration == data.generation && data.proxy === proxy) {
+                            Logs.w(it)
+                            stopRunner(false, Protocols.sanitizeErrorMessage(it.readableMessage))
+                        }
+                    }.also { data.pluginPool = it }
 
                     startProcesses()
                     lateInit()

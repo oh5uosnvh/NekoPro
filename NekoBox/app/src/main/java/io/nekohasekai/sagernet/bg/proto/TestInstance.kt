@@ -14,8 +14,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import libcore.Libcore
 import moe.matsuri.nb4a.net.LocalResolverImpl
@@ -29,12 +27,6 @@ class TestInstance(
     private val environment: ConfigBuildEnvironment = AndroidConfigBuildEnvironment,
 ) : BoxInstance(profile) {
 
-    private companion object {
-        // A probe worker can wait on a network RTT while another sets up its box.
-        // Limit the CPU/DB-heavy setup wave without reducing configured dial concurrency.
-        val setupSlots = Semaphore((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4))
-    }
-
     suspend fun doTest(): Int = withContext(Dispatchers.IO) {
         val fatal = CompletableDeferred<IOException>()
         processes = GuardedProcessPool { fatal.complete(it) }
@@ -42,10 +34,8 @@ class TestInstance(
             coroutineScope {
                 val monitor = launch { throw fatal.await() }
                 try {
-                    setupSlots.withPermit {
-                        ensureActive()
-                        prepareConfig()
-                    }
+                    ensureActive()
+                    prepareConfig()
                     withLatencyBudget(timeout, android.os.SystemClock::elapsedRealtime) { budget ->
                         val cancellation = Libcore.newLatencyCancellation()
                         try {

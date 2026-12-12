@@ -67,7 +67,7 @@ class UrlTestScrollInstrumentedTest {
                 })
                 DataStore.selectedGroup = group
                 DataStore.connectionTestTimeoutMs = 25_000
-                DataStore.connectionTestConcurrent = 8
+                DataStore.connectionTestConcurrent = 64
                 DataStore.hideFailedNodeCards = false
                 DataStore.customNodeFilterEnabled = false
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -194,6 +194,9 @@ class UrlTestScrollInstrumentedTest {
                             }
                             assertTrue("No real bottom holder sampled", lastId in visibleCards)
                         }
+                        // No reply has been sent: every GET is a distinct node's first probe.
+                        await(scenario, "64 simultaneous native URLTest requests", timeoutMs = 15_000L,
+                            details = ::bottomState) { probe.requests.get() == 64 }
                         probe.release.countDown()
                         await(scenario, "the real URL Test to persist while the thumb is still held", timeoutMs = 20_000L,
                             details = ::bottomState) {

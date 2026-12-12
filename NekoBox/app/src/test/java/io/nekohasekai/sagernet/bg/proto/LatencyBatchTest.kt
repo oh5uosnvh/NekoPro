@@ -20,6 +20,7 @@ class LatencyBatchTest {
     @Test fun serialProbePeakIsOne() = assertProbePeak(1)
     @Test fun twentyBlockingProbesOverlapWithoutAdmittingMore() = assertProbePeak(20)
     @Test fun fortyFiveBlockingProbesOverlapWithoutAdmittingMore() = assertProbePeak(45)
+    @Test fun sixtyFourBlockingProbesOverlapWithoutAdmittingMore() = assertProbePeak(64)
 
     private fun assertProbePeak(limit: Int) = runBlocking {
         val active = AtomicInteger()

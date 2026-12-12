@@ -256,6 +256,76 @@ class AppRouteTrafficInstrumentedTest {
         } }
     }
 
+    @Test fun rebuildPublishesStoppedWindowAndUserCanCancelBeforeReconnect() {
+        Node("restart").use { node -> withVpnFixture(node) { group, _ ->
+            DataStore.selectedProxy = importNodes(group, node).single()
+            withRunningVpn { activity ->
+                awaitMarker(18080, node.marker)
+                val service = onUi("obtain live binder") { checkNotNull(activity.connection.service) }
+                val events = java.util.concurrent.LinkedBlockingQueue<Pair<BaseService.State, Long>>()
+                val observer = object : io.nekohasekai.sagernet.aidl.ISagerNetServiceCallback.Stub() {
+                    override fun stateChanged(state: Int, profileName: String?, msg: String?) {
+                        events.add(BaseService.State.entries[state] to SystemClock.elapsedRealtime())
+                    }
+                    override fun missingPlugin(profileName: String?, pluginName: String?) = Unit
+                    override fun cbSpeedUpdate(stats: io.nekohasekai.sagernet.aidl.SpeedDisplayData) = Unit
+                    override fun cbTrafficUpdate(stats: io.nekohasekai.sagernet.aidl.TrafficData) = Unit
+                    override fun cbTrafficBatch(stats: List<io.nekohasekai.sagernet.aidl.TrafficData>) = Unit
+                    override fun cbSelectorUpdate(id: Long) = Unit
+                }
+                fun expect(state: BaseService.State): Long {
+                    val next = events.poll(15, TimeUnit.SECONDS)
+                    assertEquals("Unexpected service transition", state, next?.first)
+                    return requireNotNull(next).second
+                }
+                fun restartToGap(): Long {
+                    SagerNet.reloadService()
+                    expect(BaseService.State.Stopping)
+                    val at = expect(BaseService.State.Stopped)
+                    assertFalse(service.isVpnEstablished)
+                    assertTrue(service.isRestartPending)
+                    return at
+                }
+                val networks = activity.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                fun activeVpn() = networks.activeNetwork?.takeIf { network ->
+                    networks.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                }
+                await("Android did not expose the initial VPN network") { activeVpn() != null }
+                val originalNetwork = checkNotNull(activeVpn())
+                service.registerCallback(observer, 0)
+                try {
+                    val before = service.serviceGeneration
+                    val off = restartToGap()
+                    assertTrue("Stopped window too short", expect(BaseService.State.Connecting) - off >= 550)
+                    expect(BaseService.State.Connected)
+                    assertTrue(service.isVpnEstablished)
+                    assertNotEquals(before, service.serviceGeneration)
+                    await("Android still routes traffic on the original VPN network") {
+                        activeVpn()?.let { it != originalNetwork } == true
+                    }
+                    awaitMarker(18080, node.marker)
+
+                    restartToGap()
+                    val stoppedGeneration = service.serviceGeneration
+                    await("No visible off button to cancel the restart") { remaining ->
+                        onUi("cancel pending restart", remaining) {
+                            val toggle = activity.findViewById<View>(R.id.vpn_bar_toggle)
+                            val ready = toggle.isShown && toggle.isEnabled && !toggle.isSelected &&
+                                toggle.contentDescription == activity.getString(R.string.vpn_bar_cancel_restart)
+                            ready && toggle.performClick()
+                        }
+                    }
+                    expect(BaseService.State.Stopped) // cancellation acknowledged to bound clients
+                    assertNull("Canceled restart reconnected", events.poll(1600, TimeUnit.MILLISECONDS))
+                    assertEquals(stoppedGeneration, service.serviceGeneration)
+                    assertFalse(service.isRestartPending)
+                    assertFalse(service.isVpnEstablished)
+                    await("Android still reports a VPN after cancellation") { activeVpn() == null }
+                } finally { service.unregisterCallback(observer) }
+            }
+        } }
+    }
+
     @Test fun switchingRouteModeWhileConnectedRebuildsVpnAndChangesTraffic() {
         Node("default").use { a -> Node("smart").use { b ->
             withVpnFixture(a) { group, created ->
