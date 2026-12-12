@@ -264,7 +264,7 @@ class GroupExportTest {
             "dns: {enable: true, nameserver-policy: {'+.example': ['https://dns.example/query']}}\r\n" +
             "hosts: {node.example: '192.0.2.8'}\r\nproxy-groups: [{name: Main, type: select, proxies: [Existing]}]\r\n"
         assertEquals(source, GroupYamlExport.visibleGroupFromSource(
-            source, wholeGroup = true, beans = emptyList(), template = error("Existing Clash YAML must be reused"),
+            source, wholeGroup = true, beans = emptyList(), template = "not: [valid",
             sidebands = mapOf("dns" to Yaml().load<Map<*, *>>(source)["dns"],
                 "hosts" to Yaml().load<Map<*, *>>(source)["hosts"]),
         ).document)
@@ -272,13 +272,13 @@ class GroupExportTest {
         val bean = SOCKSBean().endpoint("Plain link node")
         val generated = GroupYamlExport.visibleGroupFromSource(
             "socks5://node.example.test:1080#Plain%20link%20node", wholeGroup = true,
-            beans = listOf(bean), template = "mode: rule\\nproxies: []\\n", sidebands = emptyMap(),
+            beans = listOf(bean), template = "mode: rule\nproxies: []\n", sidebands = emptyMap(),
         )
         assertEquals("rule", read(generated)["mode"])
         assertEquals("Plain link node", proxies(read(generated)).single()["name"])
 
         val subset = GroupYamlExport.visibleGroupFromSource(
-            source, wholeGroup = false, beans = listOf(bean), template = "mode: rule\\nproxies: []\\n",
+            source, wholeGroup = false, beans = listOf(bean), template = "mode: rule\nproxies: []\n",
             sidebands = emptyMap(),
         )
         assertFalse(checkNotNull(subset.document).contains("Existing"))

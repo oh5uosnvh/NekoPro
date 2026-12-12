@@ -47,9 +47,7 @@ class LinkEditorDnsTest {
         })
         val doh = requireNotNull(source.matchingDnsPolicy { listOf("node.example.test") })
             .privatePolicy.toEditorText()
-        val hosts = source.sidebands.hostsProjection().mapValues { (_, values) ->
-            values.singleOrNull() ?: values
-        }
+        val hosts = source.sidebands.hostsProjection()
         assertTrue(doh.contains(endpoint))
         assertEquals(listOf("192.0.2.44"), hosts["node.example.test"])
         assertTrue(GroupDnsEditorDraft(null, doh, true, null,
